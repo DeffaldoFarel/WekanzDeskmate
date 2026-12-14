@@ -110,6 +110,7 @@ Pesan ini **tidak terenkripsi** (server harus membacanya). Isinya hanya metadata
 | 0x0506 | `RELAY_ALLOC` | viewer → server | TCP | session_id, id host |
 | 0x0507 | `RELAY_OK` | server → viewer | TCP | token relay, alamat relay |
 | 0x0508 | `PEER_OFFLINE` | server → viewer | UDP | id tidak terdaftar / heartbeat kedaluwarsa |
+| 0x0509 | `RELAY_ATTACH` | server → host | TCP | viewer menunggu; host diminta menempel ke sesi relay |
 
 ---
 
@@ -351,6 +352,7 @@ Keduanya terenkripsi (setelah `AUTH_OK`), reliable.
 | `PEER_ADDR` | peer_addr: [u8;4] + port: u16, peer_pubkey: [u8;32], role: u8 (0=responder, 1=initiator) |
 | `RELAY_ALLOC` | session_id: u64, host_id: [u8;9] |
 | `RELAY_OK` | relay_addr: [u8;4] + port: u16, relay_token: [u8;16] |
+| `RELAY_ATTACH` | session_id: u64, token: [u8;16] |
 | `PEER_OFFLINE` | id: [u8;9] |
 
 Aturan server: ID bertabrakan → `REGISTER` ditolak (host harus generate ID baru). Heartbeat hilang > 3× interval → `PEER_OFFLINE`. `relay_token` kedaluwarsa 60 detik dan hanya boleh dipakai satu sesi.
@@ -376,11 +378,39 @@ Server **wajib** memverifikasi sebelum menyimpan apa pun; gagal → tolak dengan
 2. LOOKUP_OK / PEER_OFFLINE         server → viewer
 3. PEER_ADDR                        server → viewer & host (simultan, untuk hole punch)
 4. [UDP hole punch: kirim paket probe ke alamat lawan]
-5. Jika punching gagal → RELAY_ALLOC → RELAY_OK → semua trafik lewat relay TCP
+5. Jika punching gagal → relay (lihat §6.1) → semua trafik lewat TCP relay
 6. HELLO → AUTH_CHALLENGE → AUTH_RESPONSE → [CONSENT_*] → AUTH_OK
 7. VIDEO_CONFIG → VIDEO_FRAME... + INPUT_* ... + PING/PONG
 8. BYE
 ```
+
+### 6.1 Jalur relay: host "parkir" lebih dulu
+
+Host di balik CGNAT tidak bisa menerima koneksi masuk — itu justru alasan relay ada. Karena itu **host yang menjaga koneksi kontrol ke relay**, dan viewer menyusul:
+
+```text
+host   ── TCP ke relay:21117 ──▶ REGISTER (bertanda tangan)
+                                  ◀── REGISTER_OK        (koneksi diparkir, key = ID host)
+viewer ── TCP ke relay:21117 ──▶ RELAY_ALLOC{session_id, host_id}
+                                   ├─ tidak ada host parkir → PEER_OFFLINE, tutup
+                                   └─ ada →
+                                        token = 16 byte acak (TTL 60 s, sekali pakai)
+                                        ◀── RELAY_OK{addr, port, token}      (ke viewer)
+                                        host ◀── RELAY_ATTACH{session_id, token}
+                                        relay menyambung kedua socket byte-per-byte
+```
+
+Aturan yang mengikat:
+
+| Aturan | Detail |
+|---|---|
+| `REGISTER` di port relay | wajib bertanda tangan (sama seperti di rendezvous); gagal → `ERROR{auth_failed}` dan tidak diparkir |
+| Satu host, satu slot | `REGISTER` ulang dari ID yang sama menggantikan koneksi lama (koneksi lama ditutup) |
+| `RELAY_ATTACH` | dikirim ke host **sebelum** relay menjawab viewer, supaya saat viewer mulai bicara Noise, pipa sudah siap |
+| Setelah `RELAY_ATTACH` | relay berhenti mem-parse apa pun: sisa byte adalah sesi Noise viewer↔host, relay buta isi |
+| Token | 60 detik, sekali pakai; token kedaluwarsa/dipakai ulang → `PEER_OFFLINE`/`ERROR` |
+| Kapasitas | maksimum 8 sesi bersamaan; penuh → `ERROR{busy}` |
+| Server buta | relay tidak pernah melihat password, kunci sesi, atau payload — hanya `REGISTER`/`RELAY_ALLOC` yang sudah terlihat di atas |
 
 ---
 

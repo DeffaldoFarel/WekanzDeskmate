@@ -20,6 +20,7 @@ OPTIONS:
     --version       Cetak versi lalu keluar
     --check-config  Resolve konfigurasi server, cetak (pubkey ter-mask), keluar
     --bind ADDR     Alamat UDP untuk rendezvous (default 0.0.0.0:21116)
+    --relay-bind ADDR  Alamat TCP untuk relay (default 0.0.0.0:21117)
     -h, --help      Cetak bantuan ini
 
 ENV:
@@ -32,7 +33,7 @@ ENV:
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
-    Run { bind: String },
+    Run { bind: String, relay_bind: String },
     Version,
     Help,
     CheckConfig,
@@ -40,26 +41,41 @@ enum Action {
 
 /// Default bind address for the rendezvous service.
 const DEFAULT_BIND: &str = "0.0.0.0:21116";
+/// Default bind address for the relay.
+const DEFAULT_RELAY_BIND: &str = "0.0.0.0:21117";
 
 fn parse_args(args: &[String]) -> Result<Action, String> {
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        [] => Ok(Action::Run {
-            bind: DEFAULT_BIND.to_owned(),
-        }),
-        ["--version"] | ["-V"] => Ok(Action::Version),
-        ["--help"] | ["-h"] => Ok(Action::Help),
-        ["--check-config"] => Ok(Action::CheckConfig),
-        ["--bind", addr] if !addr.trim().is_empty() => Ok(Action::Run {
-            bind: (*addr).to_owned(),
-        }),
-        ["--bind"] => Err("--bind butuh argumen alamat".to_owned()),
-        other => Err(format!("argumen tidak dikenal: {other:?}")),
+    let mut bind = DEFAULT_BIND.to_owned();
+    let mut relay_bind = DEFAULT_RELAY_BIND.to_owned();
+    let mut iter = args.iter().map(String::as_str);
+
+    while let Some(arg) = iter.next() {
+        match arg {
+            "--version" | "-V" if args.len() == 1 => return Ok(Action::Version),
+            "--help" | "-h" if args.len() == 1 => return Ok(Action::Help),
+            "--check-config" if args.len() == 1 => return Ok(Action::CheckConfig),
+            "--bind" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--bind butuh argumen alamat".to_owned())?;
+                if value.trim().is_empty() {
+                    return Err("--bind butuh argumen alamat".to_owned());
+                }
+                bind = value.to_owned();
+            }
+            "--relay-bind" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--relay-bind butuh argumen alamat".to_owned())?;
+                if value.trim().is_empty() {
+                    return Err("--relay-bind butuh argumen alamat".to_owned());
+                }
+                relay_bind = value.to_owned();
+            }
+            other => return Err(format!("argumen tidak dikenal: {other:?}")),
+        }
     }
+    Ok(Action::Run { bind, relay_bind })
 }
 
 /// `DESKMATE_LOG` → level filter. Unknown values fall back to `info` rather
@@ -93,7 +109,35 @@ fn format_config(config: &ServerConfig) -> String {
     )
 }
 
-fn serve(bind: &str) -> ExitCode {
+fn serve(bind: &str, relay_bind: &str) -> ExitCode {
+    // Relay first: a failed TCP bind should stop us before we advertise a
+    // rendezvous service that could never bridge anything.
+    let relay_listener = match std::net::TcpListener::bind(relay_bind) {
+        Ok(listener) => listener,
+        Err(e) => {
+            log::error!("gagal bind relay {relay_bind}: {e}");
+            eprintln!("bind error (relay): {relay_bind}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let relay_addr = match relay_listener.local_addr() {
+        Ok(addr) => addr,
+        Err(_) => relay_bind
+            .parse()
+            .unwrap_or_else(|_| "0.0.0.0:21117".parse().expect("valid default")),
+    };
+    let relay = deskmate_server::Relay::new(relay_addr);
+    if let Err(e) = relay.serve(relay_listener) {
+        log::error!("relay gagal start: {e}");
+        eprintln!("relay error: {e}");
+        return ExitCode::FAILURE;
+    }
+    log::info!(
+        "relay mendengarkan di {relay_addr} (tcp) — token ttl {} s, max {} sesi",
+        deskmate_server::relay::TOKEN_TTL.as_secs(),
+        deskmate_server::relay::MAX_SESSIONS
+    );
+
     let socket = match UdpSocket::bind(bind) {
         Ok(socket) => socket,
         Err(e) => {
@@ -106,7 +150,7 @@ fn serve(bind: &str) -> ExitCode {
         .local_addr()
         .map(|a| a.to_string())
         .unwrap_or_else(|_| bind.to_owned());
-    log::info!("rendezvous mendengarkan di {local} (udp) — relay tcp menyusul di F1-7");
+    log::info!("rendezvous mendengarkan di {local} (udp)");
 
     let mut service = Rendezvous::new(RateGate::default_gate());
     match service.serve_udp(&socket, || false) {
@@ -162,7 +206,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Action::Run { bind } => serve(&bind),
+        Action::Run { bind, relay_bind } => serve(&bind, &relay_bind),
     }
 }
 
@@ -175,21 +219,46 @@ mod tests {
     }
 
     #[test]
-    fn no_args_runs_on_the_default_bind() {
+    fn no_args_runs_on_the_default_binds() {
         assert_eq!(
             parse_args(&[]),
             Ok(Action::Run {
-                bind: DEFAULT_BIND.to_owned()
+                bind: DEFAULT_BIND.to_owned(),
+                relay_bind: DEFAULT_RELAY_BIND.to_owned(),
             })
         );
     }
 
     #[test]
-    fn custom_bind_is_accepted() {
+    fn custom_binds_are_accepted() {
         assert_eq!(
             parse_args(&args(&["--bind", "127.0.0.1:21116"])),
             Ok(Action::Run {
-                bind: "127.0.0.1:21116".to_owned()
+                bind: "127.0.0.1:21116".to_owned(),
+                relay_bind: DEFAULT_RELAY_BIND.to_owned(),
+            })
+        );
+        assert_eq!(
+            parse_args(&args(&[
+                "--bind",
+                "127.0.0.1:21116",
+                "--relay-bind",
+                "127.0.0.1:21117",
+            ])),
+            Ok(Action::Run {
+                bind: "127.0.0.1:21116".to_owned(),
+                relay_bind: "127.0.0.1:21117".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn relay_bind_alone_is_accepted() {
+        assert_eq!(
+            parse_args(&args(&["--relay-bind", "0.0.0.0:22000"])),
+            Ok(Action::Run {
+                bind: DEFAULT_BIND.to_owned(),
+                relay_bind: "0.0.0.0:22000".to_owned(),
             })
         );
     }
@@ -198,6 +267,8 @@ mod tests {
     fn bind_without_a_value_is_an_error() {
         assert!(parse_args(&args(&["--bind"])).is_err());
         assert!(parse_args(&args(&["--bind", "  "])).is_err());
+        assert!(parse_args(&args(&["--relay-bind"])).is_err());
+        assert!(parse_args(&args(&["--relay-bind", "  "])).is_err());
     }
 
     #[test]

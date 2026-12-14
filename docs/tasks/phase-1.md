@@ -152,9 +152,19 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - `REGISTER` dengan tanda tangan salah ditolak.
   - Server tidak pernah menyimpan/log password/payload (hanya metadata: id, addr, waktu).
 
-## F1-7 — Server: relay
+## F1-7 — Server: relay ✅ (sudah dikerjakan)
 
-- **Tujuan:** relay buta isi sebagai fallback.
+- **Hasil:** `crates/deskmate-server/src/relay.rs` —
+  - `RelayCore` (murni, jam disuntik): `park`/`unpark(generation)`/`parked`, `allocate→(token, sender)`, `attach(&token, now)` sekali pakai + TTL 60 s, `prune_allocations`, `active_sessions` (maks `MAX_SESSIONS=8`).
+  - `Relay` (socket): `serve(listener)` accept loop + thread per koneksi; frame pertama menentukan peran — `REGISTER` (diverifikasi tanda tangannya) → diparkir + `REGISTER_OK`; `RELAY_ALLOC` → token, `RELAY_OK` ke viewer, `RELAY_ATTACH` ke host, lalu `bridge()` menyalin byte dua arah dengan `io` biasa (relay buta isi). `host_gone()` mendeteksi host yang hilang saat parkir.
+  - `request_bridge(relay_addr, session_id, host_id) -> io::Result<TcpStream>` — setengah sisi viewer, dipakai F1-8/F1-12.
+  - `main.rs`: `--relay-bind` (default `0.0.0.0:21117`), relay di-bind **sebelum** rendezvous supaya kegagalan TCP menghentikan startup.
+- **Perubahan kontrak:** pesan baru `RELAY_ATTACH` (0x0509, server→host) membawa `session_id` + token. `ALL_MSG_TYPES` jadi 27. Didokumentasikan di `docs/protocol.md` §3, §5.12, dan bagian baru **§6.1** (desain "host parkir").
+- **Bukti nyata:** `a_session_carries_bytes_both_ways_unchanged` (relay in-process: host parkir → viewer bridge → 16 byte bolak-balik utuh) · `binary_bridges_a_relay_session_between_two_real_sockets` (binary asli di-spawn, host & viewer socket nyata) · `a_viewer_asking_for_an_unparked_id_gets_peer_offline` · `a_host_with_a_bad_signature_is_turned_away` · token sekali pakai/kedaluwarsa/penuh.
+- **Tanpa `tokio`:** relay pakai thread per koneksi. Untuk alat pribadi (maks 8 sesi) ini cukup, dan membuat test tidak butuh runtime async. `tokio` tetap belum menjadi dependensi.
+- **Bug yang ketangkap test:** thread host lama memanggil `unpark(&id)` dan menghapus slot **baru** setelah host reconnect → diperbaiki dengan `generation` per slot (ada test regresi `an_older_connection_cannot_unpark_the_newer_slot`).
+
+- **Tujuan (asli):** relay buta isi sebagai fallback.
 - **File tersentuh:** `crates/deskmate-server/src/relay.rs`.
 - **Implementasi:** TCP 21117; `RELAY_ALLOC{session_id, host_id}` → `RELAY_OK{relay_addr, relay_token}`; token 16 byte, TTL 60 s, sekali pakai, terikat session_id + kedua ID; setelah match → teruskan byte dua arah tanpa parsing.
 - **Acceptance criteria:**

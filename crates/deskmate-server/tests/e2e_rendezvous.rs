@@ -1,19 +1,22 @@
-//! End-to-end check of the *binary*: spawn `deskmate-server`, send a real
-//! signed `REGISTER` over UDP, expect `REGISTER_OK`, then a `LOOKUP` and expect
-//! `LOOKUP_OK` with the host's observed address.
+//! End-to-end checks of the *binary*: spawn `deskmate-server`, then talk to it
+//! over real sockets.
 //!
-//! This is the only test that exercises `main.rs` ↔ socket ↔ library together;
-//! everything else calls the library directly.
+//! * rendezvous: signed `REGISTER` → `REGISTER_OK`, `LOOKUP` → `LOOKUP_OK`,
+//!   unknown ID → `PEER_OFFLINE`, bad magic → silence;
+//! * relay: host parks (TCP), viewer asks for a bridge, bytes flow both ways.
+//!
+//! These are the only tests that exercise `main.rs` ↔ sockets ↔ library together.
 
-use std::io::{BufRead, BufReader};
-use std::net::{SocketAddr, UdpSocket};
-use std::process::{Child, Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::protocol::msg::{Lookup, Message, Register};
 use deskmate_core::protocol::{Envelope, encode};
 use deskmate_core::transport::decode_datagram;
+use deskmate_server::relay::request_bridge;
 
 const SEED_HOST: [u8; 32] = [0x11; 32];
 
@@ -25,6 +28,65 @@ impl Drop for ServerGuard {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
+}
+
+/// Spawn the binary on two free ports and wait for both listening banners.
+fn spawn_server() -> (ServerGuard, SocketAddr, SocketAddr, BufReader<ChildStderr>) {
+    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp = probe.local_addr().unwrap();
+    drop(probe);
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = probe.local_addr().unwrap();
+    drop(probe);
+
+    let binary = env!("CARGO_BIN_EXE_deskmate-server");
+    let mut child = Command::new(binary)
+        .args([
+            "--bind",
+            &format!("127.0.0.1:{}", udp.port()),
+            "--relay-bind",
+            &format!("127.0.0.1:{}", relay.port()),
+        ])
+        .env("DESKMATE_LOG", "debug")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn deskmate-server");
+    let stderr = child.stderr.take().expect("stderr piped");
+    let guard = ServerGuard(child);
+
+    // Wait for BOTH banners: the binary binds the relay first, the UDP
+    // rendezvous socket second, so one banner is not enough.
+    let mut reader = BufReader::new(stderr);
+    let mut log = String::new();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_relay = false;
+    let mut saw_rendezvous = false;
+    let mut line = String::new();
+    while Instant::now() < deadline && !(saw_relay && saw_rendezvous) {
+        line.clear();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        log.push_str(&line);
+        if line.contains("relay mendengarkan") {
+            saw_relay = true;
+        }
+        if line.contains("rendezvous mendengarkan") {
+            saw_rendezvous = true;
+        }
+    }
+    assert!(
+        saw_relay && saw_rendezvous,
+        "server never announced both listeners; log:\n{log}"
+    );
+    (guard, udp, relay, reader)
+}
+
+fn host_id() -> (DeviceIdentity, [u8; 9]) {
+    let identity = DeviceIdentity::from_seed(&SEED_HOST);
+    let id: [u8; 9] = identity.device_id().into_bytes().try_into().unwrap();
+    (identity, id)
 }
 
 fn datagram(message: Message) -> Vec<u8> {
@@ -40,54 +102,15 @@ fn parse(datagram: &[u8]) -> Message {
 
 #[test]
 fn binary_serves_register_and_lookup_over_real_udp() {
-    // Pick a free port by binding and immediately releasing it.
-    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addr = probe.local_addr().unwrap();
-    drop(probe);
-    let bind = format!("127.0.0.1:{}", addr.port());
+    let (_guard, server, _relay_addr, _log) = spawn_server();
+    let (identity, id) = host_id();
 
-    let binary = env!("CARGO_BIN_EXE_deskmate-server");
-    let mut child = Command::new(binary)
-        .args(["--bind", &bind])
-        .env("DESKMATE_LOG", "debug")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn deskmate-server");
-    let stderr = child.stderr.take().expect("stderr piped");
-    let guard = ServerGuard(child);
-
-    // Wait for the "listening" banner instead of sleeping a fixed time.
-    let mut reader = BufReader::new(stderr);
-    let mut log = String::new();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut line = String::new();
-    let mut saw_listen = false;
-    while Instant::now() < deadline {
-        line.clear();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        log.push_str(&line);
-        if line.contains("mendengarkan") {
-            saw_listen = true;
-            break;
-        }
-    }
-    assert!(
-        saw_listen,
-        "server never logged that it is listening; log:\n{log}"
-    );
-
-    let server: SocketAddr = bind.parse().unwrap();
     let client = UdpSocket::bind("127.0.0.1:0").unwrap();
     client
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
 
     // --- REGISTER → REGISTER_OK -----------------------------------------
-    let identity = DeviceIdentity::from_seed(&SEED_HOST);
-    let id: [u8; 9] = identity.device_id().into_bytes().try_into().unwrap();
     let register = Register::signed(&identity, id, 21116, 90);
     assert!(register.verify(), "our own signature must verify");
     client
@@ -143,6 +166,57 @@ fn binary_serves_register_and_lookup_over_real_udp() {
         viewer.recv_from(&mut buf).is_err(),
         "a bad-magic datagram must be ignored silently"
     );
+}
 
-    drop(guard);
+#[test]
+fn binary_bridges_a_relay_session_between_two_real_sockets() {
+    let (_guard, _server, relay, _log) = spawn_server();
+    let (identity, id) = host_id();
+
+    // Host parks on the relay and waits for RELAY_ATTACH.
+    let host_thread = std::thread::spawn(move || {
+        let mut host = TcpStream::connect(relay).unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let register = Message::Register(Register::signed(&identity, id, 21116, 90));
+        let payload = register.encode_payload().unwrap();
+        let envelope = Envelope::new(register.msg_type(), 0, 1, payload.len() as u32);
+        host.write_all(&encode(&envelope, &payload)).unwrap();
+
+        // REGISTER_OK, then RELAY_ATTACH when a viewer shows up.
+        for expected in ["REGISTER_OK", "RELAY_ATTACH"] {
+            let mut header = [0u8; deskmate_core::protocol::ENVELOPE_LEN];
+            host.read_exact(&mut header).unwrap();
+            let envelope = Envelope::parse_header(&header).unwrap();
+            let mut body = vec![0u8; envelope.payload_len as usize];
+            host.read_exact(&mut body).unwrap();
+            let message = Message::decode_payload(envelope.msg_type, &body).unwrap();
+            let name = match message {
+                Message::RegisterOk(_) => "REGISTER_OK",
+                Message::RelayAttach(_) => "RELAY_ATTACH",
+                other => panic!("expected {expected}, got {other:?}"),
+            };
+            assert_eq!(name, expected);
+        }
+
+        // Session bytes: read what the viewer sends, answer, then leave.
+        let mut got = vec![0u8; 16];
+        host.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"hai-dari-viewer!");
+        host.write_all(b"hai-dari-host!!!").unwrap();
+        host.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    });
+
+    // Let the host park before the viewer asks.
+    std::thread::sleep(Duration::from_millis(250));
+
+    let mut viewer = request_bridge(relay, 99, id).expect("relay should bridge us");
+    viewer.write_all(b"hai-dari-viewer!").unwrap();
+    viewer.flush().unwrap();
+    let mut reply = vec![0u8; 16];
+    viewer.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"hai-dari-host!!!");
+
+    host_thread.join().unwrap();
 }

@@ -60,11 +60,13 @@ pub mod msg_type {
     pub const RELAY_ALLOC: u16 = 0x0506;
     pub const RELAY_OK: u16 = 0x0507;
     pub const PEER_OFFLINE: u16 = 0x0508;
+    /// server → host (F1-7): a viewer is waiting, attach to this relay session.
+    pub const RELAY_ATTACH: u16 = 0x0509;
 }
 
 /// The full v1 `msg_type` table: `(number, name)`. The test below locks this
 /// against `docs/protocol.md` §3 — adding a message means touching both.
-pub const ALL_MSG_TYPES: [(u16, &str); 26] = [
+pub const ALL_MSG_TYPES: [(u16, &str); 27] = [
     (msg_type::HELLO, "HELLO"),
     (msg_type::AUTH_CHALLENGE, "AUTH_CHALLENGE"),
     (msg_type::AUTH_RESPONSE, "AUTH_RESPONSE"),
@@ -90,6 +92,7 @@ pub const ALL_MSG_TYPES: [(u16, &str); 26] = [
     (msg_type::PEER_ADDR, "PEER_ADDR"),
     (msg_type::RELAY_ALLOC, "RELAY_ALLOC"),
     (msg_type::RELAY_OK, "RELAY_OK"),
+    (msg_type::RELAY_ATTACH, "RELAY_ATTACH"),
     (msg_type::PEER_OFFLINE, "PEER_OFFLINE"),
 ];
 
@@ -585,6 +588,14 @@ pub struct RelayOk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayAttach {
+    /// Session the viewer is waiting on (echoed from `RELAY_ALLOC`).
+    pub session_id: u64,
+    /// The same single-use token the viewer received in `RELAY_OK`.
+    pub token: [u8; 16],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerOffline {
     /// The ID nobody is answering for.
     pub id: [u8; 9],
@@ -622,6 +633,7 @@ pub enum Message {
     PeerAddr(PeerAddr),
     RelayAlloc(RelayAlloc),
     RelayOk(RelayOk),
+    RelayAttach(RelayAttach),
     PeerOffline(PeerOffline),
 }
 
@@ -686,6 +698,7 @@ impl Message {
             Message::PeerAddr(_) => msg_type::PEER_ADDR,
             Message::RelayAlloc(_) => msg_type::RELAY_ALLOC,
             Message::RelayOk(_) => msg_type::RELAY_OK,
+            Message::RelayAttach(_) => msg_type::RELAY_ATTACH,
             Message::PeerOffline(_) => msg_type::PEER_OFFLINE,
         }
     }
@@ -718,6 +731,7 @@ impl Message {
             Message::PeerAddr(m) => encode_body(m),
             Message::RelayAlloc(m) => encode_body(m),
             Message::RelayOk(m) => encode_body(m),
+            Message::RelayAttach(m) => encode_body(m),
             Message::PeerOffline(m) => encode_body(m),
         }
     }
@@ -750,6 +764,7 @@ impl Message {
             msg_type::PEER_ADDR => Message::PeerAddr(decode_body(payload)?),
             msg_type::RELAY_ALLOC => Message::RelayAlloc(decode_body(payload)?),
             msg_type::RELAY_OK => Message::RelayOk(decode_body(payload)?),
+            msg_type::RELAY_ATTACH => Message::RelayAttach(decode_body(payload)?),
             msg_type::PEER_OFFLINE => Message::PeerOffline(decode_body(payload)?),
             other => return Err(CodecError::UnknownMessage(other)),
         };
@@ -891,13 +906,17 @@ mod tests {
                 relay_port: 21117,
                 relay_token: [0x77; 16],
             }),
+            Message::RelayAttach(RelayAttach {
+                session_id: 7,
+                token: [0x77; 16],
+            }),
             Message::PeerOffline(PeerOffline { id: *b"111222333" }),
         ]
     }
 
     #[test]
-    fn table_has_26_unique_types() {
-        assert_eq!(ALL_MSG_TYPES.len(), 26);
+    fn table_has_27_unique_types() {
+        assert_eq!(ALL_MSG_TYPES.len(), 27);
         let mut numbers: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();
         numbers.sort_unstable();
         let before = numbers.len();
@@ -914,7 +933,7 @@ mod tests {
     #[test]
     fn samples_cover_the_whole_table() {
         let samples = sample_messages();
-        assert_eq!(samples.len(), 26);
+        assert_eq!(samples.len(), 27);
         let mut from_samples: Vec<u16> = samples.iter().map(Message::msg_type).collect();
         from_samples.sort_unstable();
         let mut from_table: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();

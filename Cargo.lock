@@ -401,6 +401,7 @@ version = "0.1.0"
 dependencies = [
  "deskmate-core",
  "env_logger",
+ "getrandom 0.4.4",
  "log",
 ]
 
