@@ -15,7 +15,8 @@ Remote desktop internal: kendalikan PC Windows dari Android (dan antar-Windows u
 | `docs/adr/0001-server-architecture.md` | server rendezvous+relay, konfigurasi tidak hardcoded |
 | `docs/adr/0002-serialization-crypto.md` | postcard, Noise XX, SPAKE2, DPAPI |
 | `docs/protocol.md` | kontrak pesan v1 (26 tipe pesan, envelope 24 byte) |
-| `docs/tasks/phase-0.md` | task breakdown fase fondasi |
+| `docs/tasks/phase-0.md` | task breakdown fase fondasi (selesai) |
+| `docs/tasks/phase-1.md` | task breakdown fase 1 — Windows↔Windows end-to-end (15 task) |
 
 ## Perintah
 

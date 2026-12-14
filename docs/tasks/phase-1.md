@@ -1,0 +1,240 @@
+# Task Breakdown — Fase 1 (Windows ↔ Windows, end-to-end)
+
+Tujuan fase: **satu sesi remote desktop Windows ke Windows benar-benar jalan** — connect lewat ID + password, unattended, layar tampil, input masuk, lewat server sendiri. Tanpa Android (Android = Fase 2).
+
+Definition of Done fase ini = seluruh checklist "Ukuran keberhasilan" PRD §10 untuk jendela Windows↔Windows terpenuhi, dibuktikan dengan eksekusi dua instance.
+
+Aturan tetap berlaku: satu task = satu commit (`F1-N: …`), `cargo test --workspace` + clippy `-D` + fmt hijau tiap task, acceptance criteria harus bisa dijalankan.
+
+---
+
+## Ringkasan 15 task
+
+| # | Task | Butuh | Perkiraan |
+|---|---|---|---|
+| F1-1 | Wire codec: envelope + 26 pesan (postcard) | — | 3–4 jam |
+| F1-2 | Identitas perangkat: Ed25519 keypair + penyimpanan | — | 2 jam |
+| F1-3 | Handshake Noise XX + sesi terenkripsi | F1-1, F1-2 | 4–6 jam |
+| F1-4 | Password SPAKE2 + DPAPI + rate limit | F1-3 | 3–4 jam |
+| F1-5 | Transport: TCP framing + UDP datagram + batas | F1-1 | 3 jam |
+| F1-6 | Server: rendezvous (REGISTER/LOOKUP/PEER_ADDR) | F1-1 | 3–4 jam |
+| F1-7 | Server: relay (RELAY_ALLOC/RELAY_OK, token, passthrough) | F1-6 | 3 jam |
+| F1-8 | Hole punching + fallback relay | F1-5, F1-6, F1-7 | 4 jam |
+| F1-9 | Capture Windows: DXGI → frame MJPEG | F1-5 | 4–6 jam |
+| F1-10 | Pipeline video: VIDEO_CONFIG/FRAME/FRAGMEN/FEEDBACK | F1-9 | 4 jam |
+| F1-11 | Input: HID map + SendInput | F1-5 | 3–4 jam |
+| F1-12 | Host Windows: tray, ID, password, 1 sesi, stop, autostart | F1-3..F1-11 | 6–8 jam |
+| F1-13 | Viewer Windows (tanpa Flutter): CLI + dump frame | F1-3..F1-10 | 3–4 jam |
+| F1-14 | Uji end-to-end + Definition of Success (termasuk lock screen) | semua | 4–6 jam |
+| F1-15 | Deploy server ke VPS + firewall + unit systemd | F1-6, F1-7 | 2 jam |
+
+Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/11 → F1-12 → F1-13 → F1-14.
+
+---
+
+## F1-1 — Wire codec: envelope + payload postcard
+
+- **Tujuan:** semua 26 pesan `docs/protocol.md` v1 bisa di-encode/decode.
+- **File tersentuh:** `crates/deskmate-core/src/protocol/{mod.rs,envelope.rs,msg.rs}`, `crates/deskmate-core/Cargo.toml` (tambah `postcard 1.2`), `crates/deskmate-core/src/lib.rs`.
+- **Implementasi:**
+  - `Envelope { magic, version, msg_type, flags, session_id, seq, payload_len }` — encode/decode 24 byte big-endian; `encode() -> Vec<u8>`, `decode(&[u8]) -> Result<(Envelope, &[u8])>`.
+  - Enum `Message` dengan 26 varian + `#[repr(u16)]` = nomor dari §3 (konstanta `msg_type` sebagai `u16`).
+  - Helper payload → postcard: `encode_payload<T: Serialize>`, `decode_payload<T: DeserializeOwned>`.
+  - Validasi: magic salah → error tanpa balasan; `payload_len` > 1 MiB → `protocol_error`; panjang sisa kurang → error.
+- **Acceptance criteria:**
+  - Round-trip setiap 26 varian lulus (test table-driven).
+  - Envelope tetap 24 byte; `INPUT_MOUSE` ≤ 16 byte payload; `VIDEO_FRAME` header 22 byte.
+  - Magic salah / versi 99 / payload_len 2 MiB → error dengan `ErrorCode` yang benar (`protocol_error` / `version_mismatch`).
+  - Tidak ada nomor `msg_type` duplikat (test membandingkan dengan tabel §3).
+  - `postcard` + `serde` derive sudah dipakai; tidak ada `serde_json`.
+
+## F1-2 — Identitas perangkat: Ed25519 keypair + penyimpanan
+
+- **Tujuan:** tiap instalasi punya keypair permanen; ID 9 digit = turunan pubkey (F0-5).
+- **File tersentuh:** `crates/deskmate-core/src/identity.rs`, `crates/deskmate-core/src/lib.rs`, `crates/deskmate-core/Cargo.toml` (tambah `ed25519-dalek 3.0`).
+- **Implementasi:** `DeviceIdentity { private: Ed25519PrivateKey, public: Ed25519PublicKey }`; `load_or_create(path) -> Result<DeviceIdentity>`; tulis kunci ke `%APPDATA%\Wekanz\Deskmate\identity.key` dengan permission user-only (Windows: ACL user; `std::fs` + `icacls` atau `windows` crate); `device_id()` → `device_id_from_pubkey(public)`. `host_fingerprint()` = `SHA-256(pubkey)[0..16]` (§4).
+- **Acceptance criteria:**
+  - Load dua kali → kunci sama, ID sama.
+  - `identity.key` tidak pernah ditulis ke repo (ada di `.gitignore`) dan bukan di `docs/`/`logs/`.
+  - Directory lain di Windows tidak bisa baca file (uji ACL; minimal cek permission user-only).
+  - Test: keypair baru → ID valid 9 digit; `host_fingerprint` 16 byte konsisten.
+
+## F1-3 — Handshake Noise XX + sesi terenkripsi
+
+- **Tujuan:** kanal terenkripsi Noise XX (ADR-0002) antara dua peer, plus key confirmation transcript.
+- **File tersentuh:** `crates/deskmate-core/src/crypto/{noise.rs,confirm.rs}`, `crates/deskmate-core/src/crypto/mod.rs`, `crates/deskmate-core/Cargo.toml` (tambah `snow 0.10.3`).
+- **Implementasi:** `NoiseSession::new_initiator/responder(identity)`; tiga pesan handshake (→ e, ← e ee se, → s se) memetakan ke `HELLO`/`AUTH_CHALLENGE`/`AUTH_RESPONSE`; setelah itu `encrypt(plaintext) -> Vec<u8>` / `decrypt(ciphertext) -> Result<Vec<u8>>`. Key confirmation = keyed-BLAKE2s(kunci sesi, transcript) sesuai §4.1.
+- **Acceptance criteria:**
+  - Test loopback (dua `NoiseSession` di memori) → handshake selesai, pesan dua arah roundtrip.
+  - Ciphertext 1 byte diubah → decrypt gagal (`protocol_error`), bukan plaintext sampah.
+  - Transcript diubah (HELLO beda) → key confirmation gagal.
+  - `snow` config string persis `Noise_XX_25519_ChaChaPoly_BLAKE2s`.
+
+## F1-4 — Password SPAKE2 + DPAPI + rate limit
+
+- **Tujuan:** membuktikan password unattended tanpa membocorkannya, dan menyimpannya aman.
+- **File tersentuh:** `crates/deskmate-core/src/auth/{spake2.rs,password_store.rs,rate_limit.rs}`, `crates/deskmate-core/src/auth/mod.rs`, `crates/deskmate-core/Cargo.toml` (tambah `spake2 0.4`, `windows` crate hanya di `#[cfg(windows)]`).
+- **Implementasi:**
+  - `PasswordStore::set/get/has` — simpan via DPAPI (`CryptProtectData`/`CryptUnprotectData`) ke `%APPDATA%\Wekanz\Deskmate\password.bin`; tanpa DPAPI (Linux dev/test) → fallback file permission 600 **hanya** di `cfg(test)`/dev, bukan build Windows.
+  - `Spake2::start_host(password)` / `Spake2::start_client(password)` → pesan `spake2_msg_*`; key derivasi ke sesi.
+  - `RateLimiter`: 5 percobaan/menit per ID, lockout 60 s; `attempts_left` + `lockout_s` di `AUTH_CHALLENGE`.
+- **Acceptance criteria:**
+  - Handshake SPAKE2 test vector lulus (pakai test vector crate).
+  - Password salah di sisi klien → `AUTH_FAILED{auth_failed}` pada percobaan tercatat (bukan crash, bukan timeout).
+  - `password.bin` tidak berisi plaintext (grep 8-byte sampel password → tidak ada).
+  - 5 percobaan salah → ke-6 `rate_limited` + `lockout_s=60`; setelah 60 s (dites dengan jam disuntik, bukan `sleep`) bisa lagi.
+  - Password kosong → `CONSENT_ONLY` mode (`auth_mode=2`), bukan error.
+
+## F1-5 — Transport: TCP framing + UDP datagram + batas
+
+- **Tujuan:** jalur reliable (TCP) dan datagram (UDP) dengan aturan envelope.
+- **File tersentuh:** `crates/deskmate-core/src/transport/{tcp.rs,udp.rs,mod.rs}`.
+- **Implementasi:** TCP: baca 24 byte header → `payload_len` → tepat N byte; tolak `payload_len` > 1 MiB; `seq` per channel; jendela duplikat 64. UDP: satu datagram = satu envelope; maksimum 1200 byte; paket > batas dibuang tanpa balasan.
+- **Acceptance criteria:**
+  - Test loopback TCP: 1000 pesan bolak-balik, urut, utuh.
+  - Kirim `payload_len` 2 MiB → penerima menutup koneksi dengan `protocol_error`, bukan OOM.
+  - UDP: paket 1138 byte lolos; 1201 byte ditolak (dicatat debug, tidak dikirim).
+  - Koneksi putus di tengah payload → error terklasifikasi (`peer_offline` / `protocol_error`), bukan panic.
+
+## F1-6 — Server: rendezvous
+
+- **Tujuan:** `deskmate-server` melayani `REGISTER`/`REGISTER_OK`/`LOOKUP`/`LOOKUP_OK`/`PEER_ADDR`/`PEER_OFFLINE` di UDP 21116.
+- **File tersentuh:** `crates/deskmate-server/src/{lib.rs,store.rs,rendezvous.rs}`, `crates/deskmate-server/src/main.rs`, `crates/deskmate-server/Cargo.toml` (tambah `tokio` — lihat catatan dependensi).
+- **Implementasi:** tabel `id → {addr, pubkey, last_seen}` di memori (RwLock); heartbeat 30 s; kedaluwarsa 90 s → `PEER_OFFLINE`; ID bertabrakan → tolak `REGISTER`; signature Ed25519 pada payload `REGISTER` diverifikasi.
+- **Acceptance criteria:**
+  - Test: register → lookup dari "viewer" mendapat addr+pubkey sama; setelah 90 s tanpa heartbeat → lookup dapat `PEER_OFFLINE`.
+  - ID sama dua host berbeda → `REGISTER` kedua ditolak.
+  - `REGISTER` dengan tanda tangan salah ditolak.
+  - Server tidak pernah menyimpan/log password/payload (hanya metadata: id, addr, waktu).
+
+## F1-7 — Server: relay
+
+- **Tujuan:** relay buta isi sebagai fallback.
+- **File tersentuh:** `crates/deskmate-server/src/relay.rs`.
+- **Implementasi:** TCP 21117; `RELAY_ALLOC{session_id, host_id}` → `RELAY_OK{relay_addr, relay_token}`; token 16 byte, TTL 60 s, sekali pakai, terikat session_id + kedua ID; setelah match → teruskan byte dua arah tanpa parsing.
+- **Acceptance criteria:**
+  - Token kedaluwarsa (60 s, jam disuntik) → ditolak.
+  - Token dipakai dua kali → ditolak.
+  - Data yang lewat relay identik byte-per-byte dengan yang dikirim (relay tidak mengubah apa pun).
+  - Relay menolak ID yang tidak terdaftar di store (bukan open relay).
+
+## F1-8 — Hole punching + fallback relay
+
+- **Tujuan:** urutan koneksi §6: LOOKUP → PEER_ADDR → probe UDP → kalau gagal → relay.
+- **File tersentuh:** `crates/deskmate-core/src/transport/{punch.rs,mod.rs}`.
+- **Implementasi:** viewer menghubungi server, `PEER_ADDR` memberi alamat host; kirim probe UDP; host menghubungi alamat viewer; tingkap waktu 3 percobaan × 2 s; gagal → `RELAY_ALLOC`. `nat_type` diisi minimal: `open` / `cone` / `symmetric`.
+- **Acceptance criteria:**
+  - LAN / loopback: P2P langsung, relay **tidak** tersentuh (uji dengan relay dimatikan → sesi tetap jalan).
+  - Simulasi NAT sulit (dua peer dipaksa relay-only oleh test flag) → sesi tetap jalan via relay.
+  - Waktu keputusan fallback ≤ 6 s.
+
+## F1-9 — Capture Windows: DXGI → frame
+
+- **Tujuan:** capture layar Windows 30 fps + encode MJPEG dulu (codec 3, sudah ada di protokol).
+- **File tersentuh:** `crates/deskmate-core/src/capture/{mod.rs,windows.rs}` (windows-only `#[cfg(windows)]`), `crates/deskmate-core/Cargo.toml` (tambah `windows 0.6x` dengan fitur `Win32_Graphics_Dxgi*`, `Win32_Graphics_Imaging`; dan `image`/`jpeg-encoder` untuk MJPEG — lihat catatan).
+- **Implementasi:** `DesktopDuplication` (DXGI) → `ID3D11Texture2D` → staging texture CPU → BGRA → `jpeg-encoder` (quality 70). `ScreenCapture::next_frame() -> Result<Frame { data, width, height, ts_us, codec }>`. Handle: monitor mati / desktop switch (`DXGI_ERROR_ACCESS_LOST`) → re-init.
+- **Acceptance criteria:**
+  - Jalankan 100 frame 1080p → tidak panic; fps terukur ≥ 24 (catat angka nyata).
+  - Putar monitor / ubah resolusi → capture tetap hidup setelah re-init.
+  - Frame pertama setelah `ACCESS_LOST` ≤ 1 s.
+  - CPU encode MJPEG 1080p 30 fps < 30% (catat angka nyata).
+- **Catatan keputusan (perlu OK Kak):** Fase 1 pakai **MJPEG** dulu untuk membuktikan pipeline; H.264/HEVC via hardware (Media Foundation/NVENC) jadi task terpisah F1-10b setelah pipeline terbukti. Alasan: MJPEG tidak butuh FFmpeg, deterministik untuk test, dan `codec=3` sudah di kontrak.
+
+## F1-10 — Pipeline video: config, fragmen, feedback
+
+- **Tujuan:** `VIDEO_CONFIG`, `VIDEO_FRAME` (fragmen ≤ 1138 byte), `VIDEO_FEEDBACK`, `KEYFRAME_REQUEST` jalan.
+- **File tersentuh:** `crates/deskmate-core/src/video/{mod.rs,frag.rs,feedback.rs}`.
+- **Implementasi:** fragmentasi frame → `frag_count`, reassembly 16 frame / 100 ms (buang yang tak lengkap); `VIDEO_FEEDBACK` → host atur bitrate/quality jpeg (loss > 5% atau rtt > 200 ms → turunkan; 5 s rendah → naikkan); `KEYFRAME_REQUEST` → host kirim frame penuh baru (MJPEG semua frame keyframe → cukup kirim frame baru).
+- **Acceptance criteria:**
+  - Frame 1080p (≈150 KB JPEG) dipecah jadi ≤ 1138 byte/chunk, diterima utuh di sisi lain, direassembly → byte sama.
+  - Drop 10% chunk acak → frame yang tak lengkap dibuang dalam 100 ms, tidak menumpuk (test ukuran antrean ≤ 16 frame).
+  - Feedback "loss 20%" → kualitas JPEG turun dalam ≤ 2 s (test fungsi murni).
+  - Latensi host→viewer di loopback < 50 ms (catat angka nyata).
+
+## F1-11 — Input: HID map + SendInput
+
+- **Tujuan:** input viewer sampai ke Windows host.
+- **File tersentuh:** `crates/deskmate-core/src/input/{mod.rs,hid_map.rs,windows.rs}`.
+- **Implementasi:** `hid_map.rs` — Tabel HID usage page `0x07` → Windows scan code/VK untuk minimal: A–Z, 0–9, Enter, Esc, Tab, Backspace, Space, Shift/Ctrl/Alt, panah, F1–F12, Delete, Home/End/PgUp/PgDn. `windows.rs` — `SendInput`: `INPUT_MOUSE` (move_abs 0..65535 → layar, button, wheel), `INPUT_KEY` (scancode + modifier), `INPUT_TEXT` (unicode). `Video_frame` input state → tidak ada state liar (semua key di-release saat `BYE`).
+- **Acceptance criteria:**
+  - Test unit: 40+ pemetaan HID → scancode/VK dicek dengan tabel referensi.
+  - Loopback: viewer kirim teks "Hello, Deskmate!" + Enter → host menerima event yang sama (direkam lewat test hook, bukan dengan mata).
+  - `Ctrl+C` / `Alt+Tab` terkirim sebagai kombinasi (modifier + key).
+  - Saat `BYE`, semua modifier yang tertahan di-release (test).
+- **Catatan:** membutuhkan sesi desktop interaktif; test headless cukup untuk map dan event construction; verifikasi nyata di F1-14.
+
+## F1-12 — Host Windows: aplikasi
+
+- **Tujuan:** host yang bisa dipakai: ID tampil, password di-set, unattended, satu sesi, stop darurat, tray + autostart.
+- **File tersentuh:** `crates/deskmate-host/src/*` (crate baru di workspace), `Cargo.toml` workspace.
+- **Implementasi:**
+  - UI minimal: **sebelum Flutter (Fase 2)** — window Win32 native (atau tray + dialog). Tampilkan ID 9 digit, status, tombol Set Password / Stop / Quit.
+  - Alur `AUTH_CHALLENGE` → `password_only` / `password+consent` / `consent_only`; `CONSENT_REQUEST` menampilkan dialog Terima/Tolak 30 s.
+  - Satu sesi aktif (H-6 `busy`); `Stop` lokal → `BYE{rejected}` < 1 s (H-8).
+  - Tray icon + `Start with Windows` (registry HKCU Run) (H-9); log sesi masuk (waktu, ID remote, hasil) (H-5); autostart.
+  - Lock screen: jalankan di sesi user; lihat F1-14 untuk uji.
+- **Acceptance criteria:**
+  - Tanpa sentuhan di host: password benar → sesi terbentuk (mode `password_only`).
+  - Klik Stop → koneksi viewer putus < 1 s; viewer dapat `BYE{rejected}`.
+  - Koneksi kedua → `busy`.
+  - Restart host → ID sama; password tetap (dari DPAPI); tray hidup lagi.
+  - Log tidak memuat password/plaintext payload (grep test).
+
+## F1-13 — Viewer Windows (tanpa Flutter)
+
+- **Tujuan:** instance kedua untuk membuktikan sesi — cukup **tanpa GUI berat**.
+- **File tersentuh:** `crates/deskmate-viewer/src/main.rs` (crate baru), `Cargo.toml`.
+- **Implementasi (default):** CLI `deskmate-viewer --connect <id> --password <pw>` → LOOKUP → handshake → terima `VIDEO_FRAME` → tulis frame terakhir ke `frame.jpg` tiap N frame + cetak `fps`, `latensi (PING/PONG)`, `bytes`. Opsional flag `--window` (Win32 window menampilkan frame) kalau Kak mau lihat langsung — lihat pertanyaan terbuka.
+- **Acceptance criteria:**
+  - `frame.jpg` bisa dibuka dan isinya = layar host saat itu (dicek visual oleh manusia, 1×).
+  - Viewer mencetak fps ≥ 24 dan latensi p95 < 150 ms di LAN (angka nyata).
+  - Password salah → pesan `auth_failed`, exit non-zero, **tidak** hang.
+  - Ctrl-C menutup sesi rapi → host tidak "busy" selama 30 s.
+
+## F1-14 — Uji end-to-end + Definition of Success
+
+- **Tujuan:** membuktikan checklist PRD §10 di mesin nyata.
+- **File tersentuh:** `docs/test-plan-fase-1.md`, `docs/test-evidence/` (foto/log).
+- **Langkah uji & hasil yang harus dicatat:**
+  1. Dua instance di LAN: ID + password → sesi terbentuk, unattended, tanpa dialog ✅
+  2. fps ≥ 24 @1080p, input teks & mouse terverifikasi ✅
+  3. **Lock screen:** host dikunci (Win+L), viewer connect → layar terkunci tampil, ketik password Windows dari viewer, desktop masuk ✅ (kalau gagal → catat, dan buat task fallback `helper service` tinjau)
+  4. P2P gagal → relay aktif (paksa relay-only) ✅
+  5. Password salah 5× → `rate_limited` + lockout ✅
+  6. Log server tidak berisi payload ✅ (grep bukti)
+  7. `Stop` host < 1 s ✅
+  8. Restart host → ID/password sama ✅
+  9. Latensi LAN & WAN (kalau VPS sudah jalan) dicatat ✅
+- **Acceptance criteria:** `docs/test-plan-fase-1.md` terisi semua dengan output nyata (angka, bukan klaim), 0 item gagal tanpa tindak lanjut tercatat.
+
+## F1-15 — Deploy server ke VPS
+
+- **Tujuan:** `deskmate-server` jalan di `43.129.52.52`, DNS `deskmate.wekanz.id`.
+- **File tersentuh:** `docs/deploy-server.md`, `deploy/deskmate-server.service`.
+- **Langkah:** A record → 43.129.52.52; buka UDP 21116, TCP 21116, TCP 21117 di firewall VPS (dan cek tidak diblokir provider); `cargo build --release`; systemd unit `Restart=always`, `User=deskmate`, log ke journald; `deskmate-server --check-config` di VPS; uji dari luar (LOOKUP dari HP/laptop).
+- **Acceptance criteria:** `--check-config` OK di VPS; `REGISTER` host rumahan terlihat dari VPS log; `nc -zu` / test UDP dari luar berhasil; server restart → heartbeat host konek lagi ≤ 30 s.
+
+---
+
+## Dependensi baru yang perlu persetujuan Kak
+
+| Crate | Untuk | Catatan |
+|---|---|---|
+| `postcard 1.2` | payload wire (F1-1) | ADR-0002 |
+| `ed25519-dalek 3.0` | identitas perangkat (F1-2) | ADR-0002 |
+| `snow 0.10.3` | Noise XX (F1-3) | ADR-0002 |
+| `spake2 0.4` | password PAKE (F1-4) | ADR-0002 |
+| `windows 0.6x` | DPAPI, SendInput, DXGI, tray, ACL | hanya `#[cfg(windows)]` — di Linux test tidak dikompilasi |
+| `tokio 1.x` | server async + host/transport | **belum pernah disetujui**; alternatif: std thread + non-blocking. Perlu keputusan. |
+| `jpeg-encoder` (atau `image`) | MJPEG Fase 1 (F1-9) | Fase 2: ganti H.264 via Media Foundation/FFmpeg |
+| `clap 4` | argumen CLI viewer/host | opsional; parser manual sudah ada di server |
+
+## Pertanyaan terbuka Fase 1 (punya default)
+
+| # | Pertanyaan | Default kalau tidak dijawab |
+|---|---|---|
+| 1 | Viewer Fase 1 cukup CLI + dump `frame.jpg`, atau perlu window Win32 untuk melihat langsung? | CLI + dump frame; window menyusul di Fase 2 (Flutter) — hemat waktu |
+| 2 | Async runtime: **tokio** untuk server, atau std thread murni? | `tokio` (server butuh banyak koneksi; lebih sulit salah) — **mohon OK** karena dependensi besar |
+| 3 | Codec Fase 1: MJPEG dulu (F1-9), H.264 hardware (F1-10b) setelah pipeline jalan? | MJPEG dulu |
+| 4 | Host Fase 1: window Win32 native (bukan Flutter)? | Ya — Flutter baru Fase 2, satu codebase UI tetap untuk Windows final + Android |
+| 5 | Batas waktu F1-14 untuk uji lock screen: kalau gagal, lanjut atau hentikan? | Catat sebagai risiko terbuka, lanjut ke F1-15; fallback helper service jadi task F1-16 terpisah |
