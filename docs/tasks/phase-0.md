@@ -48,16 +48,21 @@ Aturan: satu task = satu commit. Kerjakan berurutan.
 - **Implementasi:** minimal 10 varian dari AGENTS.md; `Display` dalam Inggris; `as_str()` snake_case stabil; test round-trip string ↔ varian.
 - **Acceptance criteria:** 10+ varian, `as_str()` cocok dengan string test, `to_string()` tidak terduplikasi.
 
-## F0-5 — Penurunan ID perangkat (H-1)
+## F0-5 — Penurunan ID perangkat (H-1) ✅ (sudah dikerjakan)
 
-- **Tujuan:** fungsi deterministik `device_id_from_pubkey(pubkey: &[u8]) -> String` (9 digit).
+- **Hasil:** `crates/deskmate-core/src/device_id.rs` — `device_id_from_pubkey(&[u8]) -> String` = `SHA-256(pubkey)` 8 byte pertama (BE) mod 10^9, zero-pad 9 digit; `is_valid_device_id(&str)` (hanya 9 digit ASCII). Test vector dipatok: pubkey `[0xaa;32]` → `079373600`, `[0xbb;32]` → `638031716`, `[0x00;32]` → `061709175` (uji padding nol).
+- **Dependensi:** `sha2 0.11.3` (hash yang sama dipakai `host_fingerprint` di `docs/protocol.md` §4).
+
+- **Tujuan (asli):** fungsi deterministik `device_id_from_pubkey` (9 digit).
 - **File tersentuh:** `crates/deskmate-core/src/device_id.rs`, `crates/deskmate-core/src/lib.rs`.
 - **Implementasi:** ambil byte dari hash pubkey (SHA-256 atau BLAKE3 — pilih satu), modulo 10^9, zero-pad 9 digit. Test: input sama → ID sama; beda pubkey → beda ID (uji beberapa); selalu 9 digit; semua digit numerik.
 - **Acceptance criteria:** test-tesnya lulus; tidak ada pemotongan bit/byte yang ditulis `unsafe`.
 
-## F0-6 — Setup log + perintah skrip
+## F0-6 — Setup log + perintah skrip ✅ (sudah dikerjakan)
 
-- **Tujuan:** logging `log` + `env_logger` di binary server; `DESKMATE_LOG` mengatur level tanpa rebuild (X-3).
+- **Hasil:** `crates/deskmate-server/src/main.rs` — arg parser (`--version`, `--help`, `--check-config`), `DESKMATE_LOG` (`error|warn|info|debug|trace|off`, default `info`, nilai tak dikenal → `info`), `log` + `env_logger 0.11.13`; `--check-config` mencetak host/port/pubkey **ter-mask** dan exit 0, error config → exit 1. Diverifikasi end-to-end termasuk membaca `%APPDATA%\Wekanz\Deskmate\config.toml` asli.
+
+- **Tujuan (asli):** logging `log` + `env_logger` di binary server; `DESKMATE_LOG` mengatur level tanpa rebuild (X-3).
 - **File tersentuh:** `crates/deskmate-server/src/main.rs`, `crates/deskmate-server/Cargo.toml`, `README.md`.
 - **Acceptance criteria:** `DESKMATE_LOG=debug cargo run -p deskmate-server -- --check-config` mencetak log level debug; tanpa env hanya `info`; `--check-config` mencetak konfigurasi server yang ter-resolve (host + port; **pubkey dicetak ter-mask**) lalu exit 0; tidak ada secret di log.
 
@@ -67,11 +72,11 @@ Aturan: satu task = satu commit. Kerjakan berurutan.
 
 | Task | Urutan | Perkiraan |
 |---|---|---|
-| F0-1 | selesai | — |
-| F0-2 | 1 | 1–2 jam (diskusi desain) |
-| F0-3 | 2 | 2–4 jam |
-| F0-4 | 3 | 1 jam |
-| F0-5 | 4 | 1 jam |
-| F0-6 | 5 | 1–2 jam |
+| F0-1 | ✅ selesai | — |
+| F0-2 | ✅ selesai | — (diskusi desain) |
+| F0-4 | ✅ selesai | — (dikerjakan sebelum F0-3) |
+| F0-3 | ✅ selesai | — |
+| F0-5 | ✅ selesai | — |
+| F0-6 | ✅ selesai | — |
 
-Setelah F0 selesai → **Fase 1**: host Windows (DXGI capture, SendInput, transport UDP/TCP) + viewer Windows, dites dua instance.
+**Fase 0 selesai** (14 Des 2026): 44 test hijau (`cargo test --workspace`), clippy `-D warnings` bersih, fmt bersih. Lanjut ke Fase 1: host Windows (DXGI capture, SendInput, transport UDP/TCP) + viewer Windows, dites dua instance.

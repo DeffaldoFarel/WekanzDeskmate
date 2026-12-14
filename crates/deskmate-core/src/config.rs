@@ -198,7 +198,7 @@ pub fn resolve(src: &Sources<'_>) -> Result<ServerConfig, ConfigError> {
         .or_else(|| src.build_server_pubkey.and_then(non_empty))
         .ok_or_else(|| {
             ConfigError::invalid(format!(
-                "server_pubkey is missing: set [{ENV_SERVER_PUBKEY}] (64 hex chars) or \
+                "server_pubkey is missing: set {ENV_SERVER_PUBKEY} (64 hex chars) or \
                  [server] server_pubkey in config.toml; a client never connects unpinned (X-7)"
             ))
         })?;

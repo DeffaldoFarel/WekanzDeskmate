@@ -4,7 +4,7 @@ Remote desktop internal: kendalikan PC Windows dari Android (dan antar-Windows u
 
 ## Status
 
-**Fase 0 — Fondasi.** Belum ada fitur remote desktop. Lihat `docs/tasks/phase-0.md`.
+**Fase 0 — Fondasi selesai.** Belum ada fitur remote desktop (listener UDP/TCP masuk Fase 1). Lihat `docs/tasks/phase-0.md`.
 
 ## Dokumen
 
@@ -13,6 +13,8 @@ Remote desktop internal: kendalikan PC Windows dari Android (dan antar-Windows u
 | `PRD.md` | kebutuhan, non-goals, Definition of Success |
 | `AGENTS.md` | aturan kerja untuk coding agent |
 | `docs/adr/0001-server-architecture.md` | server rendezvous+relay, konfigurasi tidak hardcoded |
+| `docs/adr/0002-serialization-crypto.md` | postcard, Noise XX, SPAKE2, DPAPI |
+| `docs/protocol.md` | kontrak pesan v1 (26 tipe pesan, envelope 24 byte) |
 | `docs/tasks/phase-0.md` | task breakdown fase fondasi |
 
 ## Perintah
@@ -21,7 +23,32 @@ Remote desktop internal: kendalikan PC Windows dari Android (dan antar-Windows u
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
+
 cargo run -p deskmate-server -- --version
+cargo run -p deskmate-server -- --check-config   # butuh DESKMATE_SERVER_PUBKEY
+```
+
+## Konfigurasi server
+
+Tangga prioritas (tertinggi menang), per field — detail di `docs/adr/0001-server-architecture.md`:
+
+| Prioritas | Sumber | Contoh |
+|---|---|---|
+| 1 | env | `DESKMATE_SERVER=host:port`, `DESKMATE_SERVER_PUBKEY=<64 hex>`, `DESKMATE_RELAY_PORT=21117` |
+| 2 | `config.toml` | `%APPDATA%\Wekanz\Deskmate\config.toml` → `[server] host / rendezvous_port / relay_port / server_pubkey` |
+| 3 | default build | `DESKMATE_DEFAULT_SERVER`, `DESKMATE_DEFAULT_SERVER_PUBKEY`, `DESKMATE_DEFAULT_RELAY_PORT` saat compile |
+| 4 | fallback | `deskmate.wekanz.id`, 21116, 21117 |
+
+`server_pubkey` **wajib** (64 hex, X-7) — tanpa itu klien menolak jalan. Log: `DESKMATE_LOG=error|warn|info|debug|trace` (default `info`).
+
+Contoh `config.toml` (self-host di VPS sendiri):
+
+```toml
+[server]
+host = "pc.rumahku.id"
+rendezvous_port = 21116
+relay_port = 21117
+server_pubkey = "0123…cdef"   # 64 karakter hex, kunci publik server kamu
 ```
 
 ## Prasyarat dev
@@ -31,11 +58,12 @@ cargo run -p deskmate-server -- --version
 | Rust 1.98+ | ✅ terpasang |
 | Git | ✅ |
 | Flutter SDK | ❌ belum — dibutuhkan mulai Fase 2 (`app/`) |
+| Python / make | ❌ tidak dipakai (jangan tambah `Makefile`) |
 
 ## Struktur
 
 ```
-crates/deskmate-core/    library: config, protokol, crypto, transport
-crates/deskmate-server/  binary: rendezvous + relay
+crates/deskmate-core/    library: config, device_id, error (protokol/crypto/transport menyusul)
+crates/deskmate-server/  binary: rendezvous + relay (Fase 1)
 app/                     Flutter (Fase 2)
 ```

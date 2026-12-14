@@ -10,3 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 deskmate-core = { path = "../deskmate-core" }
+# F0-6: logging, level controlled by DESKMATE_LOG (X-3).
+log = "0.4.35"
+env_logger = "0.11.13"
