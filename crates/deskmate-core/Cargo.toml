@@ -1,0 +1,9 @@
+[package]
+name = "deskmate-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "deskmate_core"
+path = "src/lib.rs"

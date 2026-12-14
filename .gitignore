@@ -1,0 +1,20 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Flutter / Dart (Fase 2)
+app/.dart_tool/
+app/build/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/windows/flutter/ephemeral/
+app/android/.gradle/
+app/android/local.properties
+
+# Local config & secrets — jangan pernah commit
+.env
+.env.*
+**/config.toml
+**/*.key
+**/*.pem
+*.log

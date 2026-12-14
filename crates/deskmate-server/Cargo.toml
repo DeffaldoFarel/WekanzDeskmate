@@ -1,0 +1,12 @@
+[package]
+name = "deskmate-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "deskmate-server"
+path = "src/main.rs"
+
+[dependencies]
+deskmate-core = { path = "../deskmate-core" }

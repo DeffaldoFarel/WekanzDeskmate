@@ -1,0 +1,69 @@
+# Task Breakdown — Fase 0 (Fondasi)
+
+Tujuan fase: repo bisa di-build, dites, dan aturannya terdokumentasi — **sebelum** satu baris fitur remote desktop ditulis. Selesai fase ini = `cargo test --workspace` hijau pada repo yang (hampir) kosong, dan semua keputusan punya rumah.
+
+Aturan: satu task = satu commit. Kerjakan berurutan.
+
+---
+
+## F0-1 — Workspace scaffold ✅ (sudah dikerjakan)
+
+- **Tujuan:** cargo workspace dengan dua crate + `AGENTS.md` + `.gitignore` + `README.md`.
+- **File tersentuh:** `Cargo.toml`, `crates/deskmate-core/**`, `crates/deskmate-server/**`, `.gitignore`, `AGENTS.md`, `README.md`, `docs/tasks/phase-0.md`.
+- **Acceptance criteria:**
+  - `cargo test --workspace` hijau.
+  - `cargo run -p deskmate-server -- --version` mencetak versi.
+  - `deskmate-core/src/config.rs` adalah satu-satunya file kode yang memuat string `deskmate.wekanz.id`.
+
+## F0-2 — Kontrak protokol (dokumen)
+
+- **Tujuan:** `docs/protocol.md` — envelope pesan, daftar tipe pesan, field, arah, versi.
+- **File tersentuh:** `docs/protocol.md`, `PRD.md` (hanya menambah tautan bila perlu).
+- **Isi minimal (semua dirancang, belum diimplementasi):**
+  - Header envelope: `magic`, `version: u8`, `msg_type: u16`, `session_id`, `payload_len`; payload = bincode/JSON berversi (pilih salah satu dan catat di ADR).
+  - Daftar tipe pesan: `hello`, `auth_challenge`, `auth_response`, `auth_ok`, `auth_failed`, `consent_request`, `consent_response` (H-4), `video_frame` (UDP), `input_event` (tap/move/key/modifier), `ping`/`pong`, `bye`.
+  - Handshake 4 langkah (X-1): `hello` → `auth_challenge` → `auth_response` → `auth_ok`.
+  - Kode alasan penolakan memakai enum `ErrorCode` (X-4).
+- **Acceptance criteria:** setiap pesan punya field + satuan + arah; ada bagian "versi & kompatibilitas" (cara klien menolak versi tak cocok → `version_mismatch`); tidak ada field yang "TBD".
+
+## F0-3 — Modul `config` + test resolusi (X-6, X-7)
+
+- **Tujuan:** implementasi tangga prioritas alamat server: env `DESKMATE_SERVER` → `config.toml` → `option_env!("DESKMATE_DEFAULT_SERVER")` → fallback.
+- **File tersentuh:** `crates/deskmate-core/src/config.rs`, `crates/deskmate-core/src/lib.rs`, `crates/deskmate-core/Cargo.toml` (boleh tambah `serde` + `toml` + `serde_json` di sini — **satu-satunya** tempat dependensi baru diizinkan untuk F0).
+- **Implementasi:** struct `ServerConfig { host, rendezvous_port, relay_port, server_pubkey }`; fungsi `resolve(env, file_content, build_default) -> Result<ServerConfig, Error>` yang **murni** (sumber input dioper sebagai parameter → gampang dites tanpa memodifikasi env proses). Test: env menang atas file; file menang atas build default; build default menang atas fallback; port default 21116/21117; pubkey invalid → error; host kosong → error.
+- **Acceptance criteria:** semua test di atas lulus; `grep -rn "deskmate.wekanz.id" crates/` hanya kena `config.rs`; error pakai `ErrorCode`; tidak ada `std::env` dipanggil di dalam fungsi murni.
+
+## F0-4 — Enum `ErrorCode` (X-4)
+
+- **Tujuan:** satu enum yang dipakai seluruh crate untuk kode alasan.
+- **File tersentuh:** `crates/deskmate-core/src/error.rs`, `crates/deskmate-core/src/lib.rs` (export).
+- **Implementasi:** minimal 10 varian dari AGENTS.md; `Display` dalam Inggris; `as_str()` snake_case stabil; test round-trip string ↔ varian.
+- **Acceptance criteria:** 10+ varian, `as_str()` cocok dengan string test, `to_string()` tidak terduplikasi.
+
+## F0-5 — Penurunan ID perangkat (H-1)
+
+- **Tujuan:** fungsi deterministik `device_id_from_pubkey(pubkey: &[u8]) -> String` (9 digit).
+- **File tersentuh:** `crates/deskmate-core/src/device_id.rs`, `crates/deskmate-core/src/lib.rs`.
+- **Implementasi:** ambil byte dari hash pubkey (SHA-256 atau BLAKE3 — pilih satu), modulo 10^9, zero-pad 9 digit. Test: input sama → ID sama; beda pubkey → beda ID (uji beberapa); selalu 9 digit; semua digit numerik.
+- **Acceptance criteria:** test-tesnya lulus; tidak ada pemotongan bit/byte yang ditulis `unsafe`.
+
+## F0-6 — Setup log + perintah skrip
+
+- **Tujuan:** logging `log` + `env_logger` di binary server; `DESKMATE_LOG` mengatur level tanpa rebuild (X-3).
+- **File tersentuh:** `crates/deskmate-server/src/main.rs`, `crates/deskmate-server/Cargo.toml`, `README.md`.
+- **Acceptance criteria:** `DESKMATE_LOG=debug cargo run -p deskmate-server -- --check-config` mencetak log level debug; tanpa env hanya `info`; `--check-config` mencetak konfigurasi server yang ter-resolve (host + port; **pubkey dicetak ter-mask**) lalu exit 0; tidak ada secret di log.
+
+---
+
+## Urutan & estimasi kasar
+
+| Task | Urutan | Perkiraan |
+|---|---|---|
+| F0-1 | selesai | — |
+| F0-2 | 1 | 1–2 jam (diskusi desain) |
+| F0-3 | 2 | 2–4 jam |
+| F0-4 | 3 | 1 jam |
+| F0-5 | 4 | 1 jam |
+| F0-6 | 5 | 1–2 jam |
+
+Setelah F0 selesai → **Fase 1**: host Windows (DXGI capture, SendInput, transport UDP/TCP) + viewer Windows, dites dua instance.
