@@ -5,6 +5,7 @@
 pub mod config;
 pub mod error;
 
+pub use config::{ServerConfig, resolve};
 pub use error::ErrorCode;
 
 /// Crate version, surfaced so callers do not hardcode it.

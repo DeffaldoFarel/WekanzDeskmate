@@ -28,14 +28,20 @@ Aturan: satu task = satu commit. Kerjakan berurutan.
   - Kode alasan penolakan memakai enum `ErrorCode` (X-4).
 - **Acceptance criteria:** setiap pesan punya field + satuan + arah; ada bagian "versi & kompatibilitas" (cara klien menolak versi tak cocok → `version_mismatch`); tidak ada field yang "TBD".
 
-## F0-3 — Modul `config` + test resolusi (X-6, X-7)
+## F0-3 — Modul `config` + test resolusi (X-6, X-7) ✅ (sudah dikerjakan)
 
-- **Tujuan:** implementasi tangga prioritas alamat server: env `DESKMATE_SERVER` → `config.toml` → `option_env!("DESKMATE_DEFAULT_SERVER")` → fallback.
+- **Hasil:** `crates/deskmate-core/src/config.rs` — `resolve(&Sources)` murni, `resolve_from_process()`, `default_config_path()`, `ServerConfig` + `ConfigError`. 24 test (env→file→build→fallback, port default, pubkey hex 64, host lowercased, IPv6 bracket, toml ketat).
+- **Catatan urutan:** F0-4 (ErrorCode) dikerjakan **lebih dulu** dari F0-3 karena acceptance F0-3 mensyaratkan error memakai `ErrorCode`; `ConfigInvalid` ditambah sebagai nilai 11.
+- **Dependensi baru (disetujui):** `serde 1.0.230` (derive) + `toml 1.2.3` — hanya untuk parse `config.toml`.
+
+- **Tujuan (asli):** implementasi tangga prioritas alamat server: env `DESKMATE_SERVER` → `config.toml` → `option_env!("DESKMATE_DEFAULT_SERVER")` → fallback.
 - **File tersentuh:** `crates/deskmate-core/src/config.rs`, `crates/deskmate-core/src/lib.rs`, `crates/deskmate-core/Cargo.toml` (boleh tambah `serde` + `toml` + `serde_json` di sini — **satu-satunya** tempat dependensi baru diizinkan untuk F0).
 - **Implementasi:** struct `ServerConfig { host, rendezvous_port, relay_port, server_pubkey }`; fungsi `resolve(env, file_content, build_default) -> Result<ServerConfig, Error>` yang **murni** (sumber input dioper sebagai parameter → gampang dites tanpa memodifikasi env proses). Test: env menang atas file; file menang atas build default; build default menang atas fallback; port default 21116/21117; pubkey invalid → error; host kosong → error.
 - **Acceptance criteria:** semua test di atas lulus; `grep -rn "deskmate.wekanz.id" crates/` hanya kena `config.rs`; error pakai `ErrorCode`; tidak ada `std::env` dipanggil di dalam fungsi murni.
 
-## F0-4 — Enum `ErrorCode` (X-4)
+## F0-4 — Enum `ErrorCode` (X-4) ✅ (sudah dikerjakan)
+
+- **Hasil:** `crates/deskmate-core/src/error.rs` — 12 varian (0..10 wire + `ConfigInvalid` = 11, lokal), `as_u8`/`from_u8`/`as_str`/`parse`, `Display`, test round-trip + angka wire dikunci.
 
 - **Tujuan:** satu enum yang dipakai seluruh crate untuk kode alasan.
 - **File tersentuh:** `crates/deskmate-core/src/error.rs`, `crates/deskmate-core/src/lib.rs` (export).

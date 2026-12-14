@@ -60,6 +60,7 @@ Argon2 0.6 tetap relevan hanya bila nanti ada mode "verifikasi tanpa SPAKE2" (mi
 
 ## Tindak lanjut
 
-- [ ] Fase 1: tambah dependensi `postcard`, `serde`, `snow`, `spake2`, `ed25519-dalek` di `crates/deskmate-core/Cargo.toml` HANYA saat task yang membutuhkannya dimulai (jangan di F0-3)
+- [x] `serde` + `toml` ditambahkan **lebih awal** di F0-3 (hanya untuk parse `config.toml`, bukan untuk wire) — menyimpang dari catatan awal "jangan di F0-3", dicatat di `docs/tasks/phase-0.md`
+- [ ] Fase 1: tambah `postcard`, `snow`, `spake2`, `ed25519-dalek` **saat task handshake dimulai**
 - [ ] Fase 1: simpan password host via DPAPI (`windows` crate), tulis test yang memastikan tidak pernah plaintext di disk/log
 - [ ] Fase 2: kunci identitas Android disimpan di Android Keystore

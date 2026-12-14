@@ -383,8 +383,9 @@ Konsekuensi yang diterima: tidak ada packet loss, tapi ada **head-of-line blocki
 | 8 | server_key_mismatch | `server_pubkey` tidak cocok dengan pin (X-7) | `ERROR` |
 | 9 | rate_limited | terlalu banyak percobaan password | `AUTH_FAILED` |
 | 10 | protocol_error | envelope/payload tidak valid | `ERROR`, `BYE` |
+| 11 | config_invalid | konfigurasi lokal tidak valid/ tidak lengkap — **lokal saja**, tidak pernah dikirim ke peer | `ConfigError` (bukan wire) |
 
-Nilai 11+ dicadangkan. Menambah nilai = non-breaking (§8) tapi harus dicatat di sini.
+Nilai 12+ dicadangkan. Menambah nilai = non-breaking (§8) tapi harus dicatat di sini.
 
 ---
 
