@@ -344,7 +344,7 @@ Keduanya terenkripsi (setelah `AUTH_OK`), reliable.
 
 | Pesan | Field (tipe) |
 |---|---|
-| `REGISTER` | id: [u8;9], pubkey: [u8;32], local_port: u16, ttl_s: u16 |
+| `REGISTER` | id: [u8;9], pubkey: [u8;32], local_port: u16, ttl_s: u16, signature: [u8;64] |
 | `REGISTER_OK` | id: [u8;9], heartbeat_s: u16 (default 30) |
 | `LOOKUP` | id: [u8;9] |
 | `LOOKUP_OK` | id: [u8;9], addr: [u8;4] IPv4 + port: u16, pubkey: [u8;32], nat_type: u8 (0=unknown,1=open,2=cone,3=symmetric) |
@@ -354,6 +354,18 @@ Keduanya terenkripsi (setelah `AUTH_OK`), reliable.
 | `PEER_OFFLINE` | id: [u8;9] |
 
 Aturan server: ID bertabrakan → `REGISTER` ditolak (host harus generate ID baru). Heartbeat hilang > 3× interval → `PEER_OFFLINE`. `relay_token` kedaluwarsa 60 detik dan hanya boleh dipakai satu sesi.
+
+**Tanda tangan `REGISTER`.** `signature` = Ed25519 atas byte berikut, dengan kunci privat perangkat pemilik `pubkey`:
+
+```text
+"deskmate-register-v1" ‖ id(9) ‖ pubkey(32) ‖ local_port(BE u16) ‖ ttl_s(BE u16)
+```
+
+Server **wajib** memverifikasi sebelum menyimpan apa pun; gagal → tolak dengan `auth_failed` dan jangan simpan. Tujuannya bukan kerahasiaan, tapi mencegah orang lain mengklaim ID / mencemari buku telepon. Karena `id` ikut ditandatangani, host B tidak bisa mendaftarkan dirinya dengan ID milik host A. Implementasi: `Register::signed` / `Register::verify` (`crates/deskmate-core/src/protocol/msg.rs`).
+
+**Alamat selalu dari sumber datagram**, bukan dari isi pesan — payload `REGISTER`/`LOOKUP` tidak punya field alamat sama sekali, jadi host tidak bisa mengalihkan lookup ke pihak ketiga.
+
+**Pemisahan peran server:** `LOOKUP` dijawab `LOOKUP_OK` bila ID hidup, `PEER_OFFLINE` bila tidak. Server tidak pernah melihat password maupun payload sesi; registry hanya `id → {addr, local_port, pubkey, last_seen}`.
 
 ---
 

@@ -133,9 +133,17 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - UDP: paket 1138 byte lolos; 1201 byte ditolak (dicatat debug, tidak dikirim).
   - Koneksi putus di tengah payload → error terklasifikasi (`peer_offline` / `protocol_error`), bukan panic.
 
-## F1-6 — Server: rendezvous
+## F1-6 — Server: rendezvous ✅ (sudah dikerjakan)
 
-- **Tujuan:** `deskmate-server` melayani `REGISTER`/`REGISTER_OK`/`LOOKUP`/`LOOKUP_OK`/`PEER_ADDR`/`PEER_OFFLINE` di UDP 21116.
+- **Hasil:** crate `deskmate-server` sekarang punya lib (`src/lib.rs`) + `store.rs` + `rendezvous.rs`.
+  - `store::Registry` — peta `id → PeerEntry{addr, local_port, pubkey, last_seen_secs}`; `register(&Register, from, now)` verifikasi tanda tangan → prune → cek tabrakan ID (key beda = `IdTaken`/`busy`), alamat **selalu** dari `from` (sumber datagram); `lookup(&id, now)`; `prune` (kedaluwarsa 90 s = 3× heartbeat 30 s); `HEARTBEAT_SECS=30`, `PEER_EXPIRE_SECS=90`.
+  - `rendezvous::Rendezvous::handle(datagram, from, now_s, now) -> Reply` (murni: `Send`/`Ignore`/`Drop{code,reason}`) — `REGISTER`→`REGISTER_OK`, `LOOKUP`→`LOOKUP_OK`/`PEER_OFFLINE`, magic salah → `Ignore` senyap, pesan klien (PING dll) → `Drop{protocol_error}`. `serve_udp` loop socket dengan timeout 500 ms. `RateGate` anti-amplification: 60 balasan/IP/10 s (`rate_limited`).
+  - `main.rs`: `--bind ADDR` (default `0.0.0.0:21116`), `Action::Run` benar-benar melayani UDP.
+- **Perubahan kontrak:** `REGISTER` dapat field `signature: [u8;64]` (Ed25519 atas `"deskmate-register-v1" ‖ id ‖ pubkey ‖ local_port(BE) ‖ ttl_s(BE)`), plus `Register::signed` / `Register::verify` di core. Didokumentasikan di `docs/protocol.md` §5.12.
+- **Bukti nyata:** test integrasi `crates/deskmate-server/tests/e2e_rendezvous.rs` men-spawn **binary asli**, menunggu banner "mendengarkan", lalu lewat UDP sungguhan: `REGISTER`→`REGISTER_OK` (heartbeat 30), `LOOKUP`→`LOOKUP_OK` (port = port klien, pubkey cocok), ID tak dikenal→`PEER_OFFLINE`, magic salah→**tidak ada balasan** (timeout 300 ms). **Lulus.**
+- **Catatan:** `tokio` **belum** dipakai — rendezvous cukup satu loop UDP `std::net`; tokio ditunda ke F1-7 saat relay butuh TCP konkuren.
+
+- **Tujuan (asli):** `deskmate-server` melayani `REGISTER`/`REGISTER_OK`/`LOOKUP`/`LOOKUP_OK`/`PEER_ADDR`/`PEER_OFFLINE` di UDP 21116.
 - **File tersentuh:** `crates/deskmate-server/src/{lib.rs,store.rs,rendezvous.rs}`, `crates/deskmate-server/src/main.rs`, `crates/deskmate-server/Cargo.toml` (tambah `tokio` — lihat catatan dependensi).
 - **Implementasi:** tabel `id → {addr, pubkey, last_seen}` di memori (RwLock); heartbeat 30 s; kedaluwarsa 90 s → `PEER_OFFLINE`; ID bertabrakan → tolak `REGISTER`; signature Ed25519 pada payload `REGISTER` diverifikasi.
 - **Acceptance criteria:**

@@ -1,11 +1,13 @@
-//! `deskmate-server` — rendezvous + relay (ADR-0001).
+//! `deskmate-server` — rendezvous + relay untuk Wekanz Deskmate (ADR-0001).
 //!
-//! Fase 0: argument parsing, logging and `--check-config` only. The UDP/TCP
-//! listeners land in Fase 1.
+//! Fase 1: rendezvous UDP 21116 (`REGISTER`, `LOOKUP`). Relay TCP 21117 ada di
+//! F1-7.
 
+use std::net::UdpSocket;
 use std::process::ExitCode;
 
 use deskmate_core::config::{self, ServerConfig};
+use deskmate_server::{RateGate, Rendezvous};
 use log::LevelFilter;
 
 const USAGE: &str = "\
@@ -17,6 +19,7 @@ USAGE:
 OPTIONS:
     --version       Cetak versi lalu keluar
     --check-config  Resolve konfigurasi server, cetak (pubkey ter-mask), keluar
+    --bind ADDR     Alamat UDP untuk rendezvous (default 0.0.0.0:21116)
     -h, --help      Cetak bantuan ini
 
 ENV:
@@ -27,13 +30,16 @@ ENV:
 ";
 
 /// What the command line asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
-    Run,
+    Run { bind: String },
     Version,
     Help,
     CheckConfig,
 }
+
+/// Default bind address for the rendezvous service.
+const DEFAULT_BIND: &str = "0.0.0.0:21116";
 
 fn parse_args(args: &[String]) -> Result<Action, String> {
     match args
@@ -42,10 +48,16 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => Ok(Action::Run),
+        [] => Ok(Action::Run {
+            bind: DEFAULT_BIND.to_owned(),
+        }),
         ["--version"] | ["-V"] => Ok(Action::Version),
         ["--help"] | ["-h"] => Ok(Action::Help),
         ["--check-config"] => Ok(Action::CheckConfig),
+        ["--bind", addr] if !addr.trim().is_empty() => Ok(Action::Run {
+            bind: (*addr).to_owned(),
+        }),
+        ["--bind"] => Err("--bind butuh argumen alamat".to_owned()),
         other => Err(format!("argumen tidak dikenal: {other:?}")),
     }
 }
@@ -81,6 +93,32 @@ fn format_config(config: &ServerConfig) -> String {
     )
 }
 
+fn serve(bind: &str) -> ExitCode {
+    let socket = match UdpSocket::bind(bind) {
+        Ok(socket) => socket,
+        Err(e) => {
+            log::error!("gagal bind {bind}: {e}");
+            eprintln!("bind error: {bind}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let local = socket
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| bind.to_owned());
+    log::info!("rendezvous mendengarkan di {local} (udp) — relay tcp menyusul di F1-7");
+
+    let mut service = Rendezvous::new(RateGate::default_gate());
+    match service.serve_udp(&socket, || false) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            log::error!("loop rendezvous berhenti: {e}");
+            eprintln!("server error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
@@ -95,12 +133,12 @@ fn main() -> ExitCode {
     init_logging();
     log::debug!(
         "deskmate-server {} mulai (args={args:?})",
-        deskmate_core::VERSION
+        deskmate_server::VERSION
     );
 
     match action {
         Action::Version => {
-            println!("deskmate-server {}", deskmate_core::VERSION);
+            println!("deskmate-server {}", deskmate_server::VERSION);
             ExitCode::SUCCESS
         }
         Action::Help => {
@@ -124,14 +162,7 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Action::Run => {
-            log::info!("belum ada listener di Fase 0 (lihat docs/tasks/phase-0.md)");
-            println!(
-                "deskmate-server {} — belum ada listener di Fase 0",
-                deskmate_core::VERSION
-            );
-            ExitCode::SUCCESS
-        }
+        Action::Run { bind } => serve(&bind),
     }
 }
 
@@ -144,8 +175,29 @@ mod tests {
     }
 
     #[test]
-    fn no_args_runs() {
-        assert_eq!(parse_args(&[]), Ok(Action::Run));
+    fn no_args_runs_on_the_default_bind() {
+        assert_eq!(
+            parse_args(&[]),
+            Ok(Action::Run {
+                bind: DEFAULT_BIND.to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn custom_bind_is_accepted() {
+        assert_eq!(
+            parse_args(&args(&["--bind", "127.0.0.1:21116"])),
+            Ok(Action::Run {
+                bind: "127.0.0.1:21116".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn bind_without_a_value_is_an_error() {
+        assert!(parse_args(&args(&["--bind"])).is_err());
+        assert!(parse_args(&args(&["--bind", "  "])).is_err());
     }
 
     #[test]

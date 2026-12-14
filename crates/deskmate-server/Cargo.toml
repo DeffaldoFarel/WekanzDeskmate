@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "deskmate_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "deskmate-server"
 path = "src/main.rs"

@@ -438,6 +438,33 @@ pub struct Bye {
 // Server (0x05xx)
 // ---------------------------------------------------------------------------
 
+/// Serde helper for the 64-byte Ed25519 signature.
+///
+/// `serde` implements `Serialize`/`Deserialize` for arrays only up to 32 bytes,
+/// so the signature travels as a length-prefixed byte string (postcard encodes
+/// it as varint length + 64 raw bytes).
+mod sig64 {
+    use serde::de::Error as _;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 64], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[u8; 64], D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        if bytes.len() != 64 {
+            return Err(D::Error::custom(format!(
+                "signature must be 64 bytes, got {}",
+                bytes.len()
+            )));
+        }
+        let mut out = [0u8; 64];
+        out.copy_from_slice(&bytes);
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Register {
     /// Host device ID, 9 ASCII digits.
@@ -448,6 +475,59 @@ pub struct Register {
     pub local_port: u16,
     /// Requested lifetime, seconds.
     pub ttl_s: u16,
+    /// Ed25519 signature over [`register_signing_bytes`]; lets the server prove
+    /// the registrant holds the private key for `pubkey` (F1-6).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the `REGISTER` signature (anti cross-protocol reuse).
+pub const REGISTER_SIGNING_DOMAIN: &[u8] = b"deskmate-register-v1";
+
+/// The exact bytes a `REGISTER.signature` must cover:
+/// `domain ‖ id ‖ pubkey ‖ local_port(BE) ‖ ttl_s(BE)`.
+///
+/// Fixed layout on purpose (not postcard) so the field can never be ambiguous.
+pub fn register_signing_bytes(
+    id: &[u8; 9],
+    pubkey: &[u8; 32],
+    local_port: u16,
+    ttl_s: u16,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(REGISTER_SIGNING_DOMAIN.len() + 9 + 32 + 2 + 2);
+    out.extend_from_slice(REGISTER_SIGNING_DOMAIN);
+    out.extend_from_slice(id);
+    out.extend_from_slice(pubkey);
+    out.extend_from_slice(&local_port.to_be_bytes());
+    out.extend_from_slice(&ttl_s.to_be_bytes());
+    out
+}
+
+impl Register {
+    /// Sign this registration with `identity` (host side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        id: [u8; 9],
+        local_port: u16,
+        ttl_s: u16,
+    ) -> Register {
+        let pubkey = identity.public_key();
+        let signing_bytes = register_signing_bytes(&id, &pubkey, local_port, ttl_s);
+        Register {
+            id,
+            pubkey,
+            local_port,
+            ttl_s,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// `true` when `signature` is valid for the fields (server side).
+    pub fn verify(&self) -> bool {
+        let signing_bytes =
+            register_signing_bytes(&self.id, &self.pubkey, self.local_port, self.ttl_s);
+        crate::identity::verify_signature(&self.pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -782,6 +862,7 @@ mod tests {
                 pubkey: [0x55; 32],
                 local_port: 21116,
                 ttl_s: 90,
+                signature: [0x44; 64],
             }),
             Message::RegisterOk(RegisterOk {
                 id: *b"111222333",
