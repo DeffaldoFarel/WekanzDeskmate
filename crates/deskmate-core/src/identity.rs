@@ -205,7 +205,7 @@ impl DeviceIdentity {
         }
         std::fs::write(path, self.to_file_text())
             .map_err(|e| IdentityError::Io(format!("{}: {e}", path.display())))?;
-        restrict_to_current_user(path)
+        restrict_to_current_user_impl(path).map_err(IdentityError::Permissions)
     }
 }
 
@@ -304,27 +304,24 @@ fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
-/// Make the file readable only by the current user.
-///
-/// Windows: `icacls <file> /inheritance:r /grant:r <USER>:F` removes inherited
-/// ACEs and leaves a single full-control entry for the current user.
-/// Unix: mode 0600.
-fn restrict_to_current_user(path: &Path) -> Result<(), IdentityError> {
+/// Make the file readable only by the current user (used by `identity` and the
+/// password store). Windows: `icacls <file> /inheritance:r /grant:r <USER>:F`
+/// leaves a single full-control ACE for the current user; Unix: mode 0600.
+pub(crate) fn restrict_to_current_user_impl(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let user = std::env::var("USERNAME")
-            .map_err(|_| IdentityError::Permissions("USERNAME is not set".to_owned()))?;
+        let user = std::env::var("USERNAME").map_err(|_| "USERNAME is not set".to_owned())?;
         let output = std::process::Command::new("icacls")
             .arg(path)
             .args(["/inheritance:r", "/grant:r", &format!("{user}:F")])
             .output()
-            .map_err(|e| IdentityError::Permissions(format!("icacls failed to start: {e}")))?;
+            .map_err(|e| format!("icacls failed to start: {e}"))?;
         if !output.status.success() {
-            return Err(IdentityError::Permissions(format!(
+            return Err(format!(
                 "icacls exited with {}: {}",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
-            )));
+            ));
         }
         Ok(())
     }
@@ -332,7 +329,7 @@ fn restrict_to_current_user(path: &Path) -> Result<(), IdentityError> {
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-            .map_err(|e| IdentityError::Permissions(e.to_string()))
+            .map_err(|e| e.to_string())
     }
 }
 

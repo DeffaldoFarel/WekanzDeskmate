@@ -90,9 +90,18 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Transcript diubah (HELLO beda) → key confirmation gagal.
   - `snow` config string persis `Noise_XX_25519_ChaChaPoly_BLAKE2s`.
 
-## F1-4 — Password SPAKE2 + DPAPI + rate limit
+## F1-4 — Password SPAKE2 + DPAPI + rate limit ✅ (sudah dikerjakan)
 
-- **Tujuan:** membuktikan password unattended tanpa membocorkannya, dan menyimpannya aman.
+- **Hasil:** `crates/deskmate-core/src/auth/{mod.rs,spake2.rs,password_store.rs,rate_limit.rs}` —
+  - `HostAuth::start(password, host_id, viewer_id) → (HostAuth, msg_host)` / `.finish(msg_viewer) → [u8;32]`; `ViewerAuth` sama dengan `start_a`. Peran: viewer=A, host=B, identitas = 9 digit ID masing-masing. `session_key = BLAKE2s-256("deskmate-session-key-v1" ‖ spake2_key)`. `AuthError` (`WrongPassword`→`auth_failed`, `EmptyPassword`→`config_invalid`, `Spake2`→`protocol_error`).
+  - `PasswordStore` (`new`, `default_path`, `set`, `get`, `has`, `clear`) — Windows: DPAPI via `CryptProtectData`/`CryptUnprotectData` (windows-sys raw FFI), file `DSMT-PW-DPAPI-1\n<blob>` di `%APPDATA%\Wekanz\Deskmate\password.bin`, ACL user-only; non-Windows debug: `DSMT-PW-DEV-1\n<plaintext>` 0600 (dev saja); non-Windows release: `Unsupported`. Password kosong = `clear()`.
+  - `RateLimiter` (jam disuntik `now_secs`): 5 gagal / 60 s / ID → lockout 60 s (`Verdict::Allowed{attempts_left}` / `Locked{lockout_s}`), `record_failure`, `record_success`, `reset`.
+  - `auth_mode_for(password_set, require_consent)` → 0/1/2 sesuai §4.
+- **Bukti nyata (Windows):** file DPAPI 262 byte, header `DSMT-PW-DPAPI-1\n`, blob mulai `01 00 00 00 d0 8c 9d df` (version + provider GUID DPAPI). Plaintext password tidak ada di file (test `the_file_never_contains_the_plaintext`). `spake2_msg_host`/`spake2_msg_viewer` = 33 byte.
+- **Dependensi:** `spake2 0.4.0`, `windows-sys 0.101.0` (features Win32_Foundation + Win32_Security_Cryptography, hanya `cfg(windows)`).
+- **Integrasi:** test `auth::tests::*` merangkai SPAKE2 → `key_confirm` → tag cocok/tidak cocok; `limiter_blocks_the_sixth_attempt_end_to_end`; password dari `PasswordStore` dipakai SPAKE2.
+
+- **Tujuan (asli):** membuktikan password unattended tanpa membocorkannya, dan menyimpannya aman.
 - **File tersentuh:** `crates/deskmate-core/src/auth/{spake2.rs,password_store.rs,rate_limit.rs}`, `crates/deskmate-core/src/auth/mod.rs`, `crates/deskmate-core/Cargo.toml` (tambah `spake2 0.4`, `windows` crate hanya di `#[cfg(windows)]`).
 - **Implementasi:**
   - `PasswordStore::set/get/has` — simpan via DPAPI (`CryptProtectData`/`CryptUnprotectData`) ke `%APPDATA%\Wekanz\Deskmate\password.bin`; tanpa DPAPI (Linux dev/test) → fallback file permission 600 **hanya** di `cfg(test)`/dev, bukan build Windows.

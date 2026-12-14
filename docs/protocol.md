@@ -165,7 +165,7 @@ viewer                                              host
 |---|---|---|
 | session_id | u64 | bukan nol; dipakai semua pesan setelah ini |
 | auth_mode | u8 | 0=password_only, 1=password+consent, 2=consent_only (password kosong) |
-| spake2_msg_host | [u8] | panjang mengikuti implementasi (ADR-0002) |
+| spake2_msg_host | [u8] | 33 byte untuk `Ed25519Group` (spake2 0.4). Panjang lain → `AUTH_FAILED{auth_failed}` |
 | attempts_left | u8 | sisa percobaan password sebelum lockout (X-4 `rate_limited`) |
 | lockout_s | u16 | 0 = tidak sedang terkunci; >0 = detik sampai boleh coba lagi |
 | host_fingerprint | [u8;16] | SHA-256(pubkey host)[0..16] untuk verifikasi tampilan |
@@ -455,7 +455,7 @@ Nilai 12+ dicadangkan. Menambah nilai = non-breaking (§8) tapi harus dicatat di
 |---|---|
 | Identitas perangkat | Ed25519; ID 9 digit = turunan hash pubkey (F0-5) |
 | Handshake kanal | Noise XX (`Noise_XX_25519_ChaChaPoly_BLAKE2s`): payload `HELLO`/`AUTH_CHALLENGE`/`AUTH_RESPONSE` adalah tiga pesan Noise, dengan field protokol di dalam payload Noise (§4) |
-| Verifikasi password | SPAKE2 di dalam `AUTH_CHALLENGE`/`AUTH_RESPONSE` |
+| Verifikasi password | SPAKE2 (`Ed25519Group`, peran: viewer=A, host=B) di dalam `AUTH_CHALLENGE`/`AUTH_RESPONSE`; identitas `id_a`=viewer_id, `id_b`=host_id. `session_key = BLAKE2s-256("deskmate-session-key-v1" ‖ spake2_key)` |
 | Enkripsi sesi | Noise transport cipher — payload envelope setelah `AUTH_OK` |
 | Verifikasi server | `server_pubkey` di-pin di config (X-7); ketidakcocokan → `ERROR{server_key_mismatch}` |
 | Integritas per pesan | Tag ChaCha20-Poly1305 dari Noise transport |

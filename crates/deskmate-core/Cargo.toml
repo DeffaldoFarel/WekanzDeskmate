@@ -26,3 +26,13 @@ getrandom = "0.4.4"
 snow = "0.10.3"
 # F1-3: BLAKE2s for the transcript hash and keyed confirmation (§4.1).
 blake2 = "0.11.0"
+# F1-4: SPAKE2 password proof (ADR-0002 §3).
+spake2 = "0.4.0"
+
+# F1-4: Windows DPAPI for the password store (CryptProtectData). Raw FFI
+# bindings, compiled only on Windows.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+] }
