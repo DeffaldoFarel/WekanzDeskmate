@@ -15,7 +15,9 @@ Aturan: satu task = satu commit. Kerjakan berurutan.
   - `cargo run -p deskmate-server -- --version` mencetak versi.
   - `deskmate-core/src/config.rs` adalah satu-satunya file kode yang memuat string `deskmate.wekanz.id`.
 
-## F0-2 — Kontrak protokol (dokumen)
+## F0-2 — Kontrak protokol (dokumen) ✅ (sudah dikerjakan)
+
+- **Hasil:** `docs/protocol.md` v1 — envelope 24 byte, 26 tipe pesan, handshake 4 langkah + consent, transport binding, ErrorCode, timer. Keputusan serialisasi & kripto di `docs/adr/0002-serialization-crypto.md` (postcard 1.2, Noise XX via snow 0.10, password via SPAKE2 → PRD H-2 diubah ke DPAPI).
 
 - **Tujuan:** `docs/protocol.md` — envelope pesan, daftar tipe pesan, field, arah, versi.
 - **File tersentuh:** `docs/protocol.md`, `PRD.md` (hanya menambah tautan bila perlu).

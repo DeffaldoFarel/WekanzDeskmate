@@ -87,9 +87,9 @@ Kalau dijelaskan dalam satu kalimat:
 | **Pengujian tanpa Android** | Windows bisa berjalan sebagai host **dan** viewer (dua instance) | agar MVP bisa diuji end-to-end sebelum app Android ada |
 | **Fase** | Fase 1: Windows↔Windows. Fase 2: Android viewer. Fase 3: Android host | de-risking |
 | **Transport** | UDP untuk video (loss-tolerant), TCP/channel reliable untuk kontrol | latency rendah, kontrol tidak boleh hilang |
-| **Keamanan** | Keypair device (Ed25519) + handshake terautentikasi + enkripsi E2E (Noise / TLS 1.3) | relay tidak boleh bisa membaca isi |
+| **Keamanan** | Keypair device (Ed25519) + `Noise_XX_25519_ChaChaPoly_BLAKE2s` + password via SPAKE2 + `server_pubkey` dipin (ADR-0002) | relay tidak boleh bisa membaca isi |
 | **Codec** | FFmpeg sebagai basis, hardware encoder bila tersedia (NVENC/QSV/AMF di Win, MediaCodec di Android) | hemat CPU |
-| **Auth unattended** | ID permanen + password tetap (disimpan sebagai hash), opsional PIN 2FA nanti | syarat G2 |
+| **Auth unattended** | ID permanen + password tetap (disimpan terenkripsi DPAPI, dibuktikan ke peer via SPAKE2), opsional PIN 2FA nanti | syarat G2 |
 
 **Server (rendezvous/relay):** ✅ diputuskan di `docs/adr/0001-server-architecture.md` — satu proses `deskmate-server` di `deskmate.wekanz.id` (VPS 43.129.52.52): rendezvous UDP/TCP 21116, relay TCP 21117. Komponen ini:
 - mencatat `ID → alamat terakhir` (heartbeat),
@@ -107,7 +107,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | ID | Kebutuhan | Pri | Acceptance criteria |
 |---|---|---|---|
 | H-1 | Host punya ID unik 9 digit, permanen per instalasi | M | ID tampil di UI, tersimpan di file konfigurasi, sama setelah restart; `GET /api/id` (atau IPC setara) mengembalikan ID yang sama |
-| H-2 | Host menerima password tetap yang di-set pengguna | M | Password disimpan sebagai hash (argon2/bcrypt), tidak pernah plaintext; bisa diganti dari UI; kosong = hanya mode approval |
+| H-2 | Host menerima password tetap yang di-set pengguna | M | Password disimpan terenkripsi dengan Windows DPAPI (bukan hash — SPAKE2 butuh password asli di sisi host, lihat ADR-0002); tidak pernah plaintext di disk/log; bisa diganti dari UI; kosong = hanya mode approval |
 | H-3 | Mode unattended: koneksi masuk diterima tanpa dialog persetujuan | M | Dengan password benar, sesi terbentuk walau host tidak menyentuh PC, termasuk saat layar terkunci |
 | H-4 | Mode approval: notifikasi "X ingin terhubung" dengan Terima/Tolak | M | Tanpa persetujuan, sesi tidak terbentuk dalam 30 detik; penolakan menutup koneksi dengan alasan jelas |
 | H-5 | Host bisa dilihat statusnya (siap / ada koneksi / diblokir) | M | Indikator status di UI + log sesi (waktu, ID remote, durasi) |
@@ -149,8 +149,8 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 
 | ID | Kebutuhan | Pri | Acceptance criteria |
 |---|---|---|---|
-| X-1 | Semua pesan protokol punya kontrak terdokumentasi + berversi | M | Ada dokumen `docs/protocol.md`; perubahan format = naik versi |
-| X-2 | Satu repo, build Windows & Android dari repo yang sama | M | `make build-desktop` dan `make build-android` jalan dari root |
+| X-1 | Semua pesan protokol punya kontrak terdokumentasi + berversi | M | ✅ `docs/protocol.md` v1 (26 tipe pesan, envelope 24 byte); perubahan format = naik versi |
+| X-2 | Satu repo, build Windows & Android dari repo yang sama | M | `cargo build --workspace` (host/core) dan `flutter build apk` (Fase 2) jalan dari root repo |
 | X-3 | Log terstruktur + level (debug/info/warn/error) | M | Log bisa diaktifkan tanpa build ulang |
 | X-4 | Crash/sesi gagal punya kode alasan yang jelas (bukan "error") | M | Minimal 10 kode: auth_failed, peer_offline, nat_failed, timeout, busy, rejected, version_mismatch, dll. |
 | X-5 | Bahasa UI: Indonesia (default) & Inggris | C | Semua string dari file terjemahan |
@@ -178,9 +178,9 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 ## 9. Keamanan (ringkas)
 
 1. **Identitas perangkat**: setiap instalasi punya keypair; ID 9 digit diturunkan dari/terkait publik key.
-2. **Handshake**: challenge-response dengan keypair + verifikasi password (hash), mencegah replay.
+2. **Handshake**: Noise XX (X25519/ChaCha20-Poly1305/BLAKE2s) untuk kanal + SPAKE2 untuk membuktikan password tanpa membocorkannya; key confirmation mengikat seluruh transcript, mencegah replay.
 3. **Enkripsi**: semua channel (video, kontrol, clipboard nanti) dienkripsi E2E. Relay hanya meneruskan ciphertext.
-4. **Password unattended**: disimpan sebagai hash, tidak pernah dikirim mentah, disarankan panjang minimal 8 karakter.
+4. **Password unattended**: disimpan terenkripsi (DPAPI), tidak pernah dikirim ke server dan tidak pernah melintas wire, dibuktikan lewat SPAKE2, disarankan minimal 8 karakter.
 5. **Rate limit**: brute force password dibatasi per ID (mis. 5 percobaan/menit, lockout 60 detik).
 6. **Audit lokal**: host mencatat semua sesi masuk (sumber, waktu, hasil) — bisa dilihat pengguna.
 7. **Privasi**: tidak ada cloud, tidak ada akun, tidak ada telemetri.
