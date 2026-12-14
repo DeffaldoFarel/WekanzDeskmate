@@ -9,6 +9,7 @@ pub mod device_id;
 pub mod error;
 pub mod identity;
 pub mod protocol;
+pub mod transport;
 
 pub use device_id::{device_id_from_pubkey, is_valid_device_id};
 pub use error::ErrorCode;

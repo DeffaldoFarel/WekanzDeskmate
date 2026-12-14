@@ -385,6 +385,7 @@ dependencies = [
  "blake2",
  "ed25519-dalek",
  "getrandom 0.4.4",
+ "log",
  "postcard",
  "serde",
  "sha2 0.11.3",

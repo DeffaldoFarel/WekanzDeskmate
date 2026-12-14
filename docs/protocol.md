@@ -379,6 +379,7 @@ Aturan server: ID bertabrakan → `REGISTER` ditolak (host harus generate ID bar
 - TCP langsung ke `host.local_port` (hasil hole punch / `PEER_ADDR`) atau TCP ke relay setelah `RELAY_OK`.
 - Framing: envelope 24 byte `payload_len` → penerima membaca tepat `payload_len` byte. Tidak ada delimiter.
 - Backpressure: pengirim tidak boleh menahan > 64 KiB data belum terkirim; viewer yang lambat → host menahan frame, bukan menumpuk.
+- Klasifikasi kegagalan (`crates/deskmate-core/src/transport`): EOF di antara frame = peer pergi (`Ok(None)`), I/O error = `peer_offline`, frame rusak / terpotong / `seq` duplikat dalam 64 frame = `protocol_error`. `payload_len` 1 MiB dicek di header sebelum alokasi payload.
 
 ### 7.2 Video channel (datagram, P2P)
 

@@ -28,6 +28,8 @@ snow = "0.10.3"
 blake2 = "0.11.0"
 # F1-4: SPAKE2 password proof (ADR-0002 §3).
 spake2 = "0.4.0"
+# F1-5: debug-level logging of dropped datagrams (transport/udp.rs).
+log = "0.4.35"
 
 # F1-4: Windows DPAPI for the password store (CryptProtectData). Raw FFI
 # bindings, compiled only on Windows.

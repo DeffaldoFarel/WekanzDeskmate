@@ -114,9 +114,17 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - 5 percobaan salah → ke-6 `rate_limited` + `lockout_s=60`; setelah 60 s (dites dengan jam disuntik, bukan `sleep`) bisa lagi.
   - Password kosong → `CONSENT_ONLY` mode (`auth_mode=2`), bukan error.
 
-## F1-5 — Transport: TCP framing + UDP datagram + batas
+## F1-5 — Transport: TCP framing + UDP datagram + batas ✅ (sudah dikerjakan)
 
-- **Tujuan:** jalur reliable (TCP) dan datagram (UDP) dengan aturan envelope.
+- **Hasil:** `crates/deskmate-core/src/transport/{mod.rs,tcp.rs,udp.rs}` —
+  - `tcp::write_frame` / `tcp::read_frame` (EOF bersih → `Ok(None)`; EOF/putus di tengah frame → `Codec(Truncated)`), `FramedStream<S>` (`send` mengisi `seq` dari counter mulai 1, `recv` menolak `seq` duplikat), `SeqWindow` (jendela 64, `seq=0` tidak dicek), `SEQ_WINDOW=64`.
+  - `udp::encode_datagram` / `decode_datagram` (batas 1200 byte; lewat batas → `DatagramTooLarge` + `log::debug`, tidak dikirim), `MAX_VIDEO_FRAGMENT = 1138`.
+  - `TransportError::{Io{kind,detail}, Codec(CodecError), DatagramTooLarge{len}, DatagramEmpty, DuplicateSeq{seq}}`; `code()` → I/O = `peer_offline`, sisanya `protocol_error` (Versi → `version_mismatch`), `is_silent()` meneruskan `BadMagic`.
+- **Keputusan:** payload 1 MiB dicek lewat `Envelope::parse_header` **sebelum** alokasi payload (header 2 MiB ditolak tanpa buffer 2 MiB — test membuktikan tak hang/menunggu); `seq` diisi oleh `FramedStream`, bukan pemanggil.
+- **Bukti nyata:** 1000 frame loopback TCP urut & utuh dalam **4,04 ms**; datagram 1138-byte chunk = `24 + 22 + 1138 = 1184` tanpa tag, `1200` dengan tag Noise; 1200 lolos, 1201 ditolak; frame terpotong → `protocol_error` bukan panic.
+- **Dependensi:** `log 0.4.35` ditambahkan ke `deskmate-core` (untuk log debug datagram yang dibuang).
+
+- **Tujuan (asli):** jalur reliable (TCP) dan datagram (UDP) dengan aturan envelope.
 - **File tersentuh:** `crates/deskmate-core/src/transport/{tcp.rs,udp.rs,mod.rs}`.
 - **Implementasi:** TCP: baca 24 byte header → `payload_len` → tepat N byte; tolak `payload_len` > 1 MiB; `seq` per channel; jendela duplikat 64. UDP: satu datagram = satu envelope; maksimum 1200 byte; paket > batas dibuang tanpa balasan.
 - **Acceptance criteria:**
