@@ -54,9 +54,15 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Tidak ada nomor `msg_type` duplikat (test membandingkan dengan tabel §3).
   - `postcard` + `serde` derive sudah dipakai; tidak ada `serde_json`.
 
-## F1-2 — Identitas perangkat: Ed25519 keypair + penyimpanan
+## F1-2 — Identitas perangkat: Ed25519 keypair + penyimpanan ✅ (sudah dikerjakan)
 
-- **Tujuan:** tiap instalasi punya keypair permanen; ID 9 digit = turunan pubkey (F0-5).
+- **Hasil:** `crates/deskmate-core/src/identity.rs` — `DeviceIdentity` (`generate`, `from_seed`, `public_key`, `device_id`, `host_fingerprint`, `sign`, `verifying_key`), `load_or_create(path)` (buat kalau belum ada, **error** kalau file korup — tidak pernah menimpa), `save(path)` + `to_file_text`/`from_file_text` (format `deskmate-identity-v1\n<64 hex>`), `verify_signature`, `fingerprint`, `default_identity_path()` (`%APPDATA%\Wekanz\Deskmate\identity.key`), `IdentityError` (Corrupt → `ConfigInvalid`, lain → `Internal`). `Debug` tidak membocorkan seed (test).
+- **Penyimpanan aman:** Windows `icacls <file> /inheritance:r /grant:r <USER>:F` → terverifikasi nyata: `DESKTOP-K2HQAT4\USER:(F)` saja; Unix 0600 (test `#[cfg(unix)]`).
+- **Dependensi:** `ed25519-dalek 3.0.0`, `getrandom 0.4.4`.
+- **Test vector dipatok:** seed `[0xaa;32]` → `device_id=928709851`; `[0xbb;32]` → `536011031`. (ID = `device_id_from_pubkey(pubkey)`, **bukan** hash seed — dua penanda awal salah dan sudah dibetulkan.)
+- **Catatan:** test `load_or_create_prints_the_real_id` dan `saved_file_acl_is_current_user_only` mencetak bukti dengan `--nocapture`.
+
+- **Tujuan (asli):** tiap instalasi punya keypair permanen; ID 9 digit = turunan pubkey (F0-5).
 - **File tersentuh:** `crates/deskmate-core/src/identity.rs`, `crates/deskmate-core/src/lib.rs`, `crates/deskmate-core/Cargo.toml` (tambah `ed25519-dalek 3.0`).
 - **Implementasi:** `DeviceIdentity { private: Ed25519PrivateKey, public: Ed25519PublicKey }`; `load_or_create(path) -> Result<DeviceIdentity>`; tulis kunci ke `%APPDATA%\Wekanz\Deskmate\identity.key` dengan permission user-only (Windows: ACL user; `std::fs` + `icacls` atau `windows` crate); `device_id()` → `device_id_from_pubkey(public)`. `host_fingerprint()` = `SHA-256(pubkey)[0..16]` (§4).
 - **Acceptance criteria:**

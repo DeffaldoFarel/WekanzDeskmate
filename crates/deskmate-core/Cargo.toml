@@ -18,3 +18,7 @@ sha2 = "0.11.3"
 # F1-1: wire payload serialization (ADR-0002). use-std keeps to_stdvec,
 # default-features off drops the heapless dependency we never use.
 postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+# F1-2: Ed25519 device identity (ADR-0002 §5).
+ed25519-dalek = "3.0.0"
+# F1-2: OS CSPRNG for the identity seed.
+getrandom = "0.4.4"

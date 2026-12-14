@@ -5,6 +5,7 @@
 pub mod config;
 pub mod device_id;
 pub mod error;
+pub mod identity;
 pub mod protocol;
 
 pub use device_id::{device_id_from_pubkey, is_valid_device_id};
