@@ -32,9 +32,15 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
 
 ---
 
-## F1-1 — Wire codec: envelope + payload postcard
+## F1-1 — Wire codec: envelope + payload postcard ✅ (sudah dikerjakan)
 
-- **Tujuan:** semua 26 pesan `docs/protocol.md` v1 bisa di-encode/decode.
+- **Hasil:** `crates/deskmate-core/src/protocol/{mod.rs,envelope.rs,msg.rs}` — envelope 24 byte BE (`Envelope::parse_header/encode`, `encode`/`decode` stream, `decode_datagram` ketat), 26 struct payload + enum `Message` (`msg_type()`, `encode_payload()`, `decode_payload()`), `encode_message`/`decode_message`, `VideoFrame` 22-byte header tetap, `may_be_plaintext()`, `CodecError` (BadMagic → senyap, VersionMismatch → `version_mismatch`, lain → `protocol_error`). Konstanta: `MAX_DATAGRAM 1200`, `MAX_VIDEO_CHUNK 1138`, `MAX_PAYLOAD_LEN 1 MiB`.
+- **Dependensi:** `postcard 1.2.0` (`default-features=false`, `use-std`).
+- **Ukuran nyata (test `payload_size_report`):** HELLO 50 B · INPUT_MOUSE 8 B · INPUT_KEY 4 B · PING 20 B · VIDEO_CONFIG 9 B · header VIDEO_FRAME 22 B.
+- **Doc sinkron:** `docs/protocol.md` §2/§3 diperbaiki ("tiga pesan handshake" bukan empat) + §5.11 consent ditambah, §5.12 server. 26 nomor + nama dicek cocok doc↔kode.
+- **Temuan untuk F1-3:** payload `VIDEO_FRAME` header dikodekan BE tetap (bukan varint postcard) sesuai §5.2.
+
+- **Tujuan (asli):** semua 26 pesan `docs/protocol.md` v1 bisa di-encode/decode.
 - **File tersentuh:** `crates/deskmate-core/src/protocol/{mod.rs,envelope.rs,msg.rs}`, `crates/deskmate-core/Cargo.toml` (tambah `postcard 1.2`), `crates/deskmate-core/src/lib.rs`.
 - **Implementasi:**
   - `Envelope { magic, version, msg_type, flags, session_id, seq, payload_len }` — encode/decode 24 byte big-endian; `encode() -> Vec<u8>`, `decode(&[u8]) -> Result<(Envelope, &[u8])>`.

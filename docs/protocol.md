@@ -45,7 +45,7 @@ Dokumen ini adalah **sumber kebenaran** untuk bentuk pesan. Kalau kode dan dokum
 | `payload_len` > 1 MiB | Tolak: `ERROR{protocol_error}`, tutup. Batas keras anti-DoS |
 | `session_id` | Ditetapkan host di `AUTH_CHALLENGE`, dipakai sampai `BYE`. Sebelum itu viewer mengirim 0 |
 | `seq` | Per channel (satu per arah per koneksi). Penerima menolak frame dengan `seq` duplikat dalam jendela 64 terakhir untuk channel reliable |
-| `flags.bit0` | 0 hanya pada empat pesan handshake pertama (§4). Selain itu wajib 1 |
+| `flags.bit0` | 0 hanya pada tiga pesan handshake pertama (`HELLO`, `AUTH_CHALLENGE`, `AUTH_RESPONSE`) dan semua pesan `0x05xx` ke server; selain itu wajib 1 |
 | Setelah `AUTH_OK` | Semua payload WAJIB terenkripsi Noise transport (ADR-0002). Penerima menolak (`protocol_error`) bila flag 0 |
 
 ---
@@ -67,7 +67,7 @@ Semua `msg_type` terdaftar di sini. Nomor tidak boleh dipakai ulang.
 | 0x0107 | `CONSENT_RESPONSE` | host → viewer | reliable | ya | keputusan manusia di sisi host |
 | 0x0108 | `ERROR` | dua arah | reliable | ya | `code: ErrorCode`, pesan untuk log |
 
-\* Empat pesan pertama adalah lapisan handshake Noise XX (ADR-0002) — isinya ciphertext Noise, tapi tidak memakai Noise transport yang sama dengan sesi.
+\* Tiga pesan pertama (`HELLO`, `AUTH_CHALLENGE`, `AUTH_RESPONSE`) adalah lapisan handshake Noise XX (ADR-0002) — isinya ciphertext Noise, tapi tidak memakai Noise transport yang sama dengan sesi.
 
 **Catatan arah `CONSENT_*` (H-4):** dialog persetujuan ada di **host** (manusia di sisi PC). Viewer tidak pernah memberi izin — ia hanya diberi tahu. Karena itu `CONSENT_REQUEST` dan `CONSENT_RESPONSE` keduanya berarah host → viewer: yang pertama "dialog tampil, tunggu", yang kedua "diterima/ditolak".
 
@@ -300,7 +300,16 @@ Penerima `BYE` menghentikan streaming dan menutup koneksi dalam < 1 detik (H-8).
 | code | u8 (`ErrorCode` §9) |
 | detail | String (maks 200 byte) |
 
-### 5.11 Pesan server (`0x05xx`)
+### 5.11 Pesan consent (0x0106 / 0x0107)
+
+| Pesan | Field (tipe) |
+|---|---|
+| `CONSENT_REQUEST` (host → viewer) | timeout_s: u16 (detik, default 30) |
+| `CONSENT_RESPONSE` (host → viewer) | decision: u8 (0 = denied, 1 = accepted) |
+
+Keduanya terenkripsi (setelah `AUTH_OK`), reliable.
+
+### 5.12 Pesan server (`0x05xx`)
 
 | Pesan | Field (tipe) |
 |---|---|
@@ -440,7 +449,7 @@ Pesan `0x05xx` (ke server) tidak terenkripsi, tetapi **selalu** ditandatangani d
 |---|---|
 | Tidak ada placeholder | `grep -inE "todo|fixme|xxx" docs/protocol.md` kosong |
 | Nomor `msg_type` unik | 26 kode dari §3, tanpa duplikat |
-| Setiap pesan §3 punya detail field | handshake di §4, video/input/sesi di §5, server di §5.11 |
+| Setiap pesan §3 punya detail field | handshake di §4, video/input/sesi di §5, consent di §5.11, server di §5.12 |
 | Field punya satuan | semua field numerik di §5 menyebut satuan atau nilai diskret |
 | Ukuran datagram | `24 + 22 + tag Noise + chunk ≤ 1200` |
 | Konsisten dengan `ErrorCode` AGENTS.md | 10 nama sama persis |
