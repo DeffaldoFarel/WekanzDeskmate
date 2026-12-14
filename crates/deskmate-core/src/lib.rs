@@ -3,9 +3,10 @@
 //! UI-free. Shared by the Windows host, the viewer and the server crate.
 
 pub mod config;
+pub mod device_id;
 pub mod error;
 
-pub use config::{ServerConfig, resolve};
+pub use device_id::{device_id_from_pubkey, is_valid_device_id};
 pub use error::ErrorCode;
 
 /// Crate version, surfaced so callers do not hardcode it.
