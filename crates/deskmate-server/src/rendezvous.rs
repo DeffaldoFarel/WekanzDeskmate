@@ -95,6 +95,9 @@ impl RateGate {
 pub enum Reply {
     /// Send these bytes back to the sender.
     Send(Vec<u8>),
+    /// Send several datagrams to several destinations (a lookup answers the
+    /// viewer *and* pokes the host with `PEER_ADDR`).
+    SendMany(Vec<(SocketAddr, Vec<u8>)>),
     /// Do nothing at all (silence — never reveal that we exist).
     Ignore,
     /// Do nothing, but log why (malformed, bad signature, rate limited).
@@ -238,7 +241,14 @@ impl Rendezvous {
                         };
                     }
                 };
-                self.respond(
+                let viewer_octets = match from.ip() {
+                    std::net::IpAddr::V4(v4) => v4.octets(),
+                    std::net::IpAddr::V6(_) => [0, 0, 0, 0],
+                };
+
+                // 1. Answer the viewer with the host's observed address.
+                let mut out = Vec::with_capacity(3);
+                let lookup_ok = self.datagram(
                     from,
                     now,
                     Message::LookupOk(LookupOk {
@@ -248,7 +258,44 @@ impl Rendezvous {
                         pubkey: entry.pubkey,
                         nat_type: DEFAULT_NAT_TYPE,
                     }),
-                )
+                );
+                match lookup_ok {
+                    Ok(pair) => out.push(pair),
+                    Err(drop) => return drop,
+                }
+
+                // 2. Tell the viewer where to punch (role = initiator).
+                if let Ok(pair) = self.datagram(
+                    from,
+                    now,
+                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr {
+                        peer_addr: octets,
+                        peer_port: entry.addr.port(),
+                        peer_pubkey: entry.pubkey,
+                        role: 1,
+                    }),
+                ) {
+                    out.push(pair);
+                }
+
+                // 3. Poke the host with the viewer's address (role = responder)
+                //    so both NATs open at the same time. The viewer's public key
+                //    is not known here (LOOKUP carries only an ID), so the field
+                //    is zero-filled — the host only uses the address.
+                if let Ok(pair) = self.datagram(
+                    entry.addr,
+                    now,
+                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr {
+                        peer_addr: viewer_octets,
+                        peer_port: from.port(),
+                        peer_pubkey: [0u8; 32],
+                        role: 0,
+                    }),
+                ) {
+                    out.push(pair);
+                }
+
+                Reply::SendMany(out)
             }
             None => {
                 log::debug!(
@@ -264,31 +311,44 @@ impl Rendezvous {
         }
     }
 
-    /// Wrap `message` in an envelope and apply the reply gate.
-    fn respond(&mut self, to: SocketAddr, now: Instant, message: Message) -> Reply {
+    /// Build one datagram for `to`, applying the reply gate.
+    fn datagram(
+        &mut self,
+        to: SocketAddr,
+        now: Instant,
+        message: Message,
+    ) -> Result<(SocketAddr, Vec<u8>), Reply> {
         if !self.gate.allow(to.ip(), now) {
-            return Reply::Drop {
+            return Err(Reply::Drop {
                 code: ErrorCode::RateLimited,
                 reason: format!("reply gate closed for {}", to.ip()),
-            };
+            });
         }
         self.reply_seq = self.reply_seq.wrapping_add(1);
         let payload = match message.encode_payload() {
             Ok(payload) => payload,
             Err(e) => {
-                return Reply::Drop {
+                return Err(Reply::Drop {
                     code: e.code(),
                     reason: e.to_string(),
-                };
+                });
             }
         };
         let envelope = Envelope::new(message.msg_type(), 0, self.reply_seq, payload.len() as u32);
         match encode_datagram(&envelope, &payload) {
-            Ok(bytes) => Reply::Send(bytes),
-            Err(e) => Reply::Drop {
+            Ok(bytes) => Ok((to, bytes)),
+            Err(e) => Err(Reply::Drop {
                 code: e.code(),
                 reason: e.to_string(),
-            },
+            }),
+        }
+    }
+
+    /// Wrap `message` in an envelope and apply the reply gate.
+    fn respond(&mut self, to: SocketAddr, now: Instant, message: Message) -> Reply {
+        match self.datagram(to, now, message) {
+            Ok((_, bytes)) => Reply::Send(bytes),
+            Err(drop) => drop,
         }
     }
 
@@ -320,6 +380,13 @@ impl Rendezvous {
                 Reply::Send(bytes) => {
                     if let Err(e) = socket.send_to(&bytes, from) {
                         log::warn!("reply to {from} failed: {e}");
+                    }
+                }
+                Reply::SendMany(datagrams) => {
+                    for (to, bytes) in datagrams {
+                        if let Err(e) = socket.send_to(&bytes, to) {
+                            log::warn!("reply to {to} failed: {e}");
+                        }
                     }
                 }
                 Reply::Ignore => {}
@@ -369,6 +436,9 @@ mod tests {
     fn expect_send(reply: Reply) -> Vec<u8> {
         match reply {
             Reply::Send(bytes) => bytes,
+            // A lookup answers several destinations; the first datagram is the
+            // one addressed to the viewer.
+            Reply::SendMany(mut list) => list.remove(0).1,
             other => panic!("expected Send, got {other:?}"),
         }
     }

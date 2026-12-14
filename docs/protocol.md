@@ -412,6 +412,27 @@ Aturan yang mengikat:
 | Kapasitas | maksimum 8 sesi bersamaan; penuh → `ERROR{busy}` |
 | Server buta | relay tidak pernah melihat password, kunci sesi, atau payload — hanya `REGISTER`/`RELAY_ALLOC` yang sudah terlihat di atas |
 
+### 6.2 Hole punching: probe PING/PONG
+
+Setelah `LOOKUP`, kedua peer tahu alamat lawan (viewer dari `LOOKUP_OK`, host dari `PEER_ADDR`). Supaya NAT di kedua sisi terbuka, **kedua sisi saling menembak probe secara bersamaan** — inilah alasan server mengirim `PEER_ADDR` ke dua arah, bukan hanya ke viewer.
+
+```text
+viewer ── PING(nonce_v) ──▶ host           viewer ◀── PING(nonce_h) ── host
+viewer ◀── PONG(nonce_v) ── host           viewer ── PONG(nonce_h) ──▶ host
+```
+
+| Aturan | Detail |
+|---|---|
+| Isi probe | `PING{nonce, ts_us}` / `PONG{nonce, ts_us}` dalam envelope `session_id=0`, `seq=0`, `flags=0` |
+| Terenkripsi? | **Tidak.** Belum ada sesi Noise; probe hanya membawa nonce acak + timestamp, tidak ada rahasia |
+| Dianggap berhasil | Begitu menerima probe valid dari alamat peer (PONG untuk nonce kita, atau PING peer itu sendiri) |
+| Menjawab probe | Setiap `PING` dari peer dijawab `PONG` yang menggemakan nonce+ts — supaya sisi lawan juga berhasil |
+| Jumlah probe | 3, jarak 2 detik; total anggaran **6 detik**, lalu menyerah dan jatuh ke relay (§6.1) |
+| Socket | Satu socket UDP dipakai untuk `LOOKUP`, probe, dan sesi. Mengganti socket = mengganti port sumber = mapping NAT baru = punch gagal |
+| Trafik asing | Probe dari alamat selain peer diabaikan |
+
+Implementasi: `crates/deskmate-core/src/transport/punch.rs` (`punch`, `answer_probes`, `classify`) dan orkestrasinya `transport::connect` (`LOOKUP` → punch → relay).
+
 ---
 
 ## 7. Transport binding

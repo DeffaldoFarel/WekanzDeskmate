@@ -673,55 +673,9 @@ fn send_peer_offline(stream: &mut TcpStream, id: [u8; 9]) -> std::io::Result<()>
     send_message(stream, &Message::PeerOffline(PeerOffline { id }), 1)
 }
 
-/// Relay as seen by a *viewer*: connect, ask for a bridge to `host_id`, and get
-/// back a socket that carries the session (or an error).
-///
-/// This is the client half of `RELAY_ALLOC`; F1-8/F1-12 use it.
-pub fn request_bridge(
-    relay_addr: SocketAddr,
-    session_id: u64,
-    host_id: [u8; 9],
-) -> std::io::Result<TcpStream> {
-    let mut stream = TcpStream::connect(relay_addr)?;
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
-    send_message(
-        &mut stream,
-        &Message::RelayAlloc(RelayAlloc {
-            session_id,
-            host_id,
-        }),
-        1,
-    )?;
-    let (envelope, payload) = match read_frame(&mut stream) {
-        Ok(Some(pair)) => pair,
-        Ok(None) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "relay closed before answering RELAY_ALLOC",
-            ));
-        }
-        Err(e) => return Err(std::io::Error::other(e.to_string())),
-    };
-    match Message::decode_payload(envelope.msg_type, &payload) {
-        Ok(Message::RelayOk(_)) => {
-            stream.set_read_timeout(None)?;
-            Ok(stream)
-        }
-        Ok(Message::PeerOffline(_)) => Err(std::io::Error::new(
-            std::io::ErrorKind::NotConnected,
-            "no parked host for that ID",
-        )),
-        Ok(Message::Error(err)) => Err(std::io::Error::other(format!(
-            "relay refused: code {} {}",
-            err.code, err.detail
-        ))),
-        Ok(other) => Err(std::io::Error::other(format!(
-            "unexpected relay reply 0x{:04x}",
-            other.msg_type()
-        ))),
-        Err(e) => Err(std::io::Error::other(e.to_string())),
-    }
-}
+/// Viewer-side relay client lives in `deskmate-core` (F1-8): it is client code,
+/// and the viewer does not depend on the server crate.
+pub use deskmate_core::transport::relay::request_bridge;
 
 #[cfg(test)]
 mod tests {

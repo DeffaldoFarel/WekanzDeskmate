@@ -11,11 +11,17 @@
 //! broken frame is a protocol error; UDP can lose datagrams, so an oversized
 //! datagram is simply dropped (logged at debug, never sent).
 
+pub mod connect;
+pub mod punch;
+pub mod relay;
 pub mod tcp;
 pub mod udp;
 
 use std::io;
 
+pub use connect::{ConnectConfig, ConnectError, Link, connect};
+pub use punch::{PunchConfig, PunchError, PunchOutcome, punch};
+pub use relay::request_bridge;
 pub use tcp::{FramedStream, SEQ_WINDOW, SeqWindow, read_frame, write_frame};
 pub use udp::{decode_datagram, encode_datagram};
 

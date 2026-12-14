@@ -145,6 +145,35 @@ fn binary_serves_register_and_lookup_over_real_udp() {
         other => panic!("expected LOOKUP_OK, got {other:?}"),
     }
 
+    // --- the viewer also gets PEER_ADDR (its punch target, role=initiator) --
+    let (len, _) = viewer
+        .recv_from(&mut buf)
+        .expect("no PEER_ADDR for the viewer");
+    match parse(&buf[..len]) {
+        Message::PeerAddr(peer) => {
+            assert_eq!(peer.peer_port, client.local_addr().unwrap().port());
+            assert_eq!(peer.peer_pubkey, identity.public_key());
+            assert_eq!(peer.role, 1, "viewer is the initiator");
+        }
+        other => panic!("expected PEER_ADDR, got {other:?}"),
+    }
+
+    // --- and the host is poked with the viewer's address (role=responder) --
+    let (len, from) = client
+        .recv_from(&mut buf)
+        .expect("host was never poked with PEER_ADDR");
+    assert_eq!(
+        from, server,
+        "the poke must come from the rendezvous server"
+    );
+    match parse(&buf[..len]) {
+        Message::PeerAddr(peer) => {
+            assert_eq!(peer.peer_port, viewer.local_addr().unwrap().port());
+            assert_eq!(peer.role, 0, "host is the responder");
+        }
+        other => panic!("expected PEER_ADDR, got {other:?}"),
+    }
+
     // --- LOOKUP for an unknown ID → PEER_OFFLINE ------------------------
     viewer
         .send_to(
@@ -166,6 +195,164 @@ fn binary_serves_register_and_lookup_over_real_udp() {
         viewer.recv_from(&mut buf).is_err(),
         "a bad-magic datagram must be ignored silently"
     );
+}
+
+#[test]
+fn binary_supports_a_direct_udp_path_without_touching_the_relay() {
+    let (_guard, server, _relay, _log) = spawn_server();
+    let (identity, id) = host_id();
+
+    // Host: register on the rendezvous (so LOOKUP knows its address) and answer
+    // punch probes from the same socket.
+    let host_socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    host_socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let register = Message::Register(Register::signed(&identity, id, 21116, 90));
+    host_socket.send_to(&datagram(register), server).unwrap();
+    let mut buf = [0u8; 1500];
+    let (len, _) = host_socket.recv_from(&mut buf).expect("no REGISTER_OK");
+    assert!(matches!(parse(&buf[..len]), Message::RegisterOk(_)));
+
+    let host_handle = std::thread::spawn(move || {
+        // Answer the viewer's probes, then read the session datagram it sends.
+        let outcome = deskmate_core::transport::punch::answer_probes(
+            &host_socket,
+            Duration::from_secs(3),
+            || false,
+        )
+        .unwrap()
+        .expect("host should hear a probe");
+        let mut buf = [0u8; 256];
+        host_socket
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let (len, from) = host_socket
+            .recv_from(&mut buf)
+            .expect("no session datagram");
+        (outcome.peer, buf[..len].to_vec(), from)
+    });
+
+    // Viewer: full connect sequence. The relay address is deliberately dead —
+    // reaching Direct proves the relay was never dialled.
+    let dead_relay = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        addr
+    };
+    let cfg = deskmate_core::transport::ConnectConfig {
+        rendezvous: server,
+        relay: dead_relay,
+        punch: deskmate_core::transport::PunchConfig {
+            attempts: 5,
+            interval: Duration::from_millis(100),
+        },
+        force_relay: false,
+    };
+    let link = deskmate_core::transport::connect(id, 1, &cfg).expect("should connect directly");
+    assert!(link.is_direct(), "expected a direct path, got {link:?}");
+
+    match link {
+        deskmate_core::transport::Link::Direct {
+            socket,
+            peer,
+            host_pubkey,
+            ..
+        } => {
+            assert_eq!(host_pubkey, identity.public_key());
+            socket.send_to(b"hello-over-udp", peer).unwrap();
+            let (probe_source, received, from) = host_handle.join().unwrap();
+            assert_eq!(&received, b"hello-over-udp");
+            // The punch probe and the session datagram must come from the same
+            // source port: that is what "one socket for lookup, punch and
+            // session" buys us (the NAT mapping stays the same).
+            assert_eq!(
+                from, probe_source,
+                "session datagram came from a different port than the punch probe"
+            );
+            assert_eq!(
+                from.ip(),
+                peer.ip(),
+                "the viewer must be the peer we dialled"
+            );
+        }
+        other => panic!("expected Direct, got {other:?}"),
+    }
+}
+
+#[test]
+fn binary_relays_a_forced_session_end_to_end() {
+    let (_guard, server, relay, _log) = spawn_server();
+    let (identity, id) = host_id();
+
+    // Host: register with the rendezvous *and* park on the relay.
+    let host_udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    host_udp
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    host_udp
+        .send_to(
+            &datagram(Message::Register(Register::signed(
+                &identity, id, 21116, 90,
+            ))),
+            server,
+        )
+        .unwrap();
+    let mut buf = [0u8; 1500];
+    let (len, _) = host_udp.recv_from(&mut buf).expect("no REGISTER_OK");
+    assert!(matches!(parse(&buf[..len]), Message::RegisterOk(_)));
+
+    let host_thread = std::thread::spawn(move || {
+        let mut host = TcpStream::connect(relay).unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let register = Message::Register(Register::signed(&identity, id, 21116, 90));
+        let payload = register.encode_payload().unwrap();
+        let envelope = Envelope::new(register.msg_type(), 0, 1, payload.len() as u32);
+        host.write_all(&encode(&envelope, &payload)).unwrap();
+
+        // REGISTER_OK then RELAY_ATTACH.
+        for _ in 0..2 {
+            let mut header = [0u8; deskmate_core::protocol::ENVELOPE_LEN];
+            host.read_exact(&mut header).unwrap();
+            let envelope = Envelope::parse_header(&header).unwrap();
+            let mut body = vec![0u8; envelope.payload_len as usize];
+            host.read_exact(&mut body).unwrap();
+        }
+        let mut got = vec![0u8; 16];
+        host.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"lewat-relay-yah!");
+        host.write_all(b"balik-lewat-rel!").unwrap();
+        host.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    });
+
+    std::thread::sleep(Duration::from_millis(250));
+
+    let cfg = deskmate_core::transport::ConnectConfig {
+        rendezvous: server,
+        relay,
+        punch: deskmate_core::transport::PunchConfig::fast(),
+        force_relay: true,
+    };
+    let link = deskmate_core::transport::connect(id, 4242, &cfg).expect("relay should bridge");
+    match link {
+        deskmate_core::transport::Link::Relay {
+            mut stream,
+            relay: r,
+            ..
+        } => {
+            assert_eq!(r, relay);
+            stream.write_all(b"lewat-relay-yah!").unwrap();
+            stream.flush().unwrap();
+            let mut reply = vec![0u8; 16];
+            stream.read_exact(&mut reply).unwrap();
+            assert_eq!(&reply, b"balik-lewat-rel!");
+        }
+        other => panic!("expected Relay, got {other:?}"),
+    }
+    host_thread.join().unwrap();
 }
 
 #[test]

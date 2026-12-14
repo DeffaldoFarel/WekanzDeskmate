@@ -173,9 +173,21 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Data yang lewat relay identik byte-per-byte dengan yang dikirim (relay tidak mengubah apa pun).
   - Relay menolak ID yang tidak terdaftar di store (bukan open relay).
 
-## F1-8 — Hole punching + fallback relay
+## F1-8 — Hole punching + fallback relay ✅ (sudah dikerjakan)
 
-- **Tujuan:** urutan koneksi §6: LOOKUP → PEER_ADDR → probe UDP → kalau gagal → relay.
+- **Hasil:**
+  - `crates/deskmate-core/src/transport/punch.rs` — `punch(socket, peer, cfg)` simetris (3 probe × 2 s = **6 s** anggaran, `PUNCH_TOTAL`), `answer_probes(socket, timeout, stop)` untuk host (kembali segera setelah menjawab probe pertama), `classify()` → `Probe::{Ping,Pong,NotOurs}`, `ping_datagram`/`pong_datagram`, `PunchConfig::{default,fast,total}`, `PunchError::Timeout{attempts}` → `nat_failed`.
+  - `crates/deskmate-core/src/transport/connect.rs` — `connect(host_id, session_id, &ConnectConfig) -> Link::{Direct{socket,peer,rtt,host_pubkey}, Relay{stream,relay,host_pubkey}}`: `LOOKUP` (2 percobaan, timeout 3 s) → punch → fallback `request_bridge`. `force_relay` melewati punch (hook "NAT sulit" + toggle UI nanti). **Satu socket UDP untuk LOOKUP, probe, dan sesi** — mapping NAT harus sama, ada test khusus.
+  - `crates/deskmate-core/src/transport/relay.rs` — `request_bridge` **dipindah dari server crate** ke core (itu kode klien; viewer tidak boleh bergantung pada crate server). Server me-`pub use` ulang.
+  - `crates/deskmate-server/src/rendezvous.rs` — `Reply::SendMany` + `datagram()`; LOOKUP pada host hidup sekarang mengirim **3 datagram**: `LOOKUP_OK` + `PEER_ADDR(role=1)` ke viewer, dan `PEER_ADDR(role=0)` ke host (poke) — supaya kedua NAT terbuka bersamaan.
+- **Dokumentasi:** `docs/protocol.md` **§6.2** baru (probe PING/PONG: isi, tidak terenkripsi, kriteria berhasil, anggaran 6 s, aturan satu socket).
+- **Bukti nyata:**
+  - core: `two_peers_punching_simultaneously_both_succeed`, `punch_times_out_when_nobody_answers` (3 probe, ~300 ms dengan config fast), `punch_ignores_traffic_from_other_addresses`, `punch_restores_the_socket_timeout`, `punch_reports_attempts_used`.
+  - e2e binary: `binary_supports_a_direct_udp_path_without_touching_the_relay` (relay dialihkan ke port mati; Direct tercapai, probe dan datagram sesi datang dari **port sumber yang sama**) · `binary_relays_a_forced_session_end_to_end` (force_relay → `Link::Relay`, byte bolak-balik lewat relay) · `binary_serves_...` sekarang juga memverifikasi ketiga datagram LOOKUP/PEER_ADDR.
+- **Perilaku Windows yang harus ditangani:** ICMP port-unreachable muncul sebagai `WSAECONNRESET` (10054) pada `recv` UDP berikutnya — diperlakukan sebagai "belum ada jawaban", bukan error (kalau tidak, punch ke port mati langsung gagal alih-alih timeout).
+- **Tanpa `tokio`:** semua I/O sinkron dengan timeout; tidak ada dependensi baru.
+
+- **Tujuan (asli):** urutan koneksi §6: LOOKUP → PEER_ADDR → probe UDP → kalau gagal → relay.
 - **File tersentuh:** `crates/deskmate-core/src/transport/{punch.rs,mod.rs}`.
 - **Implementasi:** viewer menghubungi server, `PEER_ADDR` memberi alamat host; kirim probe UDP; host menghubungi alamat viewer; tingkap waktu 3 percobaan × 2 s; gagal → `RELAY_ALLOC`. `nat_type` diisi minimal: `open` / `cone` / `symmetric`.
 - **Acceptance criteria:**
