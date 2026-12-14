@@ -71,9 +71,17 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Directory lain di Windows tidak bisa baca file (uji ACL; minimal cek permission user-only).
   - Test: keypair baru → ID valid 9 digit; `host_fingerprint` 16 byte konsisten.
 
-## F1-3 — Handshake Noise XX + sesi terenkripsi
+## F1-3 — Handshake Noise XX + sesi terenkripsi ✅ (sudah dikerjakan)
 
-- **Tujuan:** kanal terenkripsi Noise XX (ADR-0002) antara dua peer, plus key confirmation transcript.
+- **Hasil:** `crates/deskmate-core/src/crypto/{mod.rs,noise.rs,confirm.rs}` — `Handshake::{initiator,responder,write,read,remote_static,handshake_hash,is_finished,is_turn,finish}` → `Transport::{encrypt,decrypt,remote_static}`; `NoiseError` (`Decrypt` → `protocol_error`, `Handshake` → `auth_failed`, sisanya `internal`); `Transcript::{new,push,bytes,hash}`, `key_confirm(key, &transcript)`, `key_confirm_hash`, `tags_match` (constant-time).
+- **Keputusan desain (ditulis ke `docs/protocol.md` §4):** envelope payload `HELLO`/`AUTH_CHALLENGE`/`AUTH_RESPONSE` = pesan Noise 1/2/3, field protokolnya ada *di dalam* payload Noise. `flags.bit0` tetap 0 untuk ketiganya; `AUTH_OK` ke atas = Noise transport + bit0=1.
+- **Kunci statis Noise** = X25519 turunan identitas Ed25519: `DeviceIdentity::{x25519_secret,x25519_public}` + `identity::x25519_public_from_ed25519()` untuk mencocokkan `remote_static()` dengan pubkey yang diiklankan.
+- **Circularity ditemukan & diselesaikan:** `key_confirm_viewer` dikirim di dalam `AUTH_RESPONSE` → transcript viewer = `HELLO‖AUTH_CHALLENGE`, transcript host = `HELLO‖AUTH_CHALLENGE‖AUTH_RESPONSE`. Dicatat di §4.1.
+- **Ukuran nyata:** frame HELLO (envelope+Noise msg1) = **106 byte** (payload 82 = 32 ephemeral + 50 postcard(Hello)). `chunk 1138 + tag 16 + 24 + 22 = 1200` terverifikasi di test.
+- **Vektor terkunci:** key_confirm(transcript `hello-frame|challenge-frame|response-frame`, key `0xaa`*32) = `ed7bd6dddd864439ebd7533b251467ab0b9146d3d10bcd110819510f8037ac1a`, dicek silang `hashlib.blake2s` Python.
+- **Dependensi:** `snow 0.10.3`, `blake2 0.11.0`.
+
+- **Tujuan (asli):** kanal terenkripsi Noise XX (ADR-0002) antara dua peer, plus key confirmation transcript.
 - **File tersentuh:** `crates/deskmate-core/src/crypto/{noise.rs,confirm.rs}`, `crates/deskmate-core/src/crypto/mod.rs`, `crates/deskmate-core/Cargo.toml` (tambah `snow 0.10.3`).
 - **Implementasi:** `NoiseSession::new_initiator/responder(identity)`; tiga pesan handshake (→ e, ← e ee se, → s se) memetakan ke `HELLO`/`AUTH_CHALLENGE`/`AUTH_RESPONSE`; setelah itu `encrypt(plaintext) -> Vec<u8>` / `decrypt(ciphertext) -> Result<Vec<u8>>`. Key confirmation = keyed-BLAKE2s(kunci sesi, transcript) sesuai §4.1.
 - **Acceptance criteria:**

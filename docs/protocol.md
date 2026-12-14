@@ -115,6 +115,24 @@ Pesan ini **tidak terenkripsi** (server harus membacanya). Isinya hanya metadata
 
 ## 4. Urutan handshake (normatif)
 
+**Lapisan Noise dulu, lalu isi pesan.** Tiga pesan pertama adalah pesan handshake Noise XX (ADR-0002); *payload envelope*-nya adalah pesan Noise itu, dan field protokol (`HELLO`, `AUTH_CHALLENGE`, `AUTH_RESPONSE`) bepergian **di dalam** payload Noise:
+
+```text
+envelope.payload(HELLO)          = noise_write_1( postcard(Hello) )
+envelope.payload(AUTH_CHALLENGE) = noise_write_2( postcard(AuthChallenge) )
+envelope.payload(AUTH_RESPONSE)  = noise_write_3( postcard(AuthResponse) )
+```
+
+Konsekuensi yang mengikat:
+
+| Aturan | Detail |
+|---|---|
+| `flags.bit0` pada tiga pesan ini | **0** — payload belum memakai transport cipher sesi (Noise transport baru aktif setelah `AUTH_OK`) |
+| `HELLO` di wire | pesan Noise 1 = 32 byte ephemeral key + `postcard(Hello)` **terbaca** (XX belum punya kunci pada pesan 1). Jangan taruh rahasia di `HELLO` |
+| `AUTH_CHALLENGE` / `AUTH_RESPONSE` | payload Noise — **terenkripsi** oleh kunci hasil DH (`ee`/`es`/`se`) |
+| Kunci statis Noise | kunci X25519 turunan dari identitas Ed25519 (`x25519_public_from_ed25519`). Penerima **wajib** mencocokkan `remote_static()` handshake dengan `viewer_pubkey` (HELLO) / `host_pubkey` (AUTH_OK); beda → tolak (`auth_failed`) |
+| Setelah `AUTH_OK` | `envelope.payload = noise_transport_encrypt(postcard(msg))`, `flags.bit0 = 1` |
+
 ```
 viewer                                              host
   │── HELLO ───────────────────────────────────────▶│  proto_min, proto_max, viewer_id, caps
@@ -173,9 +191,22 @@ viewer                                              host
 
 ### 4.1 Transcript untuk key confirmation
 
-Transcript = `HELLO || AUTH_CHALLENGE || AUTH_RESPONSE` (byte payload apa adanya, dalam urutan kemunculan) di-hash BLAKE2s-256. Kunci konfirmasi = keyed-BLAKE2s(kunci sesi SPAKE2, transcript). Kedua sisi harus memberi nilai yang sama; jika tidak → `AUTH_FAILED{auth_failed}`.
+Transcript = `HELLO || AUTH_CHALLENGE || AUTH_RESPONSE` — maksudnya **byte payload envelope** ketiga pesan itu apa adanya (yaitu tiga pesan Noise yang dikirim), dalam urutan kemunculan. Di-hash BLAKE2s-256, lalu kunci konfirmasi = keyed-BLAKE2s-256(key = kunci sesi SPAKE2, data = hash transcript). Implementasi: `crates/deskmate-core/src/crypto/confirm.rs` (`Transcript::push/hash`, `key_confirm`).
+
+Vektor uji terkunci (dipakai test): transcript = `b"hello-frame" ‖ b"challenge-frame" ‖ b"response-frame"`, key = 32 byte `0xaa` → tag `ed7bd6dddd864439ebd7533b251467ab0b9146d3d10bcd110819510f8037ac1a` (dicek silang dengan `hashlib.blake2s` Python).
+
+Kedua sisi harus memberi nilai yang sama; jika tidak → `AUTH_FAILED{auth_failed}`.
 
 Alasan: mengikat konfirmasi ke seluruh percakapan, sehingga pesan tidak bisa ditukar/di-replay antar sesi.
+
+Catatan urutan kode (diselesaikan F1-3): `key_confirm_viewer` dikirim **di dalam** `AUTH_RESPONSE`, jadi ia tidak bisa mencakup `AUTH_RESPONSE` itu sendiri. Aturannya:
+
+| Konfirmasi | Transcript yang dicakup |
+|---|---|
+| `AUTH_RESPONSE.key_confirm_viewer` | `HELLO ‖ AUTH_CHALLENGE` (dua pesan yang sudah dilihat viewer) |
+| `AUTH_OK.key_confirm_host` | `HELLO ‖ AUTH_CHALLENGE ‖ AUTH_RESPONSE` (tiga pesan) |
+
+Viewer membuktikan tahu kunci sesi setelah melihat `AUTH_CHALLENGE`; host membuktikannya setelah melihat ketiganya. Keduanya dihitung dengan `key_confirm(kunci_sesi, &transcript)` atas akumulasi pada titik masing-masing.
 
 ### 4.2 Aturan waktu & percobaan
 
@@ -423,7 +454,7 @@ Nilai 12+ dicadangkan. Menambah nilai = non-breaking (§8) tapi harus dicatat di
 | Lapisan | Mekanisme |
 |---|---|
 | Identitas perangkat | Ed25519; ID 9 digit = turunan hash pubkey (F0-5) |
-| Handshake kanal | Noise XX (`Noise_XX_25519_ChaChaPoly_BLAKE2s`), 3 pesan, sebelum `HELLO` |
+| Handshake kanal | Noise XX (`Noise_XX_25519_ChaChaPoly_BLAKE2s`): payload `HELLO`/`AUTH_CHALLENGE`/`AUTH_RESPONSE` adalah tiga pesan Noise, dengan field protokol di dalam payload Noise (§4) |
 | Verifikasi password | SPAKE2 di dalam `AUTH_CHALLENGE`/`AUTH_RESPONSE` |
 | Enkripsi sesi | Noise transport cipher — payload envelope setelah `AUTH_OK` |
 | Verifikasi server | `server_pubkey` di-pin di config (X-7); ketidakcocokan → `ERROR{server_key_mismatch}` |

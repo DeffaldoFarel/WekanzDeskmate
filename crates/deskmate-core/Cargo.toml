@@ -22,3 +22,7 @@ postcard = { version = "1.2.0", default-features = false, features = ["use-std"]
 ed25519-dalek = "3.0.0"
 # F1-2: OS CSPRNG for the identity seed.
 getrandom = "0.4.4"
+# F1-3: Noise XX handshake + transport cipher (ADR-0002 §2).
+snow = "0.10.3"
+# F1-3: BLAKE2s for the transcript hash and keyed confirmation (§4.1).
+blake2 = "0.11.0"

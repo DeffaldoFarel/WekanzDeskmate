@@ -134,6 +134,19 @@ impl DeviceIdentity {
         self.signing.sign(message).to_bytes()
     }
 
+    /// X25519 secret scalar for the Noise handshake (F1-3).
+    ///
+    /// Derived from the Ed25519 seed (the standard Ed25519→X25519 conversion),
+    /// so one identity serves both signing and the Noise static key.
+    pub fn x25519_secret(&self) -> [u8; 32] {
+        self.signing.to_scalar_bytes()
+    }
+
+    /// X25519 public key matching [`DeviceIdentity::x25519_secret`].
+    pub fn x25519_public(&self) -> [u8; 32] {
+        self.signing.verifying_key().to_montgomery().to_bytes()
+    }
+
     /// Public key as the verifying key type.
     pub fn verifying_key(&self) -> VerifyingKey {
         self.signing.verifying_key()
@@ -202,6 +215,16 @@ pub fn fingerprint(public_key: &[u8; PUBKEY_LEN]) -> [u8; FINGERPRINT_LEN] {
     let mut out = [0u8; FINGERPRINT_LEN];
     out.copy_from_slice(&digest[..FINGERPRINT_LEN]);
     out
+}
+
+/// Convert an Ed25519 public key to the matching X25519 public key.
+///
+/// Used to check that the Noise static key a peer handshook with is the same
+/// key it advertises as `viewer_pubkey` / `host_pubkey` (`docs/protocol.md`
+/// §4). `None` when the bytes are not a valid Ed25519 point.
+pub fn x25519_public_from_ed25519(public_key: &[u8; PUBKEY_LEN]) -> Option<[u8; 32]> {
+    let verifying = VerifyingKey::from_bytes(public_key).ok()?;
+    Some(verifying.to_montgomery().to_bytes())
 }
 
 /// Verify an Ed25519 signature made by `public_key` (used by the server on
