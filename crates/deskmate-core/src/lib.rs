@@ -8,8 +8,14 @@ pub mod config;
 pub mod crypto;
 pub mod device_id;
 pub mod error;
+#[cfg(windows)]
+pub mod helper_link;
 pub mod identity;
 pub mod input;
+#[cfg(windows)]
+pub mod lock_capture;
+#[cfg(windows)]
+pub mod lock_input;
 pub mod protocol;
 pub mod transport;
 pub mod video;

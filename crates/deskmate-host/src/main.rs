@@ -15,6 +15,8 @@ use deskmate_core::auth::PasswordStore;
 use deskmate_core::identity::DeviceIdentity;
 
 use deskmate_host::capture::{DxgiSource, FailedSource};
+#[cfg(windows)]
+use deskmate_host::capture::{HelperBridge, HybridCapture, HybridInput};
 use deskmate_host::ui::{WindowConsent, run_window_ui};
 use deskmate_host::{
     AlwaysAccept, CaptureFactory, ConsentPrompt, Host, HostConfig, InputFactory, SessionLog,
@@ -40,6 +42,7 @@ fn usage() -> String {
 USAGE:\n\
   deskmate-host                            open the host window (ID, Set Password, Stop, tray)\n\
   deskmate-host --headless [OPTIONS]       run without a window (console/log only)\n\
+  deskmate-host --helper-serve <port> <hex>  internal lock-screen helper (host-spawned)\n\
   deskmate-host --id                       print the 9-digit device ID\n\
   deskmate-host --set-password <pw>        store the unattended password (DPAPI)\n\
   deskmate-host --clear-password           forget the stored password\n\
@@ -112,6 +115,8 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("password cleared");
             Ok(())
         }
+        #[cfg(windows)]
+        "--helper-serve" => run_helper_serve(&args[1..]),
         "--headless" => run_host(&args[1..], false),
         // A run option as the first argument: the whole slice goes to the parser.
         "--rendezvous" | "--relay" | "--fps" | "--quality" | "--consent" | "--local-port"
@@ -215,17 +220,45 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
             .unwrap_or_else(|| PathBuf::from("sessions.log"))
     });
 
-    let capture: CaptureFactory = Arc::new(|| match DxgiSource::open() {
-        Ok(source) => Box::new(source) as Box<dyn deskmate_host::FrameSource + Send>,
-        Err(e) => {
-            log::error!("cannot open DXGI capture: {e}");
-            Box::new(FailedSource {
-                error: e.to_string(),
-            })
-        }
-    });
-    let input: InputFactory = Arc::new(make_input);
-
+    let display = display_size();
+    #[cfg(windows)]
+    let bridge = HelperBridge::new(display);
+    #[cfg(windows)]
+    let (capture, input): (CaptureFactory, InputFactory) = {
+        let bridge_capture = bridge.clone();
+        let capture: CaptureFactory = Arc::new(move || {
+            let local: Box<dyn deskmate_host::FrameSource + Send> = match DxgiSource::open() {
+                Ok(source) => Box::new(source),
+                Err(e) => {
+                    log::error!("cannot open DXGI capture: {e}");
+                    Box::new(FailedSource {
+                        error: e.to_string(),
+                    })
+                }
+            };
+            Box::new(HybridCapture::new(local, bridge_capture.clone()))
+        });
+        let bridge_input = bridge.clone();
+        let input: InputFactory = Arc::new(move || {
+            Box::new(HybridInput::new(make_input(), bridge_input.clone()))
+                as Box<dyn deskmate_core::input::InputSink + Send>
+        });
+        (capture, input)
+    };
+    #[cfg(not(windows))]
+    let (capture, input): (CaptureFactory, InputFactory) = {
+        let capture: CaptureFactory = Arc::new(|| match DxgiSource::open() {
+            Ok(source) => Box::new(source) as Box<dyn deskmate_host::FrameSource + Send>,
+            Err(e) => {
+                log::error!("cannot open DXGI capture: {e}");
+                Box::new(FailedSource {
+                    error: e.to_string(),
+                })
+            }
+        });
+        let input: InputFactory = Arc::new(make_input);
+        (capture, input)
+    };
     let config = HostConfig {
         rendezvous: options.rendezvous,
         relay: options.relay,
@@ -235,7 +268,7 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
         fps: options.fps,
         quality: options.quality,
         require_consent: options.require_consent,
-        display: display_size(),
+        display,
         ..HostConfig::new(options.rendezvous, options.relay)
     };
     // Windowed: the consent dialog is the Win32 window. Headless: accept.
@@ -273,9 +306,36 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
     let result = host.serve().map_err(|e| e.to_string());
     // When serve() returns (Quit, or a fatal error), the window should go too.
     host.quit_handle().store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    bridge.shutdown();
     result
 }
 
+#[cfg(windows)]
+fn run_helper_serve(args: &[String]) -> Result<(), String> {
+    let port_text = args
+        .first()
+        .ok_or_else(|| "--helper-serve needs <port> <token-hex>".to_owned())?;
+    let token_hex = args
+        .get(1)
+        .ok_or_else(|| "--helper-serve needs <port> <token-hex>".to_owned())?;
+    let port: u16 = port_text
+        .parse()
+        .map_err(|_| format!("bad --helper-serve port {port_text:?}"))?;
+    if token_hex.len() != 32 {
+        return Err("--helper-serve token must be 32 hex chars".to_owned());
+    }
+    let mut token = [0u8; 16];
+    for i in 0..16 {
+        token[i] = u8::from_str_radix(&token_hex[2 * i..2 * i + 2], 16)
+            .map_err(|_| "--helper-serve token is not hex".to_owned())?;
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| format!("bind helper listener 127.0.0.1:{port}: {e}"))?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    deskmate_core::helper_link::serve(listener, token, stop);
+    Ok(())
+}
 #[cfg(windows)]
 fn make_input() -> Box<dyn deskmate_core::input::InputSink + Send> {
     Box::new(deskmate_core::input::windows::WindowsInput::new())

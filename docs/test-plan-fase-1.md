@@ -15,7 +15,7 @@ Bukti mentah ada di `docs/test-evidence/` (log server, log host, logbook host, o
 | 1 | Dua instance: ID + password → sesi terbentuk, unattended, tanpa dialog | ✅ (satu PC, loopback) | `f1-14-sessions.txt` (`result=accepted detail=password_only / bye 0`), output viewer `sesi: terbuka — host 2560×1440 px` |
 | 2a | fps ≥ 24 @1080p | ✅ (diukur 2560×1440) | `f1-14-fps-12s.txt`: **fps rata 30.0**, 360 frame / 12 s |
 | 2b | Input teks & mouse terverifikasi | ✅ (SendInput nyata) | `f1-14-input-field.txt`: `text=Halo Deskmate 2026<CRLF>`, `btn=CLICKED 1`, `clicks=1` |
-| 3 | Lock screen (Win+L) → layar terkunci tampil, ketik password Windows lewat viewer | ⏳ **belum diuji** | Butuh izin Kak (layar terkunci). Lihat "Tindak lanjut" → F1-14b |
+| 3 | Lock screen (Win+L) → layar terkunci tampil, ketik password Windows lewat viewer | 🟡 capture ✅ / input ⏳ | `f1-14b-lock-capture.txt`: helper SYSTEM capture lock screen (89 frame, viewer s/d 16.9 fps saat terkunci; frame = lock screen Windows 11 jam 01:35). Ketik password Windows lewat viewer belum diuji (butuh izin Kak) |
 | 4 | P2P gagal → relay aktif (paksa relay-only) | ✅ | `--punch`: probe dikirim, host tidak menjawab → fallback relay, total **1.523 ms**; default viewer = relay langsung |
 | 5 | Password salah 5× → `rate_limited` + lockout | ✅ | `attempts_left` 4 → 3 → 2 → 1, ke-5 `rate_limited — coba lagi dalam 60 detik`, ke-6 idem; setelah habis (30 s → 18 → 6) password benar diterima lagi |
 | 6 | Log server tidak berisi payload | ✅ | `f1-14-server-grep.txt`: 174 baris log, 0 hit untuk password, teks yang diketik, `INPUT_TEXT`, `ffd8`, `VIDEO_FRAME`, `SALAH` |
@@ -23,7 +23,7 @@ Bukti mentah ada di `docs/test-evidence/` (log server, log host, logbook host, o
 | 8 | Restart host → ID/password sama | ✅ | `--id` sebelum & sesudah restart = `104678989`; password yang sama tetap diterima setelah restart |
 | 9 | Latensi LAN & WAN | ⚠️ LAN ✅ / WAN ⏳ | LAN (loopback): p95 **0–40 ms** (0.0 ms di run fps 12 s; 12–20 ms di run F1-13; 40 ms di run 30 s). WAN belum — VPS belum dideploy (F1-15) |
 
-**Kesimpulan:** 8 dari 9 item lulus dengan angka nyata (satu di antaranya hanya pada loopback satu mesin); item 3 (lock screen) belum diuji dan ditindaklanjuti sebagai F1-14b; item 9 bagian WAN menunggu F1-15.
+**Kesimpulan:** 8 dari 9 item lulus dengan angka nyata (satu di antaranya hanya pada loopback satu mesin); item 3 capture lock screen ✅ lewat F1-14b (input password Windows lewat viewer belum diuji); item 9 bagian WAN menunggu F1-15.
 
 ## Rincian per item
 
@@ -51,10 +51,10 @@ Bukti mentah ada di `docs/test-evidence/` (log server, log host, logbook host, o
 - **Temuan (bukan bug aplikasi):** jendela PowerShell yang dibuat dari shell latar tidak otomatis jadi foreground (Windows foreground lock); klik dulu lewat viewer baru fokus pindah. Sebelum itu teks uji sempat masuk ke jendela yang sedang aktif (Chrome) — tidak ada efek samping yang berarti.
 - **Temuan kecil:** tombol Win32 buatan kita dilaporkan UIA PowerShell sebagai `ControlType.Pane`, jadi klik uji memakai `BM_CLICK` (pesan yang sama dengan klik mouse) — lihat item 7. Tidak memengaruhi pemakaian normal (klik mouse nyata jalan).
 
-### 3. Lock screen — BELUM DIUJI
-- Belum dilakukan karena layar Kak akan terkunci (Win+L) dan uji ini butuh password Windows Kak diketik lewat viewer.
-- **Perkiraan teknis:** proses host adalah aplikasi desktop biasa (integritas medium). DXGI Desktop Duplication tidak bisa menangkap secure desktop (Winlogon) dan `SendInput` tidak bisa menembusnya dari sesi pengguna. Jadi kemungkinan besar uji ini **gagal** dengan arsitektur sekarang dan butuh **helper service** (proses SYSTEM di sesi 0 / `CreateProcessAsUser` ke desktop Winlogon) — lihat `docs/tasks/phase-1.md` → **F1-14b**.
-- Tindak lanjut: F1-14b (helper service tinjau) dibuat; uji Win+L dijadwalkan setelah keputusan izin Kak.
+### 3. Lock screen — capture ✅ (F1-14b), input password ⏳
+- **Capture: ✅** setelah Win+L, host (elevated) men-spawn `deskmate-host.exe --helper-serve` sebagai SYSTEM (token duplikat `winlogon.exe` sesi konsol), helper memindahkan thread ke input desktop lalu DXGI-capture lock screen. Bukti: `f1-14b-lock-capture.txt` — 89 frame lock screen (244–267 KB/frame) pada run debug, viewer sempat 16.9 fps saat terkunci, frame tersimpan memperlihatkan lock screen Windows 11 (jam 01:35, Wednesday 16 December, widget). Prompt UAC ikut tertangkap (secure desktop yang sama).
+- **Input password: ⏳ belum diuji** — sengaja: password Windows Kak tidak pernah dikirim assistant. Jalur input ke secure desktop sudah ada (`send_events_on_desktop` → `SendInput` di input desktop) tapi belum pernah dites dengan password asli.
+- Arsitektur & keputusan: `docs/adr/0003-lock-screen-helper.md`. Host tanpa elevasi tetap jalan normal untuk sesi unlocked (spawn helper gagal dengan WARN, tidak fatal).
 
 ### 4. P2P gagal → relay
 - `deskmate-viewer --punch` (mencoba hole punching) → host hanya parkir di relay dan tidak menjawab probe → `connect()` fallback ke relay: output `jalur: relay`; waktu total (connect + 1 s sesi) **1.523 ms**.
@@ -86,6 +86,6 @@ Bukti mentah ada di `docs/test-evidence/` (log server, log host, logbook host, o
 - WAN: belum diukur — VPS/domain belum ada (F1-15). Rencana: ulangi item 2a + 5 + 6 setelah deploy, catat RTT p95 lintas jaringan.
 
 ## Tindak lanjut
-- **F1-14b** — helper service untuk lock screen (Win+L): proses SYSTEM yang bisa menangkap & memberi input ke desktop Winlogon, atau solusi lain (mis. `SendSAS`/`CreateProcessAsUser`). Diperlukan sebelum item 3 bisa lulus. Status: dibuat di `docs/tasks/phase-1.md`.
+- **F1-14b** — helper lock screen (Win+L): **selesai untuk capture** (helper SYSTEM via `CreateProcessWithTokenW`, `LockCapture` persisten, ADR-0003). Sisa: uji ketikan password Windows dari viewer ke layar terkunci (butuh izin Kak).
 - **F1-15** — deploy VPS (`deskmate.wekanz.id` placeholder), lalu ukur ulang latensi WAN dan item 4/6 dengan server sungguhan.
 - **F1-10b** — H.264 hardware: MJPEG 2560×1440@30 ≈ 47–78 Mbit/s tidak layak untuk WAN.

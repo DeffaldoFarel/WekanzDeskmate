@@ -1,0 +1,49 @@
+F1-14b — Win+L lock-screen capture lewat helper SYSTEM
+Tanggal : 2026-12-16 (WIB), uji lokal loopback 127.0.0.1:21116/21117
+Host ID : 104678989 (host elevated / High integrity), viewer --frames 900 --duration 60
+Server  : deskmate-server lokal (seed sekali pakai), sudah dimatikan setelah uji
+
+Rantai kegagalan yang ditemukan selama uji (semua sudah diperbaiki):
+  lsass -> OpenProcess Access is denied (lsass protected di Windows 11)
+  winlogon -> OpenProcessToken(winlogon) Access is denied (mask akses terlalu lebar)
+  SetTokenInformation(TokenSessionId) -> 0x80070522 ERROR_PRIVILEGE_NOT_HELD (butuh SeTcbPrivilege)
+  CreateProcessAsUserW -> SeAssignPrimaryTokenPrivilege is not held (tidak dipegang admin)
+  CreateProcessWithTokenW -> 0x80070057 ERROR_INVALID_PARAMETER (DETACHED_PROCESS tidak didukung)
+  TokenUser size probe -> 0x8007007A dibandingkan dengan 122 (HRESULT vs WIN32 error)
+  LockCapture baru tiap request -> 2 frame lalu Timeout selamanya (DXGI hanya melaporkan perubahan)
+
+Hasil akhir:
+  - helper SYSTEM ter-spawn lewat CreateProcessWithTokenW (token duplikat winlogon sesi konsol)
+  - LockFrameSource (LockCapture persisten) mengalirkan frame lock screen
+  - helper keluar setelah koneksi host putus (tidak ada proses SYSTEM yatim)
+
+viewer-locked16.out.txt (potongan; frame 41..44 adalah frame lock screen):
+  sesi      : terbuka — host 2560×1440 px
+  video     : 2560×1440 codec=3 fps_target=30 (pertama kali frame tiba setelah 27 ms)
+  t=5s fps=6.9 latensi p95=18.0 ms last=18.0 ms bitrate=10352 kbit/s frame=30 bytes=6711323
+  t=9s fps=0.0 latensi p95=46.0 ms last=16.0 ms bitrate=6831 kbit/s frame=40 bytes=7949259
+  t=11s fps=1.0 latensi p95=46.0 ms last=31.0 ms bitrate=5673 kbit/s frame=41 bytes=8078667
+  t=60s fps=1.0 latensi p95=47.0 ms last=16.0 ms bitrate=1169 kbit/s frame=44 bytes=8742486
+  --- ringkasan ---
+  durasi    : 60.1 s
+  frame     : 44 (8742486 byte, 194.0 KiB rata-rata)
+  fps rata  : 0.7
+  latensi p95: 47.0 ms
+  fragmen   : 7708 diterima, 0 dibuang
+
+helper log (C:\Windows\Temp\deskmate-helper.log, disalin lewat elevated copy;
+ringkasan: 2x accepted (helper di-respawn setelah klien putus), 16x frame ok):
+  accepted pid=49512
+  LockCapture::open ok in 140.7896ms
+  frame ok bytes=109164
+  frame ok bytes=110332
+  frame ok bytes=117631
+  ... (frame JPEG 2560x1440 lock screen ~109-117 KB; run debug sebelumnya 89 frame ok 244-267 KB)
+
+Verifikasi visual (thumbnail 640px dari viewer-locked16.jpg):
+  lock screen Windows 11 — jam 01:35, "Wednesday, 16 December", widget cuaca "Wednesday 26°",
+  kartu berita, media controls; tanpa taskbar / jendela aplikasi.
+  (Run dokumentasi lain: viewer-locked15 helper frame memperlihatkan prompt UAC di secure desktop.)
+
+Catatan: run 15 (viewer 14 fps saat terkunci) adalah uji sebelum kode debug dihapus;
+angka final yang dipakai adalah run 16 di atas.

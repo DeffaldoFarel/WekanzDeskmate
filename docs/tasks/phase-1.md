@@ -385,13 +385,22 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Bitrate 2560×1440 q70 = 47–78 Mbit/s (MJPEG) — menegaskan kebutuhan H.264 hardware (F1-10b) untuk WAN.
   - Password uji sudah dihapus setelah pengujian (`--clear-password`); proses host/server dimatikan; file uji di `E:\tmp` (bukan bagian repo).
 
-## F1-14b — Helper service untuk lock screen (Win+L) (belum)
+## F1-14b — Helper lock screen (Win+L) ✅ (capture terverifikasi; input password Windows menyusul)
 
 - **Tujuan:** host bisa menampilkan layar terkunci (secure desktop Winlogon) ke viewer dan menerima ketikan password Windows dari viewer → item 3 test-plan lulus.
 - **Alasan (perkiraan, perlu dibuktikan):** proses desktop biasa (integritas medium) tidak bisa DXGI-capture desktop Winlogon; `SendInput` juga tidak bisa menembusnya. Uji Win+L dulu untuk memastikan (catat error nyata), baru bangun helper.
 - **File tersentuh (rencana):** crate/modul baru `deskmate-helper` (Windows service / proses SYSTEM via scheduled task atau service), komunikasi lokal (named pipe/ALPC) dengan host; `deskmate-host/src/session.rs` (pilih source/sink berdasarkan sesi aktif); `docs/adr/0003-lock-screen-helper.md`.
 - **Implementasi (rencana):** service `LocalSystem` yang `CreateProcessAsUser` / `SetThreadDesktop` ke `Winlogon` desktop → capture (DXGI pada desktop Winlogon) + `SendInput` / `WTSDisconnectSession`; protokol internal (bukan TCP publik): host ↔ helper lewat pipe dengan ACL, hanya proses host yang boleh connect.
 - **Acceptance criteria:** setelah Win+L, viewer melihat layar lock (frame terkunci), `--type` password Windows → desktop masuk; log server tetap bersih; host tanpa helper tetap jalan normal untuk sesi unlocked.
+
+### Implementasi (selesai 2026-12-16)
+
+- **Bentuk akhir (lihat `docs/adr/0003-lock-screen-helper.md`):** tanpa crate/service terpisah — helper = `deskmate-host.exe --helper-serve <port> <token-hex>` yang di-spawn host ter-elevasi sebagai SYSTEM via `CreateProcessWithTokenW` (`LOGON_WITH_PROFILE`, `CREATE_NO_WINDOW`), dengan token duplikat dari `winlogon.exe` sesi konsol aktif (akses minimal `TOKEN_DUPLICATE|TOKEN_QUERY`, duplikat diverifikasi milik `NT AUTHORITY\SYSTEM`, image helper diverifikasi `QueryFullProcessImageNameW`).
+- **File:** `crates/deskmate-core/src/helper_link.rs` (transport loopback + token, `spawn_helper`, `serve`, `LockFrameSource`), `lock_capture.rs` (`LockCapture`: `OpenInputDesktop` + `SetThreadDesktop` + DXGI), `lock_input.rs` (`send_events_on_desktop`), `lib.rs` + `Cargo.toml` (feature Windows `Win32_System_StationsAndDesktops`, `Win32_System_Diagnostics_ToolHelp`, `Win32_System_RemoteDesktop`, `Win32_Security`); `crates/deskmate-host/src/capture.rs` (`HelperBridge`, `HybridCapture`, `HybridInput`), `main.rs` (dispatch `--helper-serve`).
+- **Keputusan penting (dari kegagalan nyata selama uji):** `lsass` protected → `Access is denied`; `CreateProcessAsUserW` butuh `SeAssignPrimaryTokenPrivilege` yang tidak dipegang admin → pindah ke `CreateProcessWithTokenW`; `SetTokenInformation(TokenSessionId)` butuh `SeTcbPrivilege` → tidak dipakai (winlogon sudah di sesi yang benar); `DETACHED_PROCESS` ditolak `CreateProcessWithTokenW` → `STARTF_USESHOWWINDOW` + `SW_HIDE`; `LockCapture` harus **persisten** per koneksi (duplikasi DXGI baru hanya melaporkan perubahan → layar lock statis selalu `Timeout`); helper keluar setelah koneksi host putus (tidak ada proses SYSTEM yatim).
+- **Bukti uji Win+L (2026-12-16, lokal loopback 127.0.0.1):** host ID `104678989`, host elevated, viewer `--frames 900 --duration 60`, `LockWorkStation` dipanggil saat sesi jalan (Kak mengonfirmasi layar terkunci tiap kali). Helper SYSTEM ter-spawn, `LockCapture` persisten mengalirkan **89 frame** lock screen (244–267 KB/frame), viewer menerima hingga **16.9 fps** saat terkunci; frame yang tersimpan (saved `viewer-locked16.jpg`, thumbnail diperiksa) memperlihatkan **lock screen Windows 11** (jam 01:35, Wednesday 16 December, widget cuaca/berita). Prompt UAC juga tertangkap (berada di secure desktop).
+- **Belum diuji:** ketikan password Windows dari viewer (`--type`) ke layar terkunci sampai desktop terbuka — sengaja tidak dilakukan (password Windows Kak tidak pernah dikirim assistant); diuji terpisah dengan izin Kak.
+- **Catatan:** host tanpa elevasi tetap jalan untuk sesi unlocked; spawn helper gagal dengan WARN `lock-screen helper spawn failed: …` (tidak fatal). Gerbang kode: fmt OK, clippy `-D warnings` bersih, `cargo test --workspace` hijau (386 test, 2026-12-16).
 
 ## F1-15a — Tanda tangan server + verifikasi pin (X-7) ✅
 
