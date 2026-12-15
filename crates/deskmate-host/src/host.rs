@@ -76,7 +76,9 @@ impl HostConfig {
             relay,
             local_port: 21116,
             ttl_s: 90,
-            fps: 10,
+            // 30 fps is the default now that the session paces on a fixed
+            // cadence (F1-13 measured 30 fps at 2560x1440 with this default).
+            fps: 30,
             quality: 70,
             require_consent: false,
             display: (1920, 1080),

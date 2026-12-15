@@ -47,7 +47,7 @@ USAGE:\n\
 OPTIONS:\n\
   --rendezvous <ip:port>   rendezvous server (default: from config / build)\n\
   --relay <ip:port>        relay server (default: same host, relay port)\n\
-  --fps <n>                stream rate (default 10)\n\
+  --fps <n>                stream rate (default 30)\n\
   --quality <n>            JPEG quality 25..85 (default 70)\n\
   --consent                show the 30 s consent dialog after a correct password\n\
   --local-port <n>         port advertised in LOOKUP_OK (default 21116)\n\
@@ -136,7 +136,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let server = deskmate_core::config::resolve_from_process().map_err(|e| e.to_string())?;
     let mut rendezvous = format!("{}:{}", server.host, server.rendezvous_port);
     let mut relay = format!("{}:{}", server.host, server.relay_port);
-    let mut fps = 10u8;
+    let mut fps = 30u8;
     let mut quality = 70u8;
     let mut require_consent = false;
     let mut local_port = 21116u16;

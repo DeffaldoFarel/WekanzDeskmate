@@ -931,7 +931,15 @@ fn run_inner(
 
         // 2. Outbound video.
         if Instant::now() >= next_frame_at {
-            next_frame_at = Instant::now() + frame_interval;
+            // Fixed cadence: the next deadline is `previous + interval`, not
+            // `now + interval`, so the capture/encode time is taken out of the
+            // period instead of stretching it (target 30 fps gave ~21 fps when
+            // the deadline was reset after the work). If we fell a whole slot
+            // behind, skip it instead of bursting to catch up.
+            next_frame_at += frame_interval;
+            if next_frame_at <= Instant::now() {
+                next_frame_at = Instant::now() + frame_interval;
+            }
             match deps.capture.next_frame() {
                 Ok(frame) => {
                     // A pending KEYFRAME_REQUEST is satisfied by the next frame:

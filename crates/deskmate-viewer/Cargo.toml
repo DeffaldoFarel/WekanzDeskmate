@@ -1,0 +1,24 @@
+[package]
+name = "deskmate-viewer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "deskmate_viewer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deskmate-viewer"
+path = "src/main.rs"
+
+[dependencies]
+deskmate-core = { path = "../deskmate-core" }
+log = "0.4.35"
+env_logger = "0.11.13"
+# F1-13: Ctrl-C must end the session cleanly (BYE) on every platform.
+ctrlc = "3.5.1"
+
+[dev-dependencies]
+# F1-13 tests drive a real host session (deskmate-host) over a loopback socket.
+deskmate-host = { path = "../deskmate-host" }

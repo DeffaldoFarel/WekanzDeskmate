@@ -340,16 +340,28 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Ikon tray memakai ikon stok Windows (`IDI_APPLICATION`); ikon aplikasi sendiri belum dibuat.
   - `consent_only` (tanpa password) masih ditolak host (belum ada definisi kunci sesi di protokol v1).
 
-## F1-13 — Viewer Windows (tanpa Flutter)
+## F1-13 — Viewer Windows (tanpa Flutter) ✅ (sudah dikerjakan)
 
-- **Tujuan:** instance kedua untuk membuktikan sesi — cukup **tanpa GUI berat**.
-- **File tersentuh:** `crates/deskmate-viewer/src/main.rs` (crate baru), `Cargo.toml`.
-- **Implementasi (default):** CLI `deskmate-viewer --connect <id> --password <pw>` → LOOKUP → handshake → terima `VIDEO_FRAME` → tulis frame terakhir ke `frame.jpg` tiap N frame + cetak `fps`, `latensi (PING/PONG)`, `bytes`. Opsional flag `--window` (Win32 window menampilkan frame) kalau Kak mau lihat langsung — lihat pertanyaan terbuka.
-- **Acceptance criteria:**
-  - `frame.jpg` bisa dibuka dan isinya = layar host saat itu (dicek visual oleh manusia, 1×).
-  - Viewer mencetak fps ≥ 24 dan latensi p95 < 150 ms di LAN (angka nyata).
-  - Password salah → pesan `auth_failed`, exit non-zero, **tidak** hang.
-  - Ctrl-C menutup sesi rapi → host tidak "busy" selama 30 s.
+- **Hasil (crate baru `crates/deskmate-viewer`, lib `deskmate_viewer` + bin `deskmate-viewer`):**
+  - `src/lib.rs` — `ViewerSession::open(stream, &identity, host_id, password, expected_host_pubkey, client_version)`: Noise XX initiator → `HELLO` → `AUTH_CHALLENGE` (terima juga `AUTH_FAILED` polos: busy/rate_limited/tanpa password; `ERROR{version_mismatch}`) → SPAKE2 viewer → `AUTH_RESPONSE` → transport → tunggu `AUTH_OK` (sampai 40 s untuk consent) sambil mencatat `CONSENT_REQUEST/CONSENT_RESPONSE`. Verifikasi: `key_confirm_host` terhadap transcript`HELLO‖CHALLENGE‖AUTH_RESPONSE`, `host_id`, `fingerprint(SHA-256(pubkey)[..16]) == challenge.host_fingerprint`, dan `host_pubkey == LOOKUP_OK` (kalau diberi). `next_frame(wait)` (loop di dalam sampai frame utuh / deadline), `tick(now)` (PING tiap 1 s, `VIDEO_FEEDBACK` tiap 1 s lewat `FeedbackTracker`), `close(code, reason)` (BYE + `shutdown(Write)`). Statistik `SessionStats{frames, bytes, fragments, dropped}`, `rtt_last_ms()`, `rtt_p95_ms()` (jendela 256 sampel). `ViewerError{Refused{code,attempts_left,lockout_s}, Rejected, VersionMismatch, Closed{code,reason}, Timeout, Io, Protocol, WrongHost}` + `describe()` + `exit_code()` (2 = ditolak, 3 = jaringan/timeout, 1 = lain).
+  - `src/main.rs` — CLI: `--connect <id>` (9 digit), `--password <pw>` (atau env `DESKMATE_PASSWORD`), `--rendezvous/--relay`, `--out <path>` (default `frame.jpg`), `--save-every <n>` (default 15, 1 = semua), `--frames <n>`, `--duration <s>`, `--punch` (default: relay dulu — host hanya parkir di relay), `--identity <path>`. Mencetak tiap detik: `t=… fps=… latensi p95=… ms last=… ms bitrate=… kbit/s frame=… bytes=…`, ringkasan di akhir, frame ditulis atomik (tmp + rename) hanya bila isinya berubah. Ctrl-C → `ctrlc` set flag → keluar loop → `session.close(0, "viewer ctrl-c")` → host menerima BYE.
+  - **Perbaikan host yang muncul saat uji:** (1) pacing host `next_frame_at = now + interval` di-set sebelum kerja → periode = interval + capture/encode → target 30 fps cuma dapat **21.4 fps**; diubah jadi `next_frame_at += interval` (slot terlewat dilewati) → **30.0 fps**; (2) default `fps` host 10 → **30** (`HostConfig::new` dan CLI).
+- **Bukti (jalan nyata di mesin ini: `deskmate-server --bind 127.0.0.1:21116 --relay-bind 127.0.0.1:21117` + host `--headless --fps 30` + viewer, release build):**
+  - Sesi: `jalur: relay`, `sesi: terbuka — host 2560×1440 px`, `VIDEO_CONFIG 2560×1440 codec=3 fps_target=30`, frame pertama tiba **71 ms** setelah sesi terbuka.
+  - **15 detik, layar bergerak** (animator WinForms PowerShell 16 ms di layar): **451 frame**, 149.164.924 byte (rata **323 KiB/frame**), **fps 29.7–30.4 tiap detik, rata 30.0**, **latensi PING/PONG p95 = 20.0 ms**, 131.296 fragmen diterima, **0 dibuang**, bitrate ≈ 78 Mbit/s (2560×1440, q70 — bukan 1080p; MJPEG memang boros).
+  - **frame.jpg**: JPEG valid (FF D8 FF, 2560×1440, 348.648 byte), dibuka di Windows Photos → isinya layar host saat itu (Chrome + YouTube) ✓ (dicek visual; file tidak di-commit).
+  - **Password salah:** `deskmate-viewer: auth_failed — password salah, sisa 4 percobaan`, **exit 2**, kembali < 1 s (tidak hang). Logbook host: `result=auth_failed detail=code 1 attempts_left 4`. Empat sesi berikutnya `result=accepted detail=password_only / bye 0`.
+  - **7 test integrasi `tests/session.rs`** (viewer ↔ `deskmate_host::run_session` sungguhan di loopback): sesi penuh + frame utuh + BYE → host `Accepted{ViewerBye(0)}`; password salah → `Refused{auth_failed, 4}` < 3 s; busy → `Refused{busy}`; consent ditolak → `Rejected`; consent diterima → `PASSWORD_CONSENT`; Stop host → `Closed{code=rejected, reason "stopped by host"}` < 1 s; PING/PONG → RTT terukur. Plus 4 unit test (deskripsi penolakan, exit code, mapping AuthFailed→Rejected, padding ID).
+  - **Catatan fps:** layar statis → DXGI hanya mengirim frame saat ada perubahan (`Timeout`), jadi fps terukur = laju perubahan layar: 12 detik layar diam = host cuma mengirim 150 frame (12.5 fps). Angka ≥24 di atas diambil dengan animator di layar. `next_frame(wait)` viewer sekarang membaca terus di dalam satu budget sampai frame utuh, bukan satu pesan per panggilan.
+  - **Belum / jebakan:** Ctrl-C belum diuji dengan keystroke nyata (jalur yang sama dengan `--duration` sudah terbukti: logbook `bye 0`, host tidak `busy`); `--window` (tampilan Win32) belum dibuat; argumen path gaya Git Bash (`/tmp/frame.jpg`) dibaca exe Windows sebagai `<drive>:	mp\frame.jpg` (pakai `E:/tmp/...`); password uji `uji-deskmate-2026` sudah dihapus lagi (`--clear-password`) dan proses host/server dimatikan.
+- **Cara pakai (semua lokal):**
+  ```
+  export DESKMATE_SERVER_PUBKEY=$(printf 'ab%.0s' {1..32})   # pin sementara untuk uji lokal
+  deskmate-server --bind 127.0.0.1:21116 --relay-bind 127.0.0.1:21117
+  deskmate-host --set-password '<pw>'
+  deskmate-host --headless --rendezvous 127.0.0.1:21116 --relay 127.0.0.1:21117
+  deskmate-viewer --connect 104678989 --password '<pw>' --rendezvous 127.0.0.1:21116 --relay 127.0.0.1:21117
+  ```
 
 ## F1-14 — Uji end-to-end + Definition of Success
 

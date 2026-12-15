@@ -1,0 +1,432 @@
+//! `deskmate-viewer` — CLI viewer (F1-13).
+//!
+//! ```text
+//! deskmate-viewer --connect 123456789 --password 'kopi-tubruk'
+//! ```
+//!
+//! LOOKUP → (relay) → handshake → frames: prints `fps`, `latensi p95`, `bytes`
+//! every second, writes the newest frame to `frame.jpg`, and ends with `BYE`
+//! when Ctrl-C is pressed (or after `--frames N` / `--duration S`).
+
+use std::collections::VecDeque;
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use deskmate_core::identity::DeviceIdentity;
+use deskmate_core::protocol::msg::codec;
+use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
+use deskmate_viewer::{VERSION, ViewerError, ViewerSession};
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => {}
+        Err(e) => {
+            eprintln!("deskmate-viewer: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn usage() -> String {
+    format!(
+        "deskmate-viewer {VERSION} — Wekanz Deskmate viewer (CLI)\n\
+\n\
+USAGE:\n\
+  deskmate-viewer --connect <id> --password <pw> [OPTIONS]\n\
+\n\
+REQUIRED:\n\
+  --connect <id>           9-digit host device ID\n\
+  --password <pw>          host password (or env DESKMATE_PASSWORD)\n\
+\n\
+OPTIONS:\n\
+  --rendezvous <ip:port>   rendezvous server (default: from config / build)\n\
+  --relay <ip:port>        relay server (default: same host, relay port)\n\
+  --out <path>             where to write the newest frame (default frame.jpg)\n\
+  --save-every <n>         write the frame every n-th frame (default 15; 1 = all)\n\
+  --frames <n>             stop after n assembled frames\n\
+  --duration <secs>        stop after this many seconds\n\
+  --punch                  try hole punching first (default: relay first, the\n\
+                           host parks on the relay only for now)\n\
+  --identity <path>        viewer identity file\n\
+  --version                print the version\n\
+  -h, --help               this text\n"
+    )
+}
+
+struct Options {
+    host_id: [u8; 9],
+    password: String,
+    rendezvous: SocketAddr,
+    relay: SocketAddr,
+    out: PathBuf,
+    save_every: u64,
+    max_frames: Option<u64>,
+    max_duration: Option<Duration>,
+    punch: bool,
+    identity: Option<PathBuf>,
+}
+
+fn parse_addr(text: &str) -> Result<SocketAddr, String> {
+    text.to_socket_addrs()
+        .map_err(|e| format!("bad address {text:?}: {e}"))?
+        .next()
+        .ok_or_else(|| format!("bad address {text:?}: no result"))
+}
+
+fn parse_id(text: &str) -> Result<[u8; 9], String> {
+    if text.len() != 9 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("host ID harus 9 digit angka, dapat {text:?}"));
+    }
+    let mut id = [0u8; 9];
+    id.copy_from_slice(text.as_bytes());
+    Ok(id)
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let server = deskmate_core::config::resolve_from_process().map_err(|e| e.to_string())?;
+    let mut rendezvous = format!("{}:{}", server.host, server.rendezvous_port);
+    let mut relay = format!("{}:{}", server.host, server.relay_port);
+    let mut host_id: Option<[u8; 9]> = None;
+    let mut password: Option<String> = std::env::var("DESKMATE_PASSWORD").ok();
+    let mut out = PathBuf::from("frame.jpg");
+    let mut save_every = 15u64;
+    let mut max_frames = None;
+    let mut max_duration = None;
+    let mut punch = false;
+    let mut identity = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let next = |i: usize, name: &str| -> Result<String, String> {
+            args.get(i + 1)
+                .cloned()
+                .ok_or_else(|| format!("{name} butuh nilai"))
+        };
+        match args[i].as_str() {
+            "--connect" => {
+                host_id = Some(parse_id(&next(i, "--connect")?)?);
+                i += 2;
+            }
+            "--password" => {
+                password = Some(next(i, "--password")?);
+                i += 2;
+            }
+            "--rendezvous" => {
+                rendezvous = next(i, "--rendezvous")?;
+                i += 2;
+            }
+            "--relay" => {
+                relay = next(i, "--relay")?;
+                i += 2;
+            }
+            "--out" => {
+                out = PathBuf::from(next(i, "--out")?);
+                i += 2;
+            }
+            "--save-every" => {
+                save_every = next(i, "--save-every")?
+                    .parse()
+                    .map_err(|_| "bad --save-every".to_owned())?;
+                i += 2;
+            }
+            "--frames" => {
+                let n: u64 = next(i, "--frames")?
+                    .parse()
+                    .map_err(|_| "bad --frames".to_owned())?;
+                max_frames = Some(n);
+                i += 2;
+            }
+            "--duration" => {
+                let s: u64 = next(i, "--duration")?
+                    .parse()
+                    .map_err(|_| "bad --duration".to_owned())?;
+                max_duration = Some(Duration::from_secs(s));
+                i += 2;
+            }
+            "--punch" => {
+                punch = true;
+                i += 1;
+            }
+            "--identity" => {
+                identity = Some(PathBuf::from(next(i, "--identity")?));
+                i += 2;
+            }
+            other => return Err(format!("opsi tidak dikenal {other} (coba --help)")),
+        }
+    }
+
+    let host_id = host_id.ok_or_else(|| "--connect <id> wajib diisi".to_owned())?;
+    let password = password
+        .ok_or_else(|| "--password <pw> (atau env DESKMATE_PASSWORD) wajib diisi".to_owned())?;
+    if password.is_empty() {
+        return Err("password tidak boleh kosong".to_owned());
+    }
+    Ok(Options {
+        host_id,
+        password,
+        rendezvous: parse_addr(&rendezvous)?,
+        relay: parse_addr(&relay)?,
+        out,
+        save_every: save_every.max(1),
+        max_frames,
+        max_duration,
+        punch,
+        identity,
+    })
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    if args.is_empty() || args.iter().any(|a| a == "--help" || a == "-h") {
+        print!("{}", usage());
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--version") {
+        println!("deskmate-viewer {VERSION}");
+        return Ok(());
+    }
+    let options = parse_options(args)?;
+
+    let identity_path = options
+        .identity
+        .clone()
+        .unwrap_or_else(default_viewer_identity_path);
+    let identity = DeviceIdentity::load_or_create(&identity_path)
+        .map_err(|e| format!("identitas viewer {}: {e}", identity_path.display()))?;
+    let host_id_text = String::from_utf8_lossy(&options.host_id).to_string();
+    println!("deskmate-viewer {VERSION}");
+    println!("viewer ID : {}", identity.device_id());
+    println!("host ID   : {host_id_text}");
+    println!(
+        "rendezvous: {}   relay: {}",
+        options.rendezvous, options.relay
+    );
+
+    let cfg = ConnectConfig {
+        rendezvous: options.rendezvous,
+        relay: options.relay,
+        punch: PunchConfig::fast(),
+        force_relay: !options.punch,
+    };
+    let session_id: u64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        | 1;
+    let (stream, host_pubkey, path_label) = match connect(options.host_id, session_id, &cfg) {
+        Ok(Link::Relay {
+            stream,
+            host_pubkey,
+            ..
+        }) => (stream, host_pubkey, "relay"),
+        Ok(Link::Direct { socket, .. }) => {
+            drop(socket);
+            return Err(
+                "jalur P2P (UDP) belum didukung host (host hanya parkir di relay); pakai --relay"
+                    .to_owned(),
+            );
+        }
+        Err(e) => {
+            return Err(match &e {
+                deskmate_core::transport::ConnectError::PeerOffline => format!(
+                    "host {host_id_text} tidak terdaftar di rendezvous ({e}) — host mati atau ID salah"
+                ),
+                other => format!("lookup/relay gagal: {other}"),
+            });
+        }
+    };
+    println!("jalur     : {path_label}");
+
+    let mut session = match ViewerSession::open(
+        stream,
+        &identity,
+        options.host_id,
+        &options.password,
+        Some(host_pubkey),
+        VERSION,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("deskmate-viewer: {e}");
+            std::process::exit(e.exit_code());
+        }
+    };
+    println!(
+        "sesi      : terbuka — host {}×{} px",
+        session.display().0,
+        session.display().1
+    );
+
+    // Ctrl-C → clean BYE.
+    let interrupted = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&interrupted);
+        let _ = ctrlc::set_handler(move || {
+            flag.store(true, Ordering::SeqCst);
+        });
+    }
+
+    let started = Instant::now();
+    let mut window_start = started;
+    let mut frames_in_window = 0u64;
+    let mut frame_times: VecDeque<Instant> = VecDeque::with_capacity(256);
+    let mut last_printed = Instant::now();
+    let mut saved_once = false;
+    let mut last_written_bytes = 0usize;
+    let save_every = options.save_every;
+
+    loop {
+        if interrupted.load(Ordering::SeqCst) {
+            break;
+        }
+        if let Some(limit) = options.max_frames
+            && session.stats().frames >= limit
+        {
+            break;
+        }
+        if let Some(limit) = options.max_duration
+            && started.elapsed() >= limit
+        {
+            break;
+        }
+
+        let next = match session.next_frame(Duration::from_millis(50)) {
+            Ok(frame) => frame,
+            Err(e) => {
+                eprintln!("deskmate-viewer: {e}");
+                std::process::exit(e.exit_code());
+            }
+        };
+        if let Some(frame) = next {
+            let now = Instant::now();
+            frames_in_window += 1;
+            if frame_times.len() == 256 {
+                frame_times.pop_front();
+            }
+            frame_times.push_back(now);
+            let save_now = frame.meta.codec == codec::JPEG
+                && (!saved_once || frames_in_window.is_multiple_of(save_every) || save_every == 1);
+            if save_now && (frame.data.len() != last_written_bytes || !saved_once) {
+                write_frame(&options.out, &frame.data)?;
+                last_written_bytes = frame.data.len();
+                saved_once = true;
+            }
+            if session.stats().frames == 1
+                && let Some(cfg) = session.video_config()
+            {
+                println!(
+                    "video     : {}×{} codec={} fps_target={} (pertama kali frame tiba setelah {:.0} ms)",
+                    cfg.width,
+                    cfg.height,
+                    cfg.codec,
+                    cfg.fps_target,
+                    started.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+        }
+
+        let now = Instant::now();
+        if let Err(e) = session.tick(now) {
+            eprintln!("deskmate-viewer: {e}");
+            std::process::exit(e.exit_code());
+        }
+
+        if now.duration_since(last_printed) >= Duration::from_secs(1) {
+            let elapsed = now.duration_since(window_start).as_secs_f64().max(0.001);
+            let fps = frames_in_window as f64 / elapsed;
+            let p95 = session
+                .rtt_p95_ms()
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "-".to_owned());
+            let last = session
+                .rtt_last_ms()
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "-".to_owned());
+            let stats = session.stats();
+            let kbps = (stats.bytes as f64 * 8.0)
+                / (now.duration_since(started).as_secs_f64().max(0.001) * 1000.0);
+            println!(
+                "t={:.0}s fps={fps:.1} latensi p95={p95} ms last={last} ms bitrate={kbps:.0} kbit/s frame={} bytes={}",
+                now.duration_since(started).as_secs_f64(),
+                stats.frames,
+                stats.bytes
+            );
+            frames_in_window = 0;
+            window_start = now;
+            last_printed = now;
+        }
+    }
+
+    // Clean end: BYE (so the host is not "busy" for 30 s).
+    let bye = session.close(
+        0,
+        if interrupted.load(Ordering::SeqCst) {
+            "viewer ctrl-c"
+        } else {
+            "viewer selesai"
+        },
+    );
+    if let Err(e) = bye {
+        eprintln!("deskmate-viewer: gagal mengirim BYE: {e}");
+    }
+
+    let stats = session.stats();
+    let total = started.elapsed().as_secs_f64().max(0.001);
+    let fps = stats.frames as f64 / total;
+    let p95 = session
+        .rtt_p95_ms()
+        .map(|v| format!("{v:.1} ms"))
+        .unwrap_or_else(|| "-".to_owned());
+    let mut times: Vec<f64> = frame_times
+        .iter()
+        .map(|t| t.duration_since(started).as_secs_f64())
+        .collect();
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    println!("--- ringkasan ---");
+    println!("durasi    : {:.1} s", total);
+    println!(
+        "frame     : {} ({} byte, {:.1} KiB rata-rata)",
+        stats.frames,
+        stats.bytes,
+        if stats.frames > 0 {
+            stats.bytes as f64 / stats.frames as f64 / 1024.0
+        } else {
+            0.0
+        }
+    );
+    println!("fps rata  : {fps:.1}");
+    println!("latensi p95: {p95}");
+    println!(
+        "fragmen   : {} diterima, {} dibuang",
+        stats.fragments, stats.dropped
+    );
+    if saved_once {
+        println!("frame     : {}", options.out.display());
+    } else {
+        println!("frame     : (tidak ada frame yang tersimpan)");
+    }
+    Ok(())
+}
+
+fn write_frame(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension("jpg.tmp");
+    std::fs::write(&tmp, data).map_err(|e| format!("tulis {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
+fn default_viewer_identity_path() -> PathBuf {
+    match deskmate_core::identity::default_identity_path() {
+        Some(host) => host.with_file_name("viewer-identity.bin"),
+        None => PathBuf::from("viewer-identity.bin"),
+    }
+}
+
+/// Keep `ViewerError` in the public error surface of the binary.
+#[allow(dead_code)]
+fn _error_is_display(e: ViewerError) -> String {
+    e.to_string()
+}
