@@ -1,0 +1,23 @@
+[Unit]
+Description=Wekanz Deskmate rendezvous + relay server (UDP 21116 rendezvous, TCP 21117 relay)
+After=network.target
+
+[Service]
+Type=simple
+User=deskmate
+Group=deskmate
+EnvironmentFile=-/etc/deskmate/server.env
+ExecStart=/usr/local/bin/deskmate-server --identity /etc/deskmate/server-seed
+Restart=always
+RestartSec=2
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/deskmate
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
