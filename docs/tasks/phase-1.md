@@ -253,9 +253,29 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Feedback "loss 20%" → kualitas JPEG turun dalam ≤ 2 s (test fungsi murni).
   - Latensi host→viewer di loopback < 50 ms (catat angka nyata).
 
-## F1-11 — Input: HID map + SendInput
+## F1-11 — Input: HID map + SendInput ✅ (sudah dikerjakan)
 
-- **Tujuan:** input viewer sampai ke Windows host.
+- **Hasil:**
+  - `crates/deskmate-core/src/input/hid_map.rs` — `KeyMap { hid, scancode, extended, vk }`, tabel `KEYMAP` **107 entri** (A–Z, 0–9, Enter/Esc/Backspace/Tab/Space, tanda baca, CapsLock, F1–F12, PrintScreen/ScrollLock/Pause, Insert/Home/PgUp/Delete/End/PgDn, 4 panah, NumLock + seluruh keypad, 8 modifier 0xE0–0xE7), terurut → `lookup()` binary search; `scancode()`, `is_modifier()`, `usage::{A, Z, ENTER, UP, LEFT_CTRL, ...}`.
+  - `crates/deskmate-core/src/input/mod.rs` — `InjectedEvent::{MouseMoveAbs, MouseMoveRel, MouseButton, MouseWheel, Key, Text}`, `InputTranslator` (state: `held_mods`, `held_buttons`, `held_keys`, `snapshot_mods`), `InputPipeline<S: InputSink>` (`on_mouse/on_key/on_text/on_bye`), `InputSink`, `RecordingSink` (test hook); konstanta `button_bit`, `modifier_bit`, `key_state`, `key_flag`, `text_flag`, `MODIFIER_KEYS`, `MAX_INPUT_TEXT_BYTES = 4096`.
+  - `crates/deskmate-core/src/input/windows.rs` — `WindowsInput` (impl `InputSink` → `SendInput`), builder murni `key_input(scan, extended, down)`, `mouse_inputs(&event)`, `text_inputs(&str)`; `screen_size()`. Scancode (`KEYEVENTF_SCANCODE`) + `KEYEVENTF_EXTENDEDKEY` untuk E0, `KEYEVENTF_UNICODE` per code unit UTF-16 (surrogate pair untuk non-BMP), mouse `ABSOLUTE|MOVE` / `LEFTDOWN..` / `WHEEL`/`HWHEEL` / `XDOWN`+`XBUTTON1|2`.
+- **Semantik yang diputuskan (didokumentasikan di kode):**
+  - `INPUT_KEY.modifiers` = **state yang diinginkan**; translator mengirim *selisihnya* saja. Urutan: press → modifier dulu baru key (Ctrl sebelum C); release → key dulu baru modifier (C lepas sebelum Ctrl), seperti keyboard fisik.
+  - Key yang *adalah* modifier (`0xE0..0xE7`) meng-update state langsung dan tidak digemakan dua kali oleh mask.
+  - `flags bit0` (snapshot): modifier ditekan untuk key itu saja lalu dilepas bersama key (`Shift+F5`).
+  - `INPUT_MOUSE kind=2`: `buttons` adalah keadaan setelah event → hanya transisi yang dikirim (mask sama dua kali = nol event).
+  - `INPUT_TEXT`: di atas 4096 byte ditolak (`InputError::TextTooLong`), `flags bit1` menambah Enter down+up.
+  - `BYE` → `release_all()`: semua key tertahan, snapshot modifier, modifier, lalu tombol mouse di-release; panggilan kedua mengeluarkan nol event.
+- **Bukti:**
+  - Tabel referensi independen 107 entri dibandingkan baris-per-baris dengan tabel shipped + cek terurut/uniq + spot-check nilai Windows (Enter 0x1C/0x0D, Up 0x48 extended/0x26, LeftAlt 0x38/0xA4, RAlt 0x38 extended/0xA5, KP Enter 0x1C extended, F12 0x58/0x7B).
+  - **Loopback teks:** `INPUT_TEXT{"Hello, Deskmate!", TYPE|ENTER}` → `RecordingSink` menerima `[Text("Hello, Deskmate!"), Key{0x1C,down}, Key{0x1C,up}]`; versi per-key: scancode `h e l l o _ d e s k m a t e` = `23 12 26 26 18 39 20 12 1F 25 32 1E 14 12`.
+  - **Ctrl+C** → `[Ctrl↓, C↓]` lalu `[C↑, Ctrl↑]`; **Alt+Tab** → `[Alt↓, Tab↓]`, lepas Tab (Alt tetap), lepas Alt → `[Alt↑]`; ganti Shift→Alt melepas Shift dulu.
+  - **BYE** dengan Ctrl+Shift+C+tombol kiri+kanan tertahan → enam event release, state jadi kosong; BYE kedua = nol event.
+  - Builder Windows (headless): flag `KEYEVENTF_*`/`MOUSEEVENTF_*`, `mouseData` wheel 120/−240 dan XBUTTON1/2, surrogate pair U+1F600 → D83D/DE00 (4 `INPUT`).
+- **Test:** 36 test input (25 hid_map + 11 windows builder) → total workspace **290 core + 41 + 10 + 4 = 345 lulus**; clippy `-D warnings` + fmt bersih.
+- **Belum diverifikasi:** injeksi `SendInput` sungguhan ke desktop (tidak dilakukan di test supaya tidak mengetik ke jendela Kak) → verifikasi nyata di F1-14 sesuai catatan task.
+
+- **Tujuan (asli):** input viewer sampai ke Windows host.
 - **File tersentuh:** `crates/deskmate-core/src/input/{mod.rs,hid_map.rs,windows.rs}`.
 - **Implementasi:** `hid_map.rs` — Tabel HID usage page `0x07` → Windows scan code/VK untuk minimal: A–Z, 0–9, Enter, Esc, Tab, Backspace, Space, Shift/Ctrl/Alt, panah, F1–F12, Delete, Home/End/PgUp/PgDn. `windows.rs` — `SendInput`: `INPUT_MOUSE` (move_abs 0..65535 → layar, button, wheel), `INPUT_KEY` (scancode + modifier), `INPUT_TEXT` (unicode). `Video_frame` input state → tidak ada state liar (semua key di-release saat `BYE`).
 - **Acceptance criteria:**

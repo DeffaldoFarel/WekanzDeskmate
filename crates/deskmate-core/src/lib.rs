@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod device_id;
 pub mod error;
 pub mod identity;
+pub mod input;
 pub mod protocol;
 pub mod transport;
 pub mod video;
