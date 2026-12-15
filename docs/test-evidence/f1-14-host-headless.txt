@@ -1,0 +1,11 @@
+deskmate-host 0.1.0
+ID        : 104678989
+rendezvous: 127.0.0.1:21116   relay: 127.0.0.1:21117
+log       : E:/tmp/f14-sessions.log
+[2026-12-15T07:36:13Z INFO  deskmate_host::host] host 104678989 registered (heartbeat 30 s), parking on 127.0.0.1:21117
+[2026-12-15T07:36:18Z INFO  deskmate_host::session] viewer 831159053 sent BYE (code 0)
+[2026-12-15T07:36:18Z INFO  deskmate_host::session] session with 831159053 ended: ViewerBye(0) after 4 frames
+[2026-12-15T07:36:18Z INFO  deskmate_host::host] session 831159053 -> accepted (password_only / bye 0)
+[2026-12-15T07:36:42Z INFO  deskmate_host::session] viewer 831159053 sent BYE (code 0)
+[2026-12-15T07:36:42Z INFO  deskmate_host::session] session with 831159053 ended: ViewerBye(0) after 360 frames
+[2026-12-15T07:36:42Z INFO  deskmate_host::host] session 831159053 -> accepted (password_only / bye 0)

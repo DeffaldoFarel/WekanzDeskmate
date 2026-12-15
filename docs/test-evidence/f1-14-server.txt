@@ -1,0 +1,174 @@
+[2026-12-15T07:21:18Z INFO  deskmate_server] relay mendengarkan di 127.0.0.1:21117 (tcp) — token ttl 60 s, max 8 sesi
+[2026-12-15T07:21:18Z INFO  deskmate_server] rendezvous mendengarkan di 127.0.0.1:21116 (udp)
+[2026-12-15T07:21:20Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:62826 local_port=21116 peers=1
+[2026-12-15T07:21:20Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:62826 local_port=21116 peers=1
+[2026-12-15T07:21:20Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:63318 (parked=1)
+[2026-12-15T07:21:30Z INFO  deskmate_server::relay] relay: bridging session 1797319290518192901 (127.0.0.1:63326 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:21:30Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:63328 (parked=1)
+[2026-12-15T07:21:34Z INFO  deskmate_server::relay] relay: session 1797319290518192901 closed
+[2026-12-15T07:21:50Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:62826 local_port=21116 peers=1
+[2026-12-15T07:21:50Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:62826 local_port=21116 peers=1
+[2026-12-15T07:22:20Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:62826 local_port=21116 peers=1
+[2026-12-15T07:22:51Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53340 local_port=21116 peers=1
+[2026-12-15T07:22:51Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53340 local_port=21116 peers=1
+[2026-12-15T07:22:51Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:50825 (parked=1)
+[2026-12-15T07:23:01Z INFO  deskmate_server::relay] relay: bridging session 1797319381525334101 (127.0.0.1:50830 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:23:01Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:50831 (parked=1)
+[2026-12-15T07:23:03Z INFO  deskmate_server::relay] relay: session 1797319381525334101 closed
+[2026-12-15T07:23:13Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53342 local_port=21116 peers=1
+[2026-12-15T07:23:13Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53342 local_port=21116 peers=1
+[2026-12-15T07:23:13Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:50842 (parked=1)
+[2026-12-15T07:23:16Z INFO  deskmate_server::relay] relay: bridging session 1797319396919713201 (127.0.0.1:50844 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:23:17Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:50845 (parked=1)
+[2026-12-15T07:23:19Z INFO  deskmate_server::relay] relay: session 1797319396919713201 closed
+[2026-12-15T07:23:44Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53342 local_port=21116 peers=1
+[2026-12-15T07:23:44Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53342 local_port=21116 peers=1
+[2026-12-15T07:24:14Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:53342 local_port=21116 peers=1
+[2026-12-15T07:24:23Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:61540 local_port=21116 peers=1
+[2026-12-15T07:24:23Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:61540 local_port=21116 peers=1
+[2026-12-15T07:24:23Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59302 (parked=1)
+[2026-12-15T07:24:26Z INFO  deskmate_server::relay] relay: bridging session 1797319466196392601 (127.0.0.1:59304 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:24:26Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59305 (parked=1)
+[2026-12-15T07:24:28Z INFO  deskmate_server::relay] relay: session 1797319466196392601 closed
+[2026-12-15T07:24:53Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:61540 local_port=21116 peers=1
+[2026-12-15T07:24:53Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:61540 local_port=21116 peers=1
+[2026-12-15T07:25:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:54753 local_port=21116 peers=1
+[2026-12-15T07:25:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:54753 local_port=21116 peers=1
+[2026-12-15T07:25:04Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:62230 (parked=1)
+[2026-12-15T07:25:07Z INFO  deskmate_server::relay] relay: bridging session 1797319507552106801 (127.0.0.1:62232 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:25:07Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:62233 (parked=1)
+[2026-12-15T07:25:09Z INFO  deskmate_server::relay] relay: session 1797319507552106801 closed
+[2026-12-15T07:25:34Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:25:34Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:25:34Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:62247 (parked=1)
+[2026-12-15T07:25:37Z INFO  deskmate_server::relay] relay: bridging session 1797319537032630701 (127.0.0.1:62249 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:25:37Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:62250 (parked=1)
+[2026-12-15T07:25:39Z INFO  deskmate_server::relay] relay: session 1797319537032630701 closed
+[2026-12-15T07:26:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:26:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:26:34Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:27:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:27:34Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:28:04Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:28:05Z INFO  deskmate_server::relay] relay: bridging session 1797319685739367301 (127.0.0.1:51178 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:28:05Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:51179 (parked=1)
+[2026-12-15T07:28:07Z INFO  deskmate_server::relay] relay: session 1797319685739367301 closed
+[2026-12-15T07:28:34Z INFO  deskmate_server::relay] relay: bridging session 1797319714873620201 (127.0.0.1:51208 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:28:34Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:51209 (parked=1)
+[2026-12-15T07:28:35Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:28:37Z INFO  deskmate_server::relay] relay: session 1797319714873620201 closed
+[2026-12-15T07:28:52Z INFO  deskmate_server::relay] relay: bridging session 1797319732408529101 (127.0.0.1:55748 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:28:52Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55749 (parked=1)
+[2026-12-15T07:28:54Z INFO  deskmate_server::relay] relay: session 1797319732408529101 closed
+[2026-12-15T07:28:55Z INFO  deskmate_server::relay] relay: bridging session 1797319735649474001 (127.0.0.1:55751 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:28:55Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55752 (parked=1)
+[2026-12-15T07:28:57Z INFO  deskmate_server::relay] relay: session 1797319735649474001 closed
+[2026-12-15T07:29:05Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:05Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:05Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:17Z INFO  deskmate_server::relay] relay: bridging session 1797319757279704801 (127.0.0.1:55766 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:17Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55767 (parked=1)
+[2026-12-15T07:29:20Z INFO  deskmate_server::relay] relay: session 1797319757279704801 closed
+[2026-12-15T07:29:35Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:35Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:35Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:29:36Z INFO  deskmate_server::relay] relay: bridging session 1797319776084059001 (127.0.0.1:55782 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:36Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55783 (parked=1)
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: session 1797319776084059001 closed
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: bridging session 1797319777620625501 (127.0.0.1:55784 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55785 (parked=1)
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: session 1797319777620625501 closed
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: bridging session 1797319777771941201 (127.0.0.1:55786 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55787 (parked=1)
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: session 1797319777771941201 closed
+[2026-12-15T07:29:37Z INFO  deskmate_server::relay] relay: bridging session 1797319777922464401 (127.0.0.1:55788 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55789 (parked=1)
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: session 1797319777922464401 closed
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: bridging session 1797319778078587501 (127.0.0.1:55790 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55791 (parked=1)
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: session 1797319778078587501 closed
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: bridging session 1797319778249581001 (127.0.0.1:55792 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55793 (parked=1)
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: session 1797319778249581001 closed
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: bridging session 1797319778420968201 (127.0.0.1:55794 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55795 (parked=1)
+[2026-12-15T07:29:38Z INFO  deskmate_server::relay] relay: session 1797319778420968201 closed
+[2026-12-15T07:30:05Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:30:07Z INFO  deskmate_server::relay] relay: bridging session 1797319807888145001 (127.0.0.1:59854 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:30:08Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59855 (parked=1)
+[2026-12-15T07:30:08Z INFO  deskmate_server::relay] relay: session 1797319807888145001 closed
+[2026-12-15T07:30:20Z INFO  deskmate_server::relay] relay: bridging session 1797319820206941001 (127.0.0.1:59861 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:30:20Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59862 (parked=1)
+[2026-12-15T07:30:20Z INFO  deskmate_server::relay] relay: session 1797319820206941001 closed
+[2026-12-15T07:30:32Z INFO  deskmate_server::relay] relay: bridging session 1797319832511874901 (127.0.0.1:59870 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:30:32Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59871 (parked=1)
+[2026-12-15T07:30:32Z INFO  deskmate_server::relay] relay: session 1797319832511874901 closed
+[2026-12-15T07:30:35Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:30:44Z INFO  deskmate_server::relay] relay: bridging session 1797319844824709501 (127.0.0.1:59879 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:30:44Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:59880 (parked=1)
+[2026-12-15T07:30:45Z INFO  deskmate_server::relay] relay: session 1797319844824709501 closed
+[2026-12-15T07:31:06Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:31:06Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:31:06Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:55903 local_port=21116 peers=1
+[2026-12-15T07:31:25Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:31:25Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:31:25Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55892 (parked=1)
+[2026-12-15T07:31:29Z INFO  deskmate_server::relay] relay: bridging session 1797319889417841401 (127.0.0.1:55895 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:31:29Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55896 (parked=1)
+[2026-12-15T07:31:55Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:31:55Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:31:59Z INFO  deskmate_server::relay] relay: session 1797319889417841401 closed
+[2026-12-15T07:32:26Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:32:56Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:32:59Z INFO  deskmate_server::relay] relay: bridging session 1797319979542541601 (127.0.0.1:49278 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:32:59Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:49279 (parked=1)
+[2026-12-15T07:33:06Z INFO  deskmate_server::relay] relay: bridging session 1797319986110002301 (127.0.0.1:49284 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:33:06Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:49285 (parked=1)
+[2026-12-15T07:33:06Z INFO  deskmate_server::relay] relay: session 1797319986110002301 closed
+[2026-12-15T07:33:12Z INFO  deskmate_server::relay] relay: bridging session 1797319992575892201 (127.0.0.1:49293 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:33:12Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:49294 (parked=1)
+[2026-12-15T07:33:12Z INFO  deskmate_server::relay] relay: session 1797319992575892201 closed
+[2026-12-15T07:33:26Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:33:57Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:33:57Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:33:57Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:34:08Z INFO  deskmate_server::relay] relay: session 1797319979542541601 closed
+[2026-12-15T07:34:09Z INFO  deskmate_server::relay] relay: bridging session 1797320049142750801 (127.0.0.1:58766 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:34:09Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:58768 (parked=1)
+[2026-12-15T07:34:14Z INFO  deskmate_server::relay] relay: bridging session 1797320054652996601 (127.0.0.1:58779 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:34:14Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:58780 (parked=1)
+[2026-12-15T07:34:14Z INFO  deskmate_server::relay] relay: session 1797320054652996601 closed
+[2026-12-15T07:34:20Z INFO  deskmate_server::relay] relay: bridging session 1797320060189829901 (127.0.0.1:58782 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:34:20Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:58783 (parked=1)
+[2026-12-15T07:34:20Z INFO  deskmate_server::relay] relay: session 1797320060189829901 closed
+[2026-12-15T07:34:27Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:34:58Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:35:01Z INFO  deskmate_server::relay] relay: session 1797320049142750801 closed
+[2026-12-15T07:35:28Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:35:43Z INFO  deskmate_server::relay] relay: bridging session 1797320143102252901 (127.0.0.1:55889 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:35:43Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55890 (parked=1)
+[2026-12-15T07:35:44Z INFO  deskmate_server::relay] relay: session 1797320143102252901 closed
+[2026-12-15T07:35:45Z INFO  deskmate_server::relay] relay: bridging session 1797320145375329101 (127.0.0.1:55891 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:35:45Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:55892 (parked=1)
+[2026-12-15T07:35:49Z INFO  deskmate_server::relay] relay: session 1797320145375329101 closed
+[2026-12-15T07:35:50Z INFO  deskmate_server::relay] relay: bridging session 1797320150940006601 (127.0.0.1:61248 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:35:51Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:61249 (parked=1)
+[2026-12-15T07:35:55Z INFO  deskmate_server::relay] relay: session 1797320150940006601 closed
+[2026-12-15T07:35:56Z INFO  deskmate_server::relay] relay: bridging session 1797320156433150801 (127.0.0.1:61252 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:35:56Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:61253 (parked=1)
+[2026-12-15T07:35:58Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:35:58Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:35:58Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:64826 local_port=21116 peers=1
+[2026-12-15T07:36:00Z INFO  deskmate_server::relay] relay: session 1797320156433150801 closed
+[2026-12-15T07:36:13Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:63863 local_port=21116 peers=1
+[2026-12-15T07:36:13Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:63863 local_port=21116 peers=1
+[2026-12-15T07:36:13Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:61263 (parked=1)
+[2026-12-15T07:36:16Z INFO  deskmate_server::relay] relay: bridging session 1797320176274264901 (127.0.0.1:61265 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:36:16Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:61266 (parked=1)
+[2026-12-15T07:36:18Z INFO  deskmate_server::relay] relay: session 1797320176274264901 closed
+[2026-12-15T07:36:30Z INFO  deskmate_server::relay] relay: bridging session 1797320190361030601 (127.0.0.1:61275 ↔ 127.0.0.1:21117) via 127.0.0.1:21117
+[2026-12-15T07:36:30Z INFO  deskmate_server::relay] relay: host 104678989 parked from 127.0.0.1:61276 (parked=1)
+[2026-12-15T07:36:42Z INFO  deskmate_server::relay] relay: session 1797320190361030601 closed
+[2026-12-15T07:36:43Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:63863 local_port=21116 peers=1
+[2026-12-15T07:36:43Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:63863 local_port=21116 peers=1
+[2026-12-15T07:36:43Z INFO  deskmate_server::rendezvous] registered id=104678989 addr=127.0.0.1:63863 local_port=21116 peers=1

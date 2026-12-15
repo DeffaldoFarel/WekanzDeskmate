@@ -46,6 +46,9 @@ REQUIRED:\n\
 OPTIONS:\n\
   --rendezvous <ip:port>   rendezvous server (default: from config / build)\n\
   --relay <ip:port>        relay server (default: same host, relay port)\n\
+  --type <text>            type this text on the host once the session opens\n\
+  --enter                  press Enter after --type\n\
+  --click <x> <y>          move the mouse to host pixel (x, y) and left-click once\n\
   --out <path>             where to write the newest frame (default frame.jpg)\n\
   --save-every <n>         write the frame every n-th frame (default 15; 1 = all)\n\
   --frames <n>             stop after n assembled frames\n\
@@ -69,6 +72,9 @@ struct Options {
     max_duration: Option<Duration>,
     punch: bool,
     identity: Option<PathBuf>,
+    type_text: Option<String>,
+    enter: bool,
+    click: Option<(i32, i32)>,
 }
 
 fn parse_addr(text: &str) -> Result<SocketAddr, String> {
@@ -99,6 +105,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut max_duration = None;
     let mut punch = false;
     let mut identity = None;
+    let mut type_text: Option<String> = None;
+    let mut enter = false;
+    let mut click: Option<(i32, i32)> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -152,6 +161,25 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 punch = true;
                 i += 1;
             }
+            "--type" => {
+                type_text = Some(next(i, "--type")?);
+                i += 2;
+            }
+            "--enter" => {
+                enter = true;
+                i += 1;
+            }
+            "--click" => {
+                let xs = next(i, "--click")?;
+                let ys = args
+                    .get(i + 2)
+                    .cloned()
+                    .ok_or_else(|| "--click butuh dua angka".to_owned())?;
+                let x: i32 = xs.parse().map_err(|_| "bad --click x".to_owned())?;
+                let y: i32 = ys.parse().map_err(|_| "bad --click y".to_owned())?;
+                click = Some((x, y));
+                i += 3;
+            }
             "--identity" => {
                 identity = Some(PathBuf::from(next(i, "--identity")?));
                 i += 2;
@@ -177,6 +205,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         max_duration,
         punch,
         identity,
+        type_text,
+        enter,
+        click,
     })
 }
 
@@ -260,6 +291,31 @@ fn run(args: &[String]) -> Result<(), String> {
         session.display().0,
         session.display().1
     );
+
+    // One-shot input actions (used by the F1-14 end-to-end input test).
+    if let Some(text) = options.type_text.as_deref() {
+        if let Err(e) = session.send_text(text, options.enter) {
+            eprintln!("deskmate-viewer: gagal mengirim teks: {e}");
+            std::process::exit(e.exit_code());
+        }
+        println!(
+            "input     : mengetik {} karakter{}",
+            text.chars().count(),
+            if options.enter { " + Enter" } else { "" }
+        );
+    }
+    if let Some((px, py)) = options.click {
+        let (w, h) = session.display();
+        let w = i32::from(w.max(1));
+        let h = i32::from(h.max(1));
+        let nx = ((px.clamp(0, w - 1) as i64 * 65535) / i64::from((w - 1).max(1))) as u16;
+        let ny = ((py.clamp(0, h - 1) as i64 * 65535) / i64::from((h - 1).max(1))) as u16;
+        if let Err(e) = session.send_click(nx, ny, true) {
+            eprintln!("deskmate-viewer: gagal mengirim klik: {e}");
+            std::process::exit(e.exit_code());
+        }
+        println!("input     : klik di ({px}, {py}) px → normal ({nx}, {ny})");
+    }
 
     // Ctrl-C → clean BYE.
     let interrupted = Arc::new(AtomicBool::new(false));

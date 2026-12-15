@@ -1,0 +1,7 @@
+box_px=352 180
+btn_px=190 273
+text=Halo Deskmate 2026<CRLF>
+btn=CLICKED 1
+clicks=1
+cursor=190 273
+active=True

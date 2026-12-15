@@ -29,8 +29,8 @@ use deskmate_core::identity::{DeviceIdentity, fingerprint};
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
-    AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, Message, Ping, Pong, VideoConfig, auth_mode,
-    decision, msg_type,
+    AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputMouse, InputText, Message, Ping, Pong,
+    VideoConfig, auth_mode, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame, write_frame};
@@ -685,6 +685,48 @@ impl ViewerSession {
                 }
             }
         }
+    }
+
+    /// Type text on the host (INPUT_TEXT). `enter` presses Enter at the end
+    /// (flag bit1); flag bit0 means "type it", not paste.
+    pub fn send_text(&mut self, text: &str, enter: bool) -> Result<(), ViewerError> {
+        let message = Message::InputText(InputText {
+            text: text.to_owned(),
+            flags: 1 | (u8::from(enter) << 1),
+        });
+        let payload = message.encode_payload().map_err(protocol)?;
+        self.send_sealed(msg_type::INPUT_TEXT, &payload)
+    }
+
+    /// Move the mouse to normalised coordinates (0..=65535 on each axis) and,
+    /// with `click`, press and release the left button.
+    pub fn send_click(&mut self, nx: u16, ny: u16, click: bool) -> Result<(), ViewerError> {
+        let mv = Message::InputMouse(InputMouse {
+            kind: mouse_kind::MOVE_ABS,
+            buttons: 0,
+            x: i32::from(nx),
+            y: i32::from(ny),
+        });
+        self.send_sealed(
+            msg_type::INPUT_MOUSE,
+            &mv.encode_payload().map_err(protocol)?,
+        )?;
+        if click {
+            // BUTTON carries the button state *after* the event: 1 = down, 0 = up.
+            for buttons in [1u8, 0u8] {
+                let ev = Message::InputMouse(InputMouse {
+                    kind: mouse_kind::BUTTON,
+                    buttons,
+                    x: 0,
+                    y: 0,
+                });
+                self.send_sealed(
+                    msg_type::INPUT_MOUSE,
+                    &ev.encode_payload().map_err(protocol)?,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     /// Send `BYE` and half-close the stream (the host reads the BYE and closes).

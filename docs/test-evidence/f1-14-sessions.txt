@@ -1,0 +1,35 @@
+ts=1797319294 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319383 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319399 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319468 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319509 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319539 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319687 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319717 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319734 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319737 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319760 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319777 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319777 viewer=831159053 client=- result=auth_failed detail=code 1 attempts_left 4
+ts=1797319777 viewer=831159053 client=- result=auth_failed detail=code 1 attempts_left 3
+ts=1797319778 viewer=831159053 client=- result=auth_failed detail=code 1 attempts_left 2
+ts=1797319778 viewer=831159053 client=- result=auth_failed detail=code 1 attempts_left 1
+ts=1797319778 viewer=831159053 client=- result=auth_failed detail=code 9 attempts_left 0
+ts=1797319778 viewer=831159053 client=- result=auth_failed detail=code 9 attempts_left 0
+ts=1797319808 viewer=831159053 client=- result=auth_failed detail=code 9 attempts_left 0
+ts=1797319820 viewer=831159053 client=- result=auth_failed detail=code 9 attempts_left 0
+ts=1797319832 viewer=831159053 client=- result=auth_failed detail=code 9 attempts_left 0
+ts=1797319845 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319919 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797319986 viewer=831159053 client=- result=busy detail=another session is active
+ts=1797319992 viewer=831159053 client=- result=busy detail=another session is active
+ts=1797320048 viewer=831159053 client=0.1.0 result=accepted detail=password_only / closed
+ts=1797320054 viewer=831159053 client=- result=busy detail=another session is active
+ts=1797320060 viewer=831159053 client=- result=busy detail=another session is active
+ts=1797320101 viewer=831159053 client=0.1.0 result=accepted detail=password_only / closed
+ts=1797320144 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797320149 viewer=831159053 client=0.1.0 result=accepted detail=password_only / stopped by host
+ts=1797320155 viewer=831159053 client=0.1.0 result=accepted detail=password_only / stopped by host
+ts=1797320160 viewer=831159053 client=0.1.0 result=accepted detail=password_only / stopped by host
+ts=1797320178 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0
+ts=1797320202 viewer=831159053 client=0.1.0 result=accepted detail=password_only / bye 0

@@ -1,0 +1,17 @@
+deskmate-host 0.1.0
+ID        : 104678989
+rendezvous: 127.0.0.1:21116   relay: 127.0.0.1:21117
+log       : E:/tmp/f14-sessions.log
+[2026-12-15T07:31:59Z INFO  deskmate_host::session] viewer 831159053 sent BYE (code 0)
+[2026-12-15T07:31:59Z INFO  deskmate_host::session] session with 831159053 ended: ViewerBye(0) after 638 frames
+[2026-12-15T07:33:06Z INFO  deskmate_host::session] refusing 831159053: busy
+[2026-12-15T07:33:12Z INFO  deskmate_host::session] refusing 831159053: busy
+[2026-12-15T07:34:08Z INFO  deskmate_host::session] session with 831159053 ended: Closed after 106 frames
+[2026-12-15T07:34:14Z INFO  deskmate_host::session] refusing 831159053: busy
+[2026-12-15T07:34:20Z INFO  deskmate_host::session] refusing 831159053: busy
+[2026-12-15T07:35:01Z INFO  deskmate_host::session] session with 831159053 ended: Closed after 711 frames
+[2026-12-15T07:35:44Z INFO  deskmate_host::session] viewer 831159053 sent BYE (code 0)
+[2026-12-15T07:35:44Z INFO  deskmate_host::session] session with 831159053 ended: ViewerBye(0) after 31 frames
+[2026-12-15T07:35:49Z INFO  deskmate_host::session] session with 831159053 ended: HostStopped after 56 frames
+[2026-12-15T07:35:55Z INFO  deskmate_host::session] session with 831159053 ended: HostStopped after 56 frames
+[2026-12-15T07:36:00Z INFO  deskmate_host::session] session with 831159053 ended: HostStopped after 51 frames

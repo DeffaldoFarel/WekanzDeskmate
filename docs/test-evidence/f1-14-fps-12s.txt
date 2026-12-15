@@ -1,0 +1,25 @@
+deskmate-viewer 0.1.0
+viewer ID : 831159053
+host ID   : 104678989
+rendezvous: 127.0.0.1:21116   relay: 127.0.0.1:21117
+jalur     : relay
+sesi      : terbuka — host 2560×1440 px
+video     : 2560×1440 codec=3 fps_target=30 (pertama kali frame tiba setelah 31 ms)
+t=1s fps=30.4 latensi p95=0.0 ms last=0.0 ms bitrate=45541 kbit/s frame=31 bytes=5804191
+t=2s fps=29.6 latensi p95=0.0 ms last=0.0 ms bitrate=44936 kbit/s frame=61 bytes=11416537
+t=3s fps=30.3 latensi p95=0.0 ms last=0.0 ms bitrate=45151 kbit/s frame=92 bytes=17247088
+t=4s fps=29.6 latensi p95=0.0 ms last=0.0 ms bitrate=45163 kbit/s frame=122 bytes=22964034
+t=5s fps=30.1 latensi p95=0.0 ms last=0.0 ms bitrate=44984 kbit/s frame=153 bytes=28659813
+t=6s fps=30.2 latensi p95=0.0 ms last=0.0 ms bitrate=45267 kbit/s frame=184 bytes=34645205
+t=7s fps=29.7 latensi p95=0.0 ms last=0.0 ms bitrate=45333 kbit/s frame=215 bytes=40610945
+t=8s fps=30.3 latensi p95=0.0 ms last=0.0 ms bitrate=46064 kbit/s frame=246 bytes=47158415
+t=9s fps=29.8 latensi p95=0.0 ms last=0.0 ms bitrate=46736 kbit/s frame=276 bytes=53719026
+t=10s fps=29.8 latensi p95=0.0 ms last=0.0 ms bitrate=47252 kbit/s frame=306 bytes=60250416
+t=11s fps=30.2 latensi p95=0.0 ms last=0.0 ms bitrate=47970 kbit/s frame=337 bytes=67320158
+--- ringkasan ---
+durasi    : 12.0 s
+frame     : 360 (72468120 byte, 196.6 KiB rata-rata)
+fps rata  : 30.0
+latensi p95: 0.0 ms
+fragmen   : 63861 diterima, 0 dibuang
+frame     : E:/tmp/f14-frame.jpg

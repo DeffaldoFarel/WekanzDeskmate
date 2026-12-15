@@ -873,6 +873,13 @@ fn run_inner(
                         break EndedBy::ViewerBye(bye.code);
                     }
                     Ok(Message::InputMouse(m)) => {
+                        log::debug!(
+                            "input mouse: kind={} buttons={} x={} y={}",
+                            m.kind,
+                            m.buttons,
+                            m.x,
+                            m.y
+                        );
                         let _ = input.on_mouse(&m);
                     }
                     Ok(Message::InputKey(k)) => {
@@ -881,6 +888,7 @@ fn run_inner(
                         }
                     }
                     Ok(Message::InputText(t)) => {
+                        log::debug!("input text: {} bytes", t.text.len());
                         if let Err(e) = input.on_text(&t) {
                             log::debug!("input text ignored: {e}");
                         }

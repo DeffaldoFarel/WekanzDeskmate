@@ -363,21 +363,35 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   deskmate-viewer --connect 104678989 --password '<pw>' --rendezvous 127.0.0.1:21116 --relay 127.0.0.1:21117
   ```
 
-## F1-14 — Uji end-to-end + Definition of Success
+## F1-14 — Uji end-to-end + Definition of Success ✅ (sebagian, lihat catatan)
 
-- **Tujuan:** membuktikan checklist PRD §10 di mesin nyata.
-- **File tersentuh:** `docs/test-plan-fase-1.md`, `docs/test-evidence/` (foto/log).
-- **Langkah uji & hasil yang harus dicatat:**
-  1. Dua instance di LAN: ID + password → sesi terbentuk, unattended, tanpa dialog ✅
-  2. fps ≥ 24 @1080p, input teks & mouse terverifikasi ✅
-  3. **Lock screen:** host dikunci (Win+L), viewer connect → layar terkunci tampil, ketik password Windows dari viewer, desktop masuk ✅ (kalau gagal → catat, dan buat task fallback `helper service` tinjau)
-  4. P2P gagal → relay aktif (paksa relay-only) ✅
-  5. Password salah 5× → `rate_limited` + lockout ✅
-  6. Log server tidak berisi payload ✅ (grep bukti)
-  7. `Stop` host < 1 s ✅
-  8. Restart host → ID/password sama ✅
-  9. Latensi LAN & WAN (kalau VPS sudah jalan) dicatat ✅
-- **Acceptance criteria:** `docs/test-plan-fase-1.md` terisi semua dengan output nyata (angka, bukan klaim), 0 item gagal tanpa tindak lanjut tercatat.
+- **Hasil:** `docs/test-plan-fase-1.md` terisi dengan 9 item, angka nyata, dan bukti mentah di `docs/test-evidence/` (7 file: log server, log host headless, log host windowed, logbook, output fps viewer, state form input, hasil grep). Ringkas:
+  - (1) sesi unattended password-only terbentuk lewat relay (satu PC loopback; belum dua mesin LAN) ✅
+  - (2a) **fps rata 30.0** @2560×1440 (360 frame/12 s, 63.861 fragmen 0 dibuang, p95 0.0 ms) — target ≥24 @1080p terlampaui di resolusi lebih berat ✅
+  - (2b) **input nyata terbukti**: `--type "Halo Deskmate 2026" --enter` → textbox host `Halo Deskmate 2026<CRLF>`; `--click 190 273` → tombol `CLICKED 1`, cursor 190,273 (SendInput nyata pertama kali terverifikasi) ✅
+  - (3) **lock screen Win+L: BELUM diuji** — butuh izin Kak (layar terkunci + butuh mengetik password Windows lewat viewer); diperkirakan gagal dengan arsitektur sekarang (DXGI/SendInput tidak menembus secure desktop Winlogon) → **F1-14b** ⏳
+  - (4) `--punch` → sempat mencoba probe, fallback relay 1.523 ms; default relay-first ✅
+  - (5) 4× `auth_failed` (sisa 4/3/2/1) → `rate_limited` 60 s → ke-6 tetap `rate_limited` → setelah habis (30→18→6 s) password benar diterima lagi ✅
+  - (6) log server 174 baris: 0 hit untuk password, teks yang diketik, `INPUT_TEXT`, `ffd8`, `VIDEO_FRAME`, `SALAH` ✅
+  - (7) tombol `Stop Sesi` (BM_CLICK): viewer keluar **73 / 43 / 69 ms**, `host menutup sesi (code 6): stopped by host`, host log `HostStopped` ✅
+  - (8) restart host: `--id` tetap `104678989`, password sama tetap diterima ✅
+  - (9) LAN (loopback) p95 0–40 ms; **WAN belum** (VPS belum ada, F1-15) ⚠️
+- **Yang ditambah ke kode untuk bisa menguji:** viewer CLI `--type <teks>`, `--enter`, `--click <x> <y>` (pakai `ViewerSession::send_text` / `send_click`; koordinat px layar host dinormalkan ke 0..65535); `crates/deskmate-core/examples/input_probe.rs` (probe SendInput + foreground window); debug log host untuk `input text` / `input mouse`. Bug kecil diperbaiki: parser `--click` mengambil argumen y dari indeks yang salah.
+- **Temuan & jebakan:**
+  - Jendela PowerShell WinForms yang dijalankan dari shell latar **tidak otomatis foreground** (foreground lock Windows): `form.ContainsFocus` true tapi foreground masih Chrome → ketikan SendInput masuk ke Chrome. Objek UIA juga melaporkan tombol Win32 kita sebagai `ControlType.Pane`, jadi klik terprogram memakai `BM_CLICK` (bukan UIA Invoke).
+  - `taskkill /F /IM` di Git Bash perlu `taskkill /F /IM nama.exe` (bukan `//`), dan exe yang masih jalan membuat link gagal (`Access is denied`) → matikan dulu sebelum `cargo build --release`.
+  - Jam dinding antar tool-call bisa >30 s (latensi LLM), jadi uji berbatas waktu (`--duration`) harus dijalankan dalam satu rangkaian perintah.
+  - `*.log` ada di `.gitignore` → bukti log dinamai `.txt` di `docs/test-evidence/`.
+  - Bitrate 2560×1440 q70 = 47–78 Mbit/s (MJPEG) — menegaskan kebutuhan H.264 hardware (F1-10b) untuk WAN.
+  - Password uji sudah dihapus setelah pengujian (`--clear-password`); proses host/server dimatikan; file uji di `E:\tmp` (bukan bagian repo).
+
+## F1-14b — Helper service untuk lock screen (Win+L) (belum)
+
+- **Tujuan:** host bisa menampilkan layar terkunci (secure desktop Winlogon) ke viewer dan menerima ketikan password Windows dari viewer → item 3 test-plan lulus.
+- **Alasan (perkiraan, perlu dibuktikan):** proses desktop biasa (integritas medium) tidak bisa DXGI-capture desktop Winlogon; `SendInput` juga tidak bisa menembusnya. Uji Win+L dulu untuk memastikan (catat error nyata), baru bangun helper.
+- **File tersentuh (rencana):** crate/modul baru `deskmate-helper` (Windows service / proses SYSTEM via scheduled task atau service), komunikasi lokal (named pipe/ALPC) dengan host; `deskmate-host/src/session.rs` (pilih source/sink berdasarkan sesi aktif); `docs/adr/0003-lock-screen-helper.md`.
+- **Implementasi (rencana):** service `LocalSystem` yang `CreateProcessAsUser` / `SetThreadDesktop` ke `Winlogon` desktop → capture (DXGI pada desktop Winlogon) + `SendInput` / `WTSDisconnectSession`; protokol internal (bukan TCP publik): host ↔ helper lewat pipe dengan ACL, hanya proses host yang boleh connect.
+- **Acceptance criteria:** setelah Win+L, viewer melihat layar lock (frame terkunci), `--type` password Windows → desktop masuk; log server tetap bersih; host tanpa helper tetap jalan normal untuk sesi unlocked.
 
 ## F1-15 — Deploy server ke VPS
 

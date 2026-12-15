@@ -1,0 +1,8 @@
+# grep bukti: log server tidak memuat password / payload (F1-14 item 6)
+# file: f1-14-server.txt (174 baris)
+uji-deskmate-2026    0
+Halo Deskmate        0
+INPUT_TEXT           0
+ffd8                 0
+VIDEO_FRAME          0
+SALAH                0
