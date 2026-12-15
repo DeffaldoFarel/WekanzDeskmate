@@ -15,18 +15,17 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 
 ---
 
-## F2-0 — Toolchain Android + Flutter (belum)
+## F2-0 — Toolchain Android + Flutter ✅ (2026-12-16)
 
 - **Tujuan:** `flutter doctor` hijau dan bisa `flutter build apk`.
-- **Keadaan PC (2026-12-16):** Android SDK di `C:\Users\USER\AppData\Local\Android\Sdk` (platforms 34–37, build-tools 35/36, NDK 28.2.13676358, platform-tools/adb ada), Java 21 ada, rustup target Android (`aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`) terpasang. **Flutter/Dart belum ada di PATH.**
-- **Langkah:** pasang Flutter SDK stable (direncanakan 3.50.3) → `flutter config --android-sdk ...` → `flutter doctor` → `cargo install cargo-ndk` (untuk build .so Android).
-- **Acceptance:** `flutter --version` jalan; `flutter doctor` tanpa error kritis (Android toolchain ✔).
+- **Keadaan PC (2026-12-16):** Android SDK di `C:\Users\USER\AppData\Local\Android\Sdk` (platforms 34–37, build-tools 35/36, NDK 28.2.13676358, platform-tools/adb ada), Java 21 ada, rustup target Android (`aarch64-linux-android`, `armv7-linux-androideabi`, `i686-linux-android`, `x86_64-linux-android`) terpasang.
+- **Selesai:** Flutter 3.50.3 (Dart 3.14.3) di-extract ke `C:\flutter` (+ `C:\flutter\bin` ditambahkan ke PATH user), `flutter config --android-sdk` diset, `cmdline-tools` (17093898) dipasang di `Sdk\cmdline-tools\latest` + lisensi diterima, `cargo-ndk 4.1.2` terpasang. `flutter doctor` → **No issues found!**
 
-## F2-1 — Scaffold aplikasi Flutter di repo (belum)
+## F2-1 — Scaffold aplikasi Flutter di repo ✅ (2026-12-16)
 
 - **Tujuan:** satu proyek Flutter di repo yang sama dengan core (PRD X-2: build Windows & Android dari repo yang sama).
-- **Rencana:** folder `app/` (Flutter project), package `id.wekanz.deskmate`, minSdk 26, izin `INTERNET`, orientasi landscape+portrait, app label "Wekanz Deskmate".
-- **Acceptance:** `flutter build apk --debug` sukses dari root repo; APK terpasang di HP Android via `adb install`.
+- **Selesai:** `app/` dibuat via `flutter create --org id.wekanz --project-name deskmate --platforms android app`; `applicationId`/`namespace` = `id.wekanz.deskmate`; `minSdk = 26`; label aplikasi `Wekanz Deskmate`; izin `android.permission.INTERNET` di manifest utama; deskripsi pubspec diisi. `flutter build apk --debug` sukses (`app-debug.apk`, 151 MB). Belum ada HP tersambung adb saat scaffold.
+- **Acceptance:** `flutter build apk --debug` sukses ✅; `adb install` di HP menyusul.
 
 ## F2-2 — Jembatan Rust: `flutter_rust_bridge` v2 (belum)
 
