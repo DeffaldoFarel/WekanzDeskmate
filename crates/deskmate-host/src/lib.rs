@@ -4,15 +4,18 @@
 //! * [`session`] — one viewer's whole life: Noise, SPAKE2, consent, stream, BYE.
 //! * [`rendezvous`] — the host's `REGISTER` + heartbeat.
 //! * [`logbook`] — the session log (never a secret).
+//! * [`ui`] — the Win32 window, tray icon and consent dialog (F1-12b).
 //!
 //! The headless engine (this crate, F1-12a) is platform independent; the Win32
 //! window/tray and the real capture/input sources are wired in F1-12b.
 
+pub mod autostart;
 pub mod capture;
 pub mod host;
 pub mod logbook;
 pub mod rendezvous;
 pub mod session;
+pub mod ui;
 
 pub use capture::DxgiSource;
 pub use host::{CaptureFactory, Host, HostConfig, InputFactory};

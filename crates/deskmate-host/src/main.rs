@@ -1,20 +1,24 @@
-//! `deskmate-host` — headless host CLI (F1-12a).
+//! `deskmate-host` — the Wekanz Deskmate host (F1-12).
 //!
-//! The Win32 window, tray icon and dialogs come in F1-12b; this binary already
-//! runs a usable host: it loads the identity, prints the ID, sets the password
-//! (DPAPI), registers with the rendezvous, parks on the relay and serves one
-//! viewer at a time.
+//! * no arguments → the Win32 window + tray (F1-12b): ID, status, Set Password,
+//!   Stop, Autostart, Quit.
+//! * `--headless` → the same engine without a window (logs to the console).
+//! * `--id`, `--set-password`, `--clear-password`, `--version`, `--help` → one
+//!   shot commands.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use deskmate_core::auth::PasswordStore;
 use deskmate_core::identity::DeviceIdentity;
 
 use deskmate_host::capture::{DxgiSource, FailedSource};
+use deskmate_host::ui::{WindowConsent, run_window_ui};
 use deskmate_host::{
-    AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionLog, VERSION,
+    AlwaysAccept, CaptureFactory, ConsentPrompt, Host, HostConfig, InputFactory, SessionLog,
+    VERSION,
 };
 
 fn main() {
@@ -31,20 +35,21 @@ fn main() {
 
 fn usage() -> String {
     format!(
-        "deskmate-host {VERSION} — Wekanz Deskmate host (headless)\n\
+        "deskmate-host {VERSION} — Wekanz Deskmate host\n\
 \n\
 USAGE:\n\
+  deskmate-host                            open the host window (ID, Set Password, Stop, tray)\n\
+  deskmate-host --headless [OPTIONS]       run without a window (console/log only)\n\
   deskmate-host --id                       print the 9-digit device ID\n\
   deskmate-host --set-password <pw>        store the unattended password (DPAPI)\n\
   deskmate-host --clear-password           forget the stored password\n\
-  deskmate-host [OPTIONS]                  run the host until Ctrl+C / --quit\n\
 \n\
-OPTIONS (run):\n\
+OPTIONS:\n\
   --rendezvous <ip:port>   rendezvous server (default: from config / build)\n\
   --relay <ip:port>        relay server (default: same host, relay port)\n\
   --fps <n>                stream rate (default 10)\n\
   --quality <n>            JPEG quality 25..85 (default 70)\n\
-  --consent                show a consent prompt after a correct password\n\
+  --consent                show the 30 s consent dialog after a correct password\n\
   --local-port <n>         port advertised in LOOKUP_OK (default 21116)\n\
   --log-file <path>        session logbook (default: next to the identity)\n\
   --version                print the version\n\
@@ -66,7 +71,7 @@ fn parse_addr(text: &str) -> Result<SocketAddr, String> {
 
 fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() {
-        return run_host(&[]);
+        return run_host(&[], true);
     }
     match args[0].as_str() {
         "--help" | "-h" => {
@@ -107,11 +112,26 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("password cleared");
             Ok(())
         }
-        other => run_host(&args[1..]).map_err(|e| format!("{other}: {e}")),
+        "--headless" => run_host(&args[1..], false),
+        // A run option as the first argument: the whole slice goes to the parser.
+        "--rendezvous" | "--relay" | "--fps" | "--quality" | "--consent" | "--local-port"
+        | "--log-file" => run_host(args, true),
+        other => Err(format!("unknown option {other} (try --help)")),
     }
 }
 
-fn run_host(args: &[String]) -> Result<(), String> {
+/// Options shared by the windowed and the headless run.
+struct Options {
+    rendezvous: SocketAddr,
+    relay: SocketAddr,
+    fps: u8,
+    quality: u8,
+    require_consent: bool,
+    local_port: u16,
+    log_file: Option<PathBuf>,
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
     // Defaults from the core config ladder (env → config.toml → build default).
     let server = deskmate_core::config::resolve_from_process().map_err(|e| e.to_string())?;
     let mut rendezvous = format!("{}:{}", server.host, server.rendezvous_port);
@@ -168,14 +188,25 @@ fn run_host(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let rendezvous = parse_addr(&rendezvous)?;
-    let relay = parse_addr(&relay)?;
+    Ok(Options {
+        rendezvous: parse_addr(&rendezvous)?,
+        relay: parse_addr(&relay)?,
+        fps,
+        quality,
+        require_consent,
+        local_port,
+        log_file,
+    })
+}
+
+fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
+    let options = parse_options(args)?;
     let ident_path = identity_path()?;
     let identity = DeviceIdentity::load_or_create(&ident_path).map_err(|e| e.to_string())?;
     let id = identity.device_id();
     let store =
         PasswordStore::default_store().ok_or_else(|| "no password store available".to_owned())?;
-    let log_path = log_file.unwrap_or_else(|| {
+    let log_path = options.log_file.clone().unwrap_or_else(|| {
         ident_path
             .parent()
             .map(|p| p.join("sessions.log"))
@@ -194,34 +225,52 @@ fn run_host(args: &[String]) -> Result<(), String> {
     let input: InputFactory = Arc::new(make_input);
 
     let config = HostConfig {
-        rendezvous,
-        relay,
-        local_port,
+        rendezvous: options.rendezvous,
+        relay: options.relay,
+        local_port: options.local_port,
         ttl_s: 90,
-        fps,
-        quality,
-        require_consent,
+        fps: options.fps,
+        quality: options.quality,
+        require_consent: options.require_consent,
         display: display_size(),
-        ..HostConfig::new(rendezvous, relay)
+        ..HostConfig::new(options.rendezvous, options.relay)
+    };
+    // Windowed: the consent dialog is the Win32 window. Headless: accept.
+    let consent: Arc<dyn ConsentPrompt> = if windowed {
+        Arc::new(WindowConsent)
+    } else {
+        Arc::new(AlwaysAccept)
     };
 
-    let host = Host::new(
+    let host = Arc::new(Host::new(
         Arc::new(identity),
         config,
         store,
         SessionLog::new(&log_path),
-        Arc::new(AlwaysAccept),
+        consent,
         capture,
         input,
-    );
+    ));
+
     println!("deskmate-host {VERSION}");
-    println!("ID       : {id}");
-    println!("rendezvous: {rendezvous}   relay: {relay}");
-    println!("log      : {}", log_path.display());
+    println!("ID        : {id}");
+    println!(
+        "rendezvous: {}   relay: {}",
+        options.rendezvous, options.relay
+    );
+    println!("log       : {}", log_path.display());
     if !host.has_password() {
-        println!("password : (not set — viewers will be refused; run --set-password)");
+        println!("password  : (not set — viewers will be refused until one is set)");
     }
-    host.serve().map_err(|e| e.to_string())
+
+    if windowed {
+        run_window_ui(Arc::clone(&host))?;
+    }
+
+    let result = host.serve().map_err(|e| e.to_string());
+    // When serve() returns (Quit, or a fatal error), the window should go too.
+    host.quit_handle().store(true, Ordering::SeqCst);
+    result
 }
 
 #[cfg(windows)]

@@ -320,12 +320,25 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
 
 - **Tujuan (asli):** host yang bisa dipakai: ID tampil, password di-set, unattended, satu sesi, stop darurat, tray + autostart.
 
-## F1-12b — Host Windows: UI Win32 + tray + autostart (belum)
+## F1-12b — Host Windows: UI Win32 + tray + autostart ✅ (sudah dikerjakan)
 
-- **Tujuan:** bungkus `deskmate_host::Host` dengan UI yang bisa dipakai manusia: window native (ID 9 digit, status, tombol Set Password / Stop / Quit), tray icon, dialog consent 30 s (`ConsentPrompt`), `Start with Windows`.
-- **File tersentuh:** `crates/deskmate-host/src/ui/*` (`#[cfg(windows)]`), `autostart.rs` (registry HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run), `main.rs` (mode GUI).
-- **Implementasi:** window `CreateWindowExW` + label ID + 3 tombol (atau tray + menu); `ConsentPrompt` → `MessageBox`/`TaskDialogIndirect` dengan timeout 30 s (timer → deny); tray via `Shell_NotifyIconW` (`WM_APP` callback); autostart = tulis/hapus nilai registry `WekanzDeskmate` = path exe; status dari `Host::is_busy`/`has_password` via timer UI.
-- **Acceptance criteria:** window menampilkan ID yang sama dengan `--id`; Set Password menulis store DPAPI; tombol Stop memutus sesi < 1 s; dialog consent muncul saat `require_consent` dan habis waktu 30 s → deny; tray hidup setelah restart; `Start with Windows` menulis/menghapus nilai HKCU Run.
+- **Hasil:**
+  - `src/ui.rs` (`#[cfg(windows)]`, stub di non-Windows) — `run_window_ui(Arc<Host>)` membuat window Win32 native di thread sendiri (`CreateWindowExW`, kelas `DeskmateHostWindow`) + message loop. Isi window: label `ID: <9 digit>` (dari `Host::id()`), baris status (`○ Siap` / `● Sesi aktif` + `password tersimpan` / `password BELUM di-set`, di-refresh `WM_TIMER` 500 ms), field `EDIT` password (ES_PASSWORD), tombol **Simpan Password** (→ `host.store().set()` DPAPI, field dikosongkan), **Stop Sesi** (→ `stop_handle() = true`), checkbox **Mulai dengan Windows** (state awal dari registry, klik = `autostart::set_enabled`), **Keluar** (→ `quit_handle()` + DestroyWindow). `run_window_ui` menunggu sinyal "window siap" (≤5 s) jadi gagal-buat-window = error di startup, bukan log sepi.
+  - Tray: `Shell_NotifyIconW` (`NIF_MESSAGE|NIF_ICON|NIF_TIP`, `WM_APP+1`, tooltip `Wekanz Deskmate — ID …`), double-click → window ke depan, `NIM_DELETE` di `WM_DESTROY`. Timer juga menutup window sendiri kalau `quit_handle()` di-set dari luar (serve() berhenti).
+  - `WindowConsent` (impl `ConsentPrompt`): window modal kecil (`DeskmateConsentWindow`) dengan tombol Terima/Tolak + `SetTimer` sebesar budget (30 s, H-4) → habis waktu = **tolak**; tombol = keputusan; loop `GetMessage` sendiri di thread sesi.
+  - `src/autostart.rs` — `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, nilai `REG_SZ` `WekanzDeskmate` = path exe **dikutip** (`command_line`); `set_value(name, Option<&str>)`/`get_value(name)` (tulis/hapus/baca, hapus yang tidak ada bukan error), `set_enabled(bool)`, `is_enabled()`. Non-Windows → `Err`/`false`.
+  - `src/main.rs` — tanpa argumen = **window**; `--headless` = engine tanpa window (console log); opsi (`--rendezvous --relay --fps --quality --consent --local-port --log-file`) tetap membuka window. Consent window dipakai otomatis di mode window; headless = `AlwaysAccept`.
+  - **Perilaku yang diubah:** `Host::serve()` — registrasi pertama yang gagal **bukan fatal** (window tetap terbuka, heartbeat thread retry tiap 30 s; sebelumnya proses langsung keluar saat server tak terjangkau).
+- **Bukti (jalan nyata di Windows 11, bukan hanya kompilasi):**
+  - `cargo test -p deskmate-host --lib` → **12 lulus**, termasuk 3 test registry nyata: tulis `WekanzDeskmateHostSelfTest` → baca balik → timpa → hapus → hapus lagi (ok) → `None`; nilai hilang → `None`; `command_line` mengutip path.
+  - `tests/ui_smoke.rs` (2 lulus): (1) `run_window_ui` → tidur 700 ms → set `quit` → thread UI selesai < 3 s; (2) `WindowConsent.ask(id, 300 ms)` tanpa klik → timer menolak sendiri → `false`, durasi 250 ms..5 s.
+  - Verifikasi manual (biner nyata): window tampil, judul `Wekanz Deskmate — ID 104678989`, kontrol lengkap (dibaca lewat UI Automation + screenshot): Edit `○ Siap · password BELUM di-set`, tombol Simpan Password, Stop Sesi, checkbox Mulai dengan Windows, Keluar; klik **Keluar** → proses berhenti, log `host 104678989 stopped`.
+  - Bug yang ketemu saat verifikasi manual: opsi CLI pertama (`--rendezvous …`) memanggil `run_host(..., false)` → window tidak pernah dibuat; diperbaiki jadi `true`. `taskkill //PID` di Git Bash tidak jalan → pakai `powershell Stop-Process`; biner yang sedang jalan mengunci exe (cargo gagal relink, build lama yang terpakai) → stop dulu baru build.
+- **Belum / catatan:**
+  - Autostart hanya diuji di level nilai registry (bukan reboot nyata) — nilai = `"<exe>"` dikutip; saat dijalankan dari Run key, exe menerima `argv[0]` saja → mode window (tanpa argumen). Jalur argo non-default (mis. dari shortcut dengan argumen) belum diuji.
+  - Dialog consent baru diuji timeout-nya (tolak). Jalur klik Terima/Tolak lewat UI Automation belum diuji; logika keputusan disuntik ke `ConsentPrompt` dan sudah diuji di F1-12a (`AlwaysDeny`/`AlwaysAccept`).
+  - Ikon tray memakai ikon stok Windows (`IDI_APPLICATION`); ikon aplikasi sendiri belum dibuat.
+  - `consent_only` (tanpa password) masih ditolak host (belum ada definisi kunci sesi di protokol v1).
 
 ## F1-13 — Viewer Windows (tanpa Flutter)
 

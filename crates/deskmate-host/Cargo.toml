@@ -26,3 +26,14 @@ getrandom = "0.4.4"
 deskmate-server = { path = "../deskmate-server" }
 # F1-12 tests: opt-in debug logging via RUST_LOG.
 env_logger = "0.11.13"
+
+[target.'cfg(windows)'.dependencies]
+# F1-12b: Win32 window/tray/consent + HKCU Run autostart.
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

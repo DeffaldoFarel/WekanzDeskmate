@@ -406,6 +406,7 @@ dependencies = [
  "env_logger",
  "getrandom 0.4.4",
  "log",
+ "windows",
 ]
 
 [[package]]

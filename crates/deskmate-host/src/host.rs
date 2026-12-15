@@ -179,10 +179,16 @@ impl Host {
     pub fn serve(&self) -> io::Result<()> {
         let mut client =
             RendezvousClient::new(self.config.rendezvous, self.host_id, self.config.ttl_s)?;
-        let ok = client
-            .register(&self.identity, self.config.local_port)
-            .map_err(io::Error::other)?;
-        let heartbeat_every = Duration::from_secs(u64::from(ok.heartbeat_s.max(1)));
+        // A failed first registration is NOT fatal: the host window stays up,
+        // and the heartbeat thread keeps retrying every 30 s.
+        let heartbeat_s = match client.register(&self.identity, self.config.local_port) {
+            Ok(ok) => ok.heartbeat_s,
+            Err(e) => {
+                log::warn!("first registration failed ({e}); the heartbeat will retry");
+                30
+            }
+        };
+        let heartbeat_every = Duration::from_secs(u64::from(heartbeat_s.max(1)));
         let heartbeat = Heartbeat::spawn(
             client,
             Arc::clone(&self.identity),
