@@ -30,6 +30,10 @@ blake2 = "0.11.0"
 spake2 = "0.4.0"
 # F1-5: debug-level logging of dropped datagrams (transport/udp.rs).
 log = "0.4.35"
+# F1-9: MJPEG frames (the Fase 1 video codec, codec = 3).
+# `simd` enables the runtime-detected AVX2 DCT path: measured 9.9 -> 9.1 ms per
+# 1080p real-content frame (~8% win; the JPEG is still single-threaded).
+jpeg-encoder = { version = "0.7.1", features = ["simd"] }
 
 # F1-4: Windows DPAPI for the password store (CryptProtectData). Raw FFI
 # bindings, compiled only on Windows.
@@ -37,4 +41,14 @@ log = "0.4.35"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
+] }
+# F1-9: DXGI Desktop Duplication capture. The higher-level `windows` crate
+# (not windows-sys) because the COM vtable calls here are verbose enough that
+# the wrappers pay for themselves.
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
 ] }

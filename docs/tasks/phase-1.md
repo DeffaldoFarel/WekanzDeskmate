@@ -195,9 +195,29 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Simulasi NAT sulit (dua peer dipaksa relay-only oleh test flag) → sesi tetap jalan via relay.
   - Waktu keputusan fallback ≤ 6 s.
 
-## F1-9 — Capture Windows: DXGI → frame
+## F1-9 — Capture Windows: DXGI → frame ✅ (sudah dikerjakan)
 
-- **Tujuan:** capture layar Windows 30 fps + encode MJPEG dulu (codec 3, sudah ada di protokol).
+- **Hasil:**
+  - `crates/deskmate-core/src/capture/mod.rs` — `Frame { data, width, height, ts_us, codec, keyframe, frame_seq }` (Debug tidak membuang byte), `CaptureError::{Timeout, AccessLost, Unavailable, Internal}` (`Timeout` = bukan error, cuma "layar tidak berubah"), trait `ScreenCapture { next_frame, size }`, konstanta `DEFAULT_JPEG_QUALITY = 70`, `TARGET_FPS = 30`, `FRAME_WAIT_MS = 33`.
+  - `crates/deskmate-core/src/capture/mjpeg.rs` — `pack_bgra(src, pitch, w, h, Rotation, &mut out)` (pack baris + rotasi 0/90/180/270, buffer dipakai ulang), `encode_bgra(data, w, h, quality)` → JPEG baseline (pakai `ColorType::Bgra`, tanpa buffer konversi warna), `looks_like_jpeg`, `jpeg_dimensions` (parse SOF).
+  - `crates/deskmate-core/src/capture/windows.rs` (`#[cfg(windows)]`) — `DxgiCapture`: `D3D11CreateDevice` (BGRA) → `IDXGIDevice::GetAdapter` → `EnumOutputs` → `IDXGIOutput1::DuplicateOutput` → `AcquireNextFrame` → `ID3D11Texture2D` → `CopyResource` ke staging (CPU read) → `Map` → `pack_bgra` → `encode_bgra`. API: `new/new_default(output, quality)`, `next_frame`, `reinit`, `size`, `surface_size`, `rotation`, `quality/set_quality`, `packed_bgra`, `set_wait_ms`, `output_count()`.
+  - `crates/deskmate-core/examples/capture_bench.rs` — bench acceptance (capture 5 s, encode konten nyata + sintetis, latensi reinit). Punya override `DESKMATE_BENCH_Q`.
+  - `Cargo.toml`: `jpeg-encoder 0.7.1` (fitur `simd`), dan di `[target.'cfg(windows)'.dependencies]` `windows 0.101.0` (fitur `Win32_Foundation`, `Win32_Graphics_Direct3D`, `Win32_Graphics_Direct3D11`, `Win32_Graphics_Dxgi`, `Win32_Graphics_Dxgi_Common`).
+- **Perilaku:** hanya update pointer (`LastPresentTime == 0 && AccumulatedFrames == 0`) → `Timeout`; `DXGI_ERROR_ACCESS_LOST` / `DXGI_ERROR_DEVICE_REMOVED` → **satu** `reinit()` otomatis lalu retry di `next_frame` yang sama; `DuplicateOutput` ditolak (`E_ACCESSDENIED`, mis. secure desktop) → `AccessLost`. Rotasi display: ukuran keluaran ditukar untuk 90/270 dan piksel dirotasi di `pack_bgra`.
+- **Dua jebakan Windows nyata yang ketemu:**
+  - **DXGI hanya mengizinkan SATU `IDXGIOutputDuplication` per output.** `reinit()` yang membuat duplikasi baru sebelum melepas yang lama gagal `E_INVALIDARG (0x80070057)`. Sekarang `session: Option<Session>` di-`take()`-kan (dilepas) dulu baru `open()` lagi.
+  - `DuplicateOutput` pada desktop yang tidak kompatibel gagal dengan `E_ACCESSDENIED`, bukan error DXGI biasa — dipetakan ke `AccessLost`, bukan `Unavailable`.
+  - Semua `unsafe` diberi komentar `// SAFETY:` (AGENTS.md aturan 8), seluruh modul `#[cfg(windows)]`.
+- **Angka nyata** (i7-14700F, RTX 5060 Ti, 2560×1440 @179 Hz, Windows 11, build `--release`; layar digerakkan window animasi C# 900×700 timer 8 ms):
+  - **Capture:** 148–226 frame per 5 s → **29.6–45.2 fps pada 2560×1440** (jauh di atas 1080p; 0 JPEG rusak; tidak panic). `next_frame()` busy 22.1–22.6 ms/frame (acquire+copy+pack+encode) → plafon ≈ 45 fps pada 1440p. Laju fps mengikuti laju perubahan layar; tanpa animasi hasilnya `Timeout` semua.
+  - **Encode 2560×1440 konten desktop nyata, q70:** 15.3–15.8 ms/frame, 188–319 KiB → 4.1–4.3 ms/MP.
+  - **Encode 1080p (konten nyata di-downscale):** **8.7–9.1 ms/frame → 26–27% satu core pada 30 fps** (target < 30% ✓). Tanpa fitur `simd`: 9.9 ms (30%) — simd cuma ~8%.
+  - **Worst case sintetis 1080p (pola penuh detail):** 13.1–13.6 ms (39–41% satu core) — plafon atas, bukan konten normal.
+  - **`ACCESS_LOST` → frame pertama:** `reinit()` 121–124 ms + frame pertama 21–25 ms = **142–153 ms** (budget ≤ 1 s ✓).
+- **Rotasi/ubah resolusi:** belum diuji dengan monitor fisik yang diputar (tidak ada di mesin ini); yang ada: `reinit()` diuji ulang di test `reinit_keeps_the_capture_usable`, dan rotasi diuji sebagai fungsi murni `rotations_move_pixels_the_right_way`. **Risiko terbuka:** arah rotasi 90/270 belum diverifikasi di perangkat nyata.
+- **Test:** 17 test capture (10 mjpeg/umum + 7 DXGI yang auto-skip kalau desktop tidak tersedia) → total workspace 226 core + 41 + 10 + 4 = **281 lulus**; clippy `-D warnings` + fmt bersih.
+
+- **Tujuan (asli):** capture layar Windows 30 fps + encode MJPEG dulu (codec 3, sudah ada di protokol).
 - **File tersentuh:** `crates/deskmate-core/src/capture/{mod.rs,windows.rs}` (windows-only `#[cfg(windows)]`), `crates/deskmate-core/Cargo.toml` (tambah `windows 0.6x` dengan fitur `Win32_Graphics_Dxgi*`, `Win32_Graphics_Imaging`; dan `image`/`jpeg-encoder` untuk MJPEG — lihat catatan).
 - **Implementasi:** `DesktopDuplication` (DXGI) → `ID3D11Texture2D` → staging texture CPU → BGRA → `jpeg-encoder` (quality 70). `ScreenCapture::next_frame() -> Result<Frame { data, width, height, ts_us, codec }>`. Handle: monitor mati / desktop switch (`DXGI_ERROR_ACCESS_LOST`) → re-init.
 - **Acceptance criteria:**

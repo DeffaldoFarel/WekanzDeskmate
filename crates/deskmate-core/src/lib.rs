@@ -3,6 +3,7 @@
 //! UI-free. Shared by the Windows host, the viewer and the server crate.
 
 pub mod auth;
+pub mod capture;
 pub mod config;
 pub mod crypto;
 pub mod device_id;
