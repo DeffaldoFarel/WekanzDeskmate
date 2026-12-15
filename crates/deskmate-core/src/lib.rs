@@ -11,6 +11,7 @@ pub mod error;
 pub mod identity;
 pub mod protocol;
 pub mod transport;
+pub mod video;
 
 pub use device_id::{device_id_from_pubkey, is_valid_device_id};
 pub use error::ErrorCode;

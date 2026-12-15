@@ -227,9 +227,24 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - CPU encode MJPEG 1080p 30 fps < 30% (catat angka nyata).
 - **Catatan keputusan (perlu OK Kak):** Fase 1 pakai **MJPEG** dulu untuk membuktikan pipeline; H.264/HEVC via hardware (Media Foundation/NVENC) jadi task terpisah F1-10b setelah pipeline terbukti. Alasan: MJPEG tidak butuh FFmpeg, deterministik untuk test, dan `codec=3` sudah di kontrak.
 
-## F1-10 — Pipeline video: config, fragmen, feedback
+## F1-10 — Pipeline video: config, fragmen, feedback ✅ (sudah dikerjakan)
 
-- **Tujuan:** `VIDEO_CONFIG`, `VIDEO_FRAME` (fragmen ≤ 1138 byte), `VIDEO_FEEDBACK`, `KEYFRAME_REQUEST` jalan.
+- **Hasil:**
+  - `crates/deskmate-core/src/video/frag.rs` — `FrameMeta { frame_seq, ts_us, codec, keyframe, width, height }`, `fragment(meta, data) -> Vec<VideoFrame>` (chunk ≤ `MAX_VIDEO_CHUNK` 1138, `frag_count_for(len) -> Option<u16>`, payload kosong tetap 1 fragmen), `Reassembler` (window 16, timeout 100 ms; `push(&VideoFrame, now) -> Option<AssembledFrame>`, `expire(now) -> Vec<u32>`, `len/is_empty/clear/stats`), `ReassemblyStats { fragments_received, duplicate_fragments, frames_assembled, frames_dropped_timeout, frames_evicted }`, `REASSEMBLY_WINDOW = 16`, `REASSEMBLY_TIMEOUT = 100 ms`.
+  - `crates/deskmate-core/src/video/feedback.rs` — `QualityController` (host): `on_feedback(&VideoFeedback, now) -> QualityChange::{Unchanged, Lowered{quality,bitrate_kbps}, Raised{..}}`; `FeedbackTracker` (viewer): `on_fragment(seq, now)`, `on_assembled(seq)`, `report(now, rtt_ms) -> Option<VideoFeedback>` (loss dari gap `frame_seq`, fps per jendela, `last_frame_seq`); `estimate_bitrate_kbps(width, height, fps, quality)`.
+  - `crates/deskmate-core/src/video/mod.rs` — `VideoError::FrameTooLarge`, `config_for(w, h, fps, quality) -> VideoConfig` (codec JPEG, `gop_frames = 1`), `FrameMeta::from_capture(&capture::Frame)`, `fragment_frame(&Frame)`, `KeyframeGate` (host: `on_request`, `take`), `KeyframePolicy` (viewer: minta keyframe setelah `KEYFRAME_LOSS_STREAK = 3` frame hilang berturut-turut), `keyframe_reason::{CONNECT, LOSS, MANUAL}`.
+- **Aturan kontrol (persis §5.3):** `loss_pct > 5` **atau** `rtt_ms > 200` → turunkan **seketika** (quality −10, bitrate −20 %); naik hanya setelah **5 detik berturut-turut** rendah (quality +5, bitrate +10 %), dan jamnya mulai ulang tiap kenaikan. Lantai/plafon: quality 25..85, bitrate initial/10 .. 2× initial. Satu sampel buruk me-reset hitungan 5 detik.
+- **Angka nyata / bukti:**
+  - **Fragmentasi 150 KiB → 135 fragmen**, semua `chunk` ≤ 1138 B dan `encode_body()` ≤ 1160 B (1200 − 24 envelope − 16 tag); reassembly menghasilkan byte identik (`a_150k_frame_fragments_to_at_most_1138_bytes_and_reassembles_byte_identical`), urutan acak tetap tersusun, duplikat diabaikan.
+  - **Drop 10 %** fragmen → frame tidak pernah dirakit; pada +99 ms masih menunggu, pada +100 ms dibuang (`frames_dropped_timeout = 1`, antrean kosong).
+  - **Antrean tidak menumpuk:** 200 frame tak lengkap → `len() == 16` sepanjang jalan, `frames_evicted == 184`, 16 slot tersisa adalah frame terbaru (seq 184..200).
+  - **Feedback "loss 20 %"** → `QualityChange::Lowered { quality: 60, bitrate_kbps: 28800 }` pada pesan pertama (tanpa timer; jauh di bawah ≤ 2 s).
+  - **Latensi loopback (UDP nyata, 127.0.0.1):** 150 KiB / 135 fragmen → **0.96–0.98 ms** dari kirim pertama sampai frame terrakit (test `loopback_udp_latency_of_a_150k_frame_is_under_50ms`, dijalankan 3×). *Catatan: belum termasuk enkripsi Noise; angka ini batas bawah.*
+  - Tracker: 30 frame → loss 0 %, fps 30; gap (4 & 7 hilang, 10 tak lengkap) → loss 30 %, fps 7; fps di-clamp ke 255.
+  - Estimasi bitrate: 1080p30 q70 ≈ 30 Mbps (rentang uji 20–50 Mbps); q40 < q70 < q90.
+- **Test:** 32 test video baru → total workspace **255 core + 41 + 10 + 4 = 310 lulus**; clippy `-D warnings` + fmt bersih.
+
+- **Tujuan (asli):** `VIDEO_CONFIG`, `VIDEO_FRAME` (fragmen ≤ 1138 byte), `VIDEO_FEEDBACK`, `KEYFRAME_REQUEST` jalan.
 - **File tersentuh:** `crates/deskmate-core/src/video/{mod.rs,frag.rs,feedback.rs}`.
 - **Implementasi:** fragmentasi frame → `frag_count`, reassembly 16 frame / 100 ms (buang yang tak lengkap); `VIDEO_FEEDBACK` → host atur bitrate/quality jpeg (loss > 5% atau rtt > 200 ms → turunkan; 5 s rendah → naikkan); `KEYFRAME_REQUEST` → host kirim frame penuh baru (MJPEG semua frame keyframe → cukup kirim frame baru).
 - **Acceptance criteria:**

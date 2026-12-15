@@ -270,6 +270,8 @@ Header 22 byte di awal payload, lalu potongan data:
 
 Host wajib menurunkan `bitrate_kbps` bertahap bila `loss_pct > 5` atau `rtt_ms > 200`; menaikkan kembali hanya bila keduanya rendah 5 detik berturut-turut.
 
+Angka langkah yang dipakai implementasi (`video::feedback::QualityController`): laporan buruk → `quality` −10 dan `bitrate_kbps` −20 % seketika, reset hitungan "baik"; setiap 5 detik baik berturut-turut → `quality` +5 dan `bitrate_kbps` +10 %, lalu jam mulai ulang. Batas: `quality` 25..85, `bitrate_kbps` initial/10 .. 2× initial.
+
 ### 5.4 `KEYFRAME_REQUEST` (0x0204, reliable, viewer → host)
 
 | Field | Tipe |
