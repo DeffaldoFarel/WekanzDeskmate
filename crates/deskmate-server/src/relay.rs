@@ -282,14 +282,24 @@ pub struct Relay {
     core: Arc<Mutex<RelayCore>>,
     relay_addr: [u8; 4],
     relay_port: u16,
+    /// Server signing identity (X-7); Arc because DeviceIdentity is not Clone.
+    identity: std::sync::Arc<deskmate_core::identity::DeviceIdentity>,
 }
 
 impl Relay {
     /// New relay that advertises `local_addr` in `RELAY_OK`.
     pub fn new(local_addr: SocketAddr) -> Relay {
+        Relay::with_identity(local_addr, crate::rendezvous::unsigned_identity())
+    }
+
+    /// Relay whose replies are signed with the given identity (X-7).
+    pub fn with_identity(
+        local_addr: SocketAddr,
+        identity: deskmate_core::identity::DeviceIdentity,
+    ) -> Relay {
         let addr = match local_addr.ip() {
             std::net::IpAddr::V4(v4) => v4.octets(),
-            // v1 carries IPv4 in RELAY_OK (§5.12); an IPv6-only relay cannot be
+            // v1 carries IPv4 in RELAY_OK; an IPv6-only relay cannot be
             // advertised yet.
             std::net::IpAddr::V6(_) => [0, 0, 0, 0],
         };
@@ -297,6 +307,7 @@ impl Relay {
             core: Arc::new(Mutex::new(RelayCore::new())),
             relay_addr: addr,
             relay_port: local_addr.port(),
+            identity: std::sync::Arc::new(identity),
         }
     }
 
@@ -394,10 +405,7 @@ impl Relay {
         );
         if let Err(e) = send_message(
             &mut stream,
-            &Message::RegisterOk(RegisterOk {
-                id,
-                heartbeat_s: 30,
-            }),
+            &Message::RegisterOk(RegisterOk::signed(&self.identity, id, 30)),
             1,
         ) {
             log::debug!("relay: REGISTER_OK to {peer} failed: {e}");
@@ -416,7 +424,7 @@ impl Relay {
                     token,
                     reply,
                 }) => {
-                    let attach = RelayAttach { session_id, token };
+                    let attach = RelayAttach::signed(&self.identity, session_id, token);
                     if let Err(e) = send_message(&mut stream, &Message::RelayAttach(attach), 2) {
                         log::debug!("relay: RELAY_ATTACH to {peer} failed: {e}");
                         self.core
@@ -495,11 +503,7 @@ impl Relay {
             }
         };
 
-        let reply = RelayOk {
-            relay_addr: self.relay_addr,
-            relay_port: self.relay_port,
-            relay_token: token,
-        };
+        let reply = RelayOk::signed(&self.identity, self.relay_addr, self.relay_port, token);
         if let Err(e) = send_message(&mut stream, &Message::RelayOk(reply), 1) {
             log::debug!("relay: RELAY_OK to {peer} failed: {e}");
             let mut core = self.core.lock().expect("relay core poisoned");
@@ -933,7 +937,13 @@ mod tests {
         // Give the host a moment to park before the viewer asks.
         std::thread::sleep(Duration::from_millis(150));
 
-        let mut viewer = request_bridge(addr, 4242, id).expect("relay should bridge us");
+        let mut viewer = request_bridge(
+            addr,
+            4242,
+            id,
+            &crate::rendezvous::unsigned_identity().public_key(),
+        )
+        .expect("relay should bridge us");
         viewer.write_all(b"from-viewer!!").unwrap();
         viewer.flush().unwrap();
 
@@ -948,7 +958,13 @@ mod tests {
     fn a_viewer_asking_for_an_unparked_id_gets_peer_offline() {
         let (addr, _core) = start_relay();
         let (_, id) = host_identity();
-        let err = request_bridge(addr, 1, id).unwrap_err();
+        let err = request_bridge(
+            addr,
+            1,
+            id,
+            &crate::rendezvous::unsigned_identity().public_key(),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotConnected);
     }
 

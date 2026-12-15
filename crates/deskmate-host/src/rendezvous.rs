@@ -30,6 +30,8 @@ pub enum RdvError {
     Rejected(String),
     /// Local socket problem.
     Io(String),
+    /// REGISTER_OK failed pin verification (X-7).
+    ServerKeyMismatch,
 }
 
 impl std::fmt::Display for RdvError {
@@ -38,6 +40,9 @@ impl std::fmt::Display for RdvError {
             RdvError::Timeout => f.write_str("rendezvous did not answer REGISTER"),
             RdvError::Rejected(m) => write!(f, "rendezvous rejected the registration: {m}"),
             RdvError::Io(m) => write!(f, "rendezvous i/o: {m}"),
+            RdvError::ServerKeyMismatch => {
+                f.write_str("rendezvous reply failed pin verification (server_key_mismatch)")
+            }
         }
     }
 }
@@ -51,6 +56,8 @@ pub struct RendezvousClient {
     id: [u8; 9],
     ttl_s: u16,
     seq: u32,
+    /// Pinned server key (X-7); REGISTER_OK must verify under it.
+    server_pubkey: [u8; 32],
 }
 
 impl RendezvousClient {
@@ -63,10 +70,17 @@ impl RendezvousClient {
             id,
             ttl_s,
             seq: 0,
+            server_pubkey: [0u8; 32],
         })
     }
 
-    /// The local address (source of the `REGISTER`, i.e. what the server sees).
+    /// Pin the server key (X-7): REGISTER_OK replies are verified against it.
+    pub fn pinned(mut self, server_pubkey: [u8; 32]) -> RendezvousClient {
+        self.server_pubkey = server_pubkey;
+        self
+    }
+
+    /// The local address (source of the REGISTER, i.e. what the server sees).
     pub fn local_addr(&self) -> io::Result<SocketAddr> {
         self.socket.local_addr()
     }
@@ -122,6 +136,9 @@ impl RendezvousClient {
                         && let Ok(Message::RegisterOk(ok)) =
                             Message::decode_payload(msg_type::REGISTER_OK, payload)
                     {
+                        if !ok.verify(&self.server_pubkey) {
+                            return Err(RdvError::ServerKeyMismatch);
+                        }
                         return Ok(ok);
                     }
                     if envelope.msg_type == msg_type::ERROR
@@ -245,10 +262,11 @@ mod tests {
                             continue;
                         }
                         let reply = match answer {
-                            None => Message::RegisterOk(RegisterOk {
-                                id: *b"123456789",
-                                heartbeat_s: 30,
-                            }),
+                            None => Message::RegisterOk(RegisterOk::signed(
+                                &DeviceIdentity::from_seed(&[0x5e; 32]),
+                                *b"123456789",
+                                30,
+                            )),
                             Some(detail) => {
                                 Message::Error(deskmate_core::protocol::msg::ErrorMsg {
                                     code: deskmate_core::ErrorCode::RateLimited.as_u8(),
@@ -273,7 +291,9 @@ mod tests {
         let id = host_id(&identity);
         let (server, stop, join) = fake_server(None);
 
-        let mut client = RendezvousClient::new(server, id, 90).unwrap();
+        let mut client = RendezvousClient::new(server, id, 90)
+            .unwrap()
+            .pinned(DeviceIdentity::from_seed(&[0x5e; 32]).public_key());
         let ok = client.register(&identity, 21116).unwrap();
         assert_eq!(ok.heartbeat_s, 30);
         assert_eq!(ok.id, *b"123456789");
@@ -320,7 +340,9 @@ mod tests {
     fn the_heartbeat_thread_registers_more_than_once_and_stops() {
         let identity = DeviceIdentity::generate().unwrap();
         let (server, stop, join) = fake_server(None);
-        let client = RendezvousClient::new(server, host_id(&identity), 90).unwrap();
+        let client = RendezvousClient::new(server, host_id(&identity), 90)
+            .unwrap()
+            .pinned(DeviceIdentity::from_seed(&[0x5e; 32]).public_key());
         let hb = Heartbeat::spawn(
             client,
             Arc::new(identity),

@@ -360,14 +360,16 @@ Keduanya terenkripsi (setelah `AUTH_OK`), reliable.
 | Pesan | Field (tipe) |
 |---|---|
 | `REGISTER` | id: [u8;9], pubkey: [u8;32], local_port: u16, ttl_s: u16, signature: [u8;64] |
-| `REGISTER_OK` | id: [u8;9], heartbeat_s: u16 (default 30) |
+| `REGISTER_OK` | id: [u8;9], heartbeat_s: u16 (default 30), signature: [u8;64] |
 | `LOOKUP` | id: [u8;9] |
-| `LOOKUP_OK` | id: [u8;9], addr: [u8;4] IPv4 + port: u16, pubkey: [u8;32], nat_type: u8 (0=unknown,1=open,2=cone,3=symmetric) |
-| `PEER_ADDR` | peer_addr: [u8;4] + port: u16, peer_pubkey: [u8;32], role: u8 (0=responder, 1=initiator) |
+| `LOOKUP_OK` | id: [u8;9], addr: [u8;4] IPv4 + port: u16, pubkey: [u8;32], nat_type: u8 (0=unknown,1=open,2=cone,3=symmetric), signature: [u8;64] |
+| `PEER_ADDR` | peer_addr: [u8;4] + port: u16, peer_pubkey: [u8;32], role: u8 (0=responder, 1=initiator), signature: [u8;64] |
 | `RELAY_ALLOC` | session_id: u64, host_id: [u8;9] |
-| `RELAY_OK` | relay_addr: [u8;4] + port: u16, relay_token: [u8;16] |
-| `RELAY_ATTACH` | session_id: u64, token: [u8;16] |
+| `RELAY_OK` | relay_addr: [u8;4] + port: u16, relay_token: [u8;16], signature: [u8;64] |
+| `RELAY_ATTACH` | session_id: u64, token: [u8;16], signature: [u8;64] |
 | `PEER_OFFLINE` | id: [u8;9] |
+
+**Tanda tangan server (X-7, F1-15a).** Setiap balasan server di atas membawa `signature` = Ed25519 dengan kunci identity server, atas byte `domain ‖ field relevan` (domain per pesan: `deskmate-server-register-ok-v1`, `…-lookup-ok-v1`, `…-peer-addr-v1`, `…-relay-ok-v1`, `…-relay-attach-v1`). Klien (host & viewer) memverifikasi terhadap `server_pubkey` yang di-pin di config; gagal verifikasi → koneksi **ditolak** (`server_key_mismatch`, ErrorCode 8) — tidak pernah menyambung diam-diam. Server menolak start tanpa identity (`--identity` / env `DESKMATE_SERVER_SEED`) karena tanpa itu ia tidak bisa menandatangani apa pun.
 
 Aturan server: ID bertabrakan → `REGISTER` ditolak (host harus generate ID baru). Heartbeat hilang > 3× interval → `PEER_OFFLINE`. `relay_token` kedaluwarsa 60 detik dan hanya boleh dipakai satu sesi.
 

@@ -66,6 +66,9 @@ pub struct HostConfig {
     pub idle_timeout: Duration,
     /// Handshake step budget per session.
     pub handshake_timeout: Duration,
+    /// Pinned server Ed25519 public key (X-7): REGISTER_OK / relay replies
+    /// must verify under it.
+    pub server_pubkey: [u8; 32],
 }
 
 impl HostConfig {
@@ -84,6 +87,7 @@ impl HostConfig {
             display: (1920, 1080),
             idle_timeout: crate::session::IDLE_TIMEOUT,
             handshake_timeout: crate::session::HANDSHAKE_STEP_TIMEOUT,
+            server_pubkey: [0u8; 32],
         }
     }
 }
@@ -180,7 +184,8 @@ impl Host {
     /// Run until Quit: register, heartbeat, park, spawn sessions.
     pub fn serve(&self) -> io::Result<()> {
         let mut client =
-            RendezvousClient::new(self.config.rendezvous, self.host_id, self.config.ttl_s)?;
+            RendezvousClient::new(self.config.rendezvous, self.host_id, self.config.ttl_s)?
+                .pinned(self.config.server_pubkey);
         // A failed first registration is NOT fatal: the host window stays up,
         // and the heartbeat thread keeps retrying every 30 s.
         let heartbeat_s = match client.register(&self.identity, self.config.local_port) {
@@ -258,8 +263,26 @@ impl Host {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(Incoming::Frame(env, payload)) => {
                     match Message::decode_payload(env.msg_type, &payload) {
-                        Ok(Message::RegisterOk(_)) => acked = true,
-                        Ok(Message::RelayAttach(_attach)) => return Ok(Some((stream, rx, join))),
+                        Ok(Message::RegisterOk(ok)) if ok.verify(&self.config.server_pubkey) => {
+                            acked = true
+                        }
+                        Ok(Message::RegisterOk(_)) => {
+                            return Err(
+                                "relay REGISTER_OK failed pin verification (server_key_mismatch)"
+                                    .to_owned(),
+                            );
+                        }
+                        Ok(Message::RelayAttach(attach))
+                            if attach.verify(&self.config.server_pubkey) =>
+                        {
+                            return Ok(Some((stream, rx, join)));
+                        }
+                        Ok(Message::RelayAttach(_)) => {
+                            return Err(
+                                "relay RELAY_ATTACH failed pin verification (server_key_mismatch)"
+                                    .to_owned(),
+                            );
+                        }
                         Ok(Message::Error(err)) => {
                             return Err(format!("relay error {} {}", err.code, err.detail));
                         }

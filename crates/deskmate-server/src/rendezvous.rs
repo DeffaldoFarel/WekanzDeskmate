@@ -116,6 +116,8 @@ pub struct Rendezvous {
     gate: RateGate,
     /// Session counter for reply envelopes (not a protocol session).
     reply_seq: u32,
+    /// Server signing identity (X-7).
+    identity: deskmate_core::identity::DeviceIdentity,
 }
 
 impl Default for Rendezvous {
@@ -124,13 +126,28 @@ impl Default for Rendezvous {
     }
 }
 
+/// Ephemeral signing identity for tests and local runs. Production
+/// (the server binary) always loads a persistent identity instead.
+pub fn unsigned_identity() -> deskmate_core::identity::DeviceIdentity {
+    deskmate_core::identity::DeviceIdentity::from_seed(&[0x5e; 32])
+}
+
 impl Rendezvous {
-    /// New service with the given reply gate.
+    /// New service with the given reply gate (ephemeral test identity).
     pub fn new(gate: RateGate) -> Rendezvous {
+        Rendezvous::with_identity(gate, unsigned_identity())
+    }
+
+    /// New service whose replies are signed with the given identity (X-7).
+    pub fn with_identity(
+        gate: RateGate,
+        identity: deskmate_core::identity::DeviceIdentity,
+    ) -> Rendezvous {
         Rendezvous {
             registry: Registry::new(),
             gate,
             reply_seq: 0,
+            identity,
         }
     }
 
@@ -179,10 +196,11 @@ impl Rendezvous {
                     self.respond(
                         from,
                         now,
-                        Message::RegisterOk(RegisterOk {
-                            id: register.id,
-                            heartbeat_s: HEARTBEAT_SECS,
-                        }),
+                        Message::RegisterOk(RegisterOk::signed(
+                            &self.identity,
+                            register.id,
+                            HEARTBEAT_SECS,
+                        )),
                     )
                 }
                 Err(RegisterError::BadSignature) => Reply::Drop {
@@ -251,13 +269,14 @@ impl Rendezvous {
                 let lookup_ok = self.datagram(
                     from,
                     now,
-                    Message::LookupOk(LookupOk {
-                        id: lookup.id,
-                        addr: octets,
-                        port: entry.addr.port(),
-                        pubkey: entry.pubkey,
-                        nat_type: DEFAULT_NAT_TYPE,
-                    }),
+                    Message::LookupOk(LookupOk::signed(
+                        &self.identity,
+                        lookup.id,
+                        octets,
+                        entry.addr.port(),
+                        entry.pubkey,
+                        DEFAULT_NAT_TYPE,
+                    )),
                 );
                 match lookup_ok {
                     Ok(pair) => out.push(pair),
@@ -268,12 +287,13 @@ impl Rendezvous {
                 if let Ok(pair) = self.datagram(
                     from,
                     now,
-                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr {
-                        peer_addr: octets,
-                        peer_port: entry.addr.port(),
-                        peer_pubkey: entry.pubkey,
-                        role: 1,
-                    }),
+                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr::signed(
+                        &self.identity,
+                        octets,
+                        entry.addr.port(),
+                        entry.pubkey,
+                        1,
+                    )),
                 ) {
                     out.push(pair);
                 }
@@ -285,12 +305,13 @@ impl Rendezvous {
                 if let Ok(pair) = self.datagram(
                     entry.addr,
                     now,
-                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr {
-                        peer_addr: viewer_octets,
-                        peer_port: from.port(),
-                        peer_pubkey: [0u8; 32],
-                        role: 0,
-                    }),
+                    Message::PeerAddr(deskmate_core::protocol::msg::PeerAddr::signed(
+                        &self.identity,
+                        viewer_octets,
+                        from.port(),
+                        [0u8; 32],
+                        0,
+                    )),
                 ) {
                     out.push(pair);
                 }

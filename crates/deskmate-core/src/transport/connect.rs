@@ -85,6 +85,8 @@ pub struct ConnectConfig {
     pub punch: PunchConfig,
     /// Skip punching and go straight to the relay.
     pub force_relay: bool,
+    /// Pinned server Ed25519 public key (X-7).
+    pub server_pubkey: [u8; 32],
 }
 
 impl ConnectConfig {
@@ -95,7 +97,14 @@ impl ConnectConfig {
             relay,
             punch: PunchConfig::default(),
             force_relay: false,
+            server_pubkey: [0u8; 32],
         }
+    }
+
+    /// Pin the server key (X-7). Without a pin, server replies are unverifiable.
+    pub fn pinned(mut self, server_pubkey: [u8; 32]) -> ConnectConfig {
+        self.server_pubkey = server_pubkey;
+        self
     }
 
     /// Same, but with the fast punch timing (tests).
@@ -105,6 +114,7 @@ impl ConnectConfig {
             relay,
             punch: PunchConfig::fast(),
             force_relay: false,
+            server_pubkey: [0u8; 32],
         }
     }
 
@@ -118,6 +128,8 @@ impl ConnectConfig {
 /// Why [`connect`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectError {
+    /// Server reply did not verify under the pinned key (X-7).
+    ServerKeyMismatch,
     /// The rendezvous answered `PEER_OFFLINE`, or never answered.
     PeerOffline,
     /// No direct path and the relay could not bridge either.
@@ -130,6 +142,7 @@ impl ConnectError {
     /// Reason code for the log / UI.
     pub fn code(&self) -> ErrorCode {
         match self {
+            ConnectError::ServerKeyMismatch => ErrorCode::ServerKeyMismatch,
             ConnectError::PeerOffline => ErrorCode::PeerOffline,
             ConnectError::NatFailed(_) => ErrorCode::NatFailed,
             ConnectError::Io(_) => ErrorCode::Internal,
@@ -140,6 +153,9 @@ impl ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ConnectError::ServerKeyMismatch => {
+                f.write_str("server reply failed pin verification (server_key_mismatch)")
+            }
             ConnectError::PeerOffline => f.write_str("host is offline"),
             ConnectError::NatFailed(m) => write!(f, "no path to the host: {m}"),
             ConnectError::Io(m) => write!(f, "connect i/o: {m}"),
@@ -163,6 +179,7 @@ fn lookup(
     host_id: [u8; 9],
     timeout: Duration,
     attempts: u32,
+    server_pubkey: &[u8; 32],
 ) -> Result<LookupOk, ConnectError> {
     let previous_timeout = socket.read_timeout().ok().flatten();
     let started = Instant::now();
@@ -199,6 +216,9 @@ fn lookup(
                             if let Ok(Message::LookupOk(ok)) =
                                 Message::decode_payload(msg_type::LOOKUP_OK, payload)
                             {
+                                if !ok.verify(server_pubkey) {
+                                    return Err(ConnectError::ServerKeyMismatch);
+                                }
                                 return Ok(ok);
                             }
                         }
@@ -248,6 +268,7 @@ pub fn connect(
         host_id,
         LOOKUP_TIMEOUT,
         LOOKUP_ATTEMPTS,
+        &cfg.server_pubkey,
     )?;
     let host_addr = SocketAddr::from((found.addr, found.port));
 
@@ -277,12 +298,15 @@ pub fn connect(
         log::info!("connect: force_relay set — skipping punch");
     }
 
-    match request_bridge(cfg.relay, session_id, host_id) {
+    match request_bridge(cfg.relay, session_id, host_id, &cfg.server_pubkey) {
         Ok(stream) => Ok(Link::Relay {
             stream,
             relay: cfg.relay,
             host_pubkey: found.pubkey,
         }),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(ConnectError::ServerKeyMismatch)
+        }
         Err(e) => Err(ConnectError::NatFailed(format!(
             "punch failed and relay refused: {e}"
         ))),
@@ -313,6 +337,15 @@ mod tests {
 
     const HOST_ID: [u8; 9] = *b"123456789";
 
+    /// Test signing identity for the fake rendezvous (X-7).
+    fn fake_server_identity() -> crate::identity::DeviceIdentity {
+        crate::identity::DeviceIdentity::from_seed(&[0x5e; 32])
+    }
+
+    fn fake_server_pubkey() -> [u8; 32] {
+        fake_server_identity().public_key()
+    }
+
     /// A tiny fake rendezvous: answers LOOKUP with LOOKUP_OK pointing at
     /// `host_addr` (or PEER_OFFLINE when `host_addr` is None).
     fn fake_rendezvous(host_addr: Option<SocketAddr>) -> (SocketAddr, thread::JoinHandle<()>) {
@@ -336,13 +369,14 @@ mod tests {
                             std::net::IpAddr::V4(v4) => v4.octets(),
                             _ => [127, 0, 0, 1],
                         };
-                        Message::LookupOk(LookupOk {
-                            id: HOST_ID,
-                            addr: octets,
-                            port: host.port(),
-                            pubkey: [0x55; 32],
-                            nat_type: 0,
-                        })
+                        Message::LookupOk(LookupOk::signed(
+                            &crate::identity::DeviceIdentity::from_seed(&[0x5e; 32]),
+                            HOST_ID,
+                            octets,
+                            host.port(),
+                            [0x55; 32],
+                            0,
+                        ))
                     }
                     None => Message::PeerOffline(crate::protocol::msg::PeerOffline { id: HOST_ID }),
                 };
@@ -368,17 +402,54 @@ mod tests {
         let (rendezvous, _h) = fake_rendezvous(Some(host_addr));
 
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let found = lookup(&client, rendezvous, HOST_ID, Duration::from_millis(500), 2).unwrap();
+        let found = lookup(
+            &client,
+            rendezvous,
+            HOST_ID,
+            Duration::from_millis(500),
+            2,
+            &fake_server_pubkey(),
+        )
+        .unwrap();
         assert_eq!(found.port, host_addr.port());
         assert_eq!(found.addr, [127, 0, 0, 1]);
         assert_eq!(found.pubkey, [0x55; 32]);
     }
 
     #[test]
+    fn lookup_rejects_a_reply_signed_by_the_wrong_key() {
+        let host = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let host_addr = host.local_addr().unwrap();
+        let (rendezvous, _h) = fake_rendezvous(Some(host_addr));
+
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let wrong_key = crate::identity::DeviceIdentity::from_seed(&[0x11; 32]).public_key();
+        let err = lookup(
+            &client,
+            rendezvous,
+            HOST_ID,
+            Duration::from_millis(500),
+            2,
+            &wrong_key,
+        )
+        .unwrap_err();
+        assert_eq!(err, ConnectError::ServerKeyMismatch);
+        assert_eq!(err.code(), ErrorCode::ServerKeyMismatch);
+    }
+
+    #[test]
     fn lookup_reports_peer_offline() {
         let (rendezvous, _h) = fake_rendezvous(None);
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let err = lookup(&client, rendezvous, HOST_ID, Duration::from_millis(500), 2).unwrap_err();
+        let err = lookup(
+            &client,
+            rendezvous,
+            HOST_ID,
+            Duration::from_millis(500),
+            2,
+            &fake_server_pubkey(),
+        )
+        .unwrap_err();
         assert_eq!(err, ConnectError::PeerOffline);
         assert_eq!(err.code(), ErrorCode::PeerOffline);
     }
@@ -386,7 +457,15 @@ mod tests {
     #[test]
     fn lookup_times_out_when_the_rendezvous_is_silent() {
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let err = lookup(&client, dead_addr(), HOST_ID, Duration::from_millis(150), 2).unwrap_err();
+        let err = lookup(
+            &client,
+            dead_addr(),
+            HOST_ID,
+            Duration::from_millis(150),
+            2,
+            &fake_server_pubkey(),
+        )
+        .unwrap_err();
         assert_eq!(err, ConnectError::PeerOffline);
     }
 
@@ -410,7 +489,7 @@ mod tests {
         });
 
         let (rendezvous, _h) = fake_rendezvous(Some(host_addr));
-        let cfg = ConnectConfig::fast(rendezvous, dead_addr());
+        let cfg = ConnectConfig::fast(rendezvous, dead_addr()).pinned(fake_server_pubkey());
         let link = connect(HOST_ID, 7, &cfg).expect("should connect directly");
         assert!(link.is_direct(), "expected Direct, got {link:?}");
         match &link {
@@ -433,7 +512,7 @@ mod tests {
         let silent_addr = silent.local_addr().unwrap();
         let (rendezvous, _h) = fake_rendezvous(Some(silent_addr));
 
-        let cfg = ConnectConfig::fast(rendezvous, dead_addr());
+        let cfg = ConnectConfig::fast(rendezvous, dead_addr()).pinned(fake_server_pubkey());
         let started = Instant::now();
         let err = connect(HOST_ID, 7, &cfg).unwrap_err();
         let elapsed = started.elapsed();
@@ -462,7 +541,9 @@ mod tests {
         let host_addr = host.local_addr().unwrap();
         let (rendezvous, _h) = fake_rendezvous(Some(host_addr));
 
-        let cfg = ConnectConfig::fast(rendezvous, dead_addr()).relay_only();
+        let cfg = ConnectConfig::fast(rendezvous, dead_addr())
+            .pinned(fake_server_pubkey())
+            .relay_only();
         let err = connect(HOST_ID, 7, &cfg).unwrap_err();
         assert!(matches!(err, ConnectError::NatFailed(_)), "{err:?}");
         // The host never received a probe (it would have answered otherwise).
@@ -493,7 +574,7 @@ mod tests {
         });
 
         let (rendezvous, _h) = fake_rendezvous(Some(host_addr));
-        let cfg = ConnectConfig::fast(rendezvous, dead_addr());
+        let cfg = ConnectConfig::fast(rendezvous, dead_addr()).pinned(fake_server_pubkey());
         let link = connect(HOST_ID, 7, &cfg).unwrap();
         assert!(link.is_direct());
         let probe_source = host_thread.join().unwrap();

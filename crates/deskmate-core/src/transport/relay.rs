@@ -38,6 +38,7 @@ pub fn request_bridge(
     relay_addr: SocketAddr,
     session_id: u64,
     host_id: [u8; 9],
+    server_pubkey: &[u8; 32],
 ) -> io::Result<TcpStream> {
     let mut stream = TcpStream::connect(relay_addr)?;
     stream.set_read_timeout(Some(RELAY_REPLY_TIMEOUT))?;
@@ -60,10 +61,14 @@ pub fn request_bridge(
         Err(e) => return Err(io::Error::other(e.to_string())),
     };
     match Message::decode_payload(envelope.msg_type, &payload) {
-        Ok(Message::RelayOk(_)) => {
+        Ok(Message::RelayOk(ok)) if ok.verify(server_pubkey) => {
             stream.set_read_timeout(None)?;
             Ok(stream)
         }
+        Ok(Message::RelayOk(_)) => Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "relay reply failed pin verification (server_key_mismatch)",
+        )),
         Ok(Message::PeerOffline(_)) => Err(io::Error::new(
             io::ErrorKind::NotConnected,
             "no parked host for that ID",
@@ -82,6 +87,10 @@ pub fn request_bridge(
 
 #[cfg(test)]
 mod tests {
+    fn fake_server_pubkey() -> [u8; 32] {
+        crate::identity::DeviceIdentity::from_seed(&[0x5e; 32]).public_key()
+    }
+
     use super::*;
     use std::net::{Ipv4Addr, TcpListener};
     use std::thread;
@@ -94,7 +103,7 @@ mod tests {
             drop(listener);
             addr
         };
-        let err = request_bridge(dead, 1, *b"123456789").unwrap_err();
+        let err = request_bridge(dead, 1, *b"123456789", &fake_server_pubkey()).unwrap_err();
         // Connection refused, not a panic.
         assert!(
             matches!(
@@ -121,7 +130,7 @@ mod tests {
             .unwrap();
         });
 
-        let err = request_bridge(addr, 1, *b"123456789").unwrap_err();
+        let err = request_bridge(addr, 1, *b"123456789", &fake_server_pubkey()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotConnected);
         server.join().unwrap();
     }
@@ -137,11 +146,12 @@ mod tests {
             let _ = read_frame(&mut stream).unwrap();
             send_message(
                 &mut stream,
-                &Message::RelayOk(crate::protocol::msg::RelayOk {
-                    relay_addr: [127, 0, 0, 1],
-                    relay_port: 21117,
-                    relay_token: [7u8; 16],
-                }),
+                &Message::RelayOk(crate::protocol::msg::RelayOk::signed(
+                    &crate::identity::DeviceIdentity::from_seed(&[0x5e; 32]),
+                    [127, 0, 0, 1],
+                    21117,
+                    [7u8; 16],
+                )),
                 1,
             )
             .unwrap();
@@ -151,7 +161,7 @@ mod tests {
             stream.write_all(&buf[..n]).unwrap();
         });
 
-        let mut stream = request_bridge(addr, 5, *b"123456789").unwrap();
+        let mut stream = request_bridge(addr, 5, *b"123456789", &fake_server_pubkey()).unwrap();
         stream.write_all(b"ping-pong").unwrap();
         let mut back = [0u8; 9];
         stream.read_exact(&mut back).unwrap();
@@ -177,7 +187,7 @@ mod tests {
             .unwrap();
         });
 
-        let err = request_bridge(addr, 1, *b"123456789").unwrap_err();
+        let err = request_bridge(addr, 1, *b"123456789", &fake_server_pubkey()).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
         assert!(err.to_string().contains("relay is full"), "{err}");
         server.join().unwrap();

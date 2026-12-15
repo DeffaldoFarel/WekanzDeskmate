@@ -903,7 +903,10 @@ fn start_inproc_services() -> InProc {
     // Relay (TCP).
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let relay_addr = listener.local_addr().unwrap();
-    let relay = Relay::new(relay_addr);
+    let relay = Relay::with_identity(
+        relay_addr,
+        deskmate_core::identity::DeviceIdentity::from_seed(&[0x5e; 32]),
+    );
     relay.serve(listener).unwrap();
 
     InProc {
@@ -919,6 +922,7 @@ fn wait_for_connect(host_id: [u8; 9], rdv: SocketAddr, relay: SocketAddr) -> Lin
         relay,
         punch: PunchConfig::fast(),
         force_relay: true,
+        server_pubkey: deskmate_core::identity::DeviceIdentity::from_seed(&[0x5e; 32]).public_key(),
     };
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -962,6 +966,7 @@ fn host_parks_through_a_real_relay_and_a_second_viewer_gets_busy() {
         display: (1920, 1080),
         idle_timeout: Duration::from_secs(10),
         handshake_timeout: Duration::from_secs(5),
+        server_pubkey: deskmate_core::identity::DeviceIdentity::from_seed(&[0x5e; 32]).public_key(),
     };
     let capture: CaptureFactory = Arc::new(|| Box::new(TestCapture::new(2_000, (64, 48))));
     let input: InputFactory = Arc::new(|| Box::new(SharedSink::default()));

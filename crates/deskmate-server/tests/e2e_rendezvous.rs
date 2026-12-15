@@ -20,6 +20,14 @@ use deskmate_server::relay::request_bridge;
 
 const SEED_HOST: [u8; 32] = [0x11; 32];
 
+/// Test server signing seed (X-7): the spawned binary signs with this
+/// identity, and clients pin its public key.
+const SEED_SERVER: [u8; 32] = [0x5e; 32];
+
+fn server_pubkey() -> [u8; 32] {
+    DeviceIdentity::from_seed(&SEED_SERVER).public_key()
+}
+
 /// Kill the child on drop so a failed assertion cannot leak a server process.
 struct ServerGuard(Child);
 
@@ -48,6 +56,13 @@ fn spawn_server() -> (ServerGuard, SocketAddr, SocketAddr, BufReader<ChildStderr
             &format!("127.0.0.1:{}", relay.port()),
         ])
         .env("DESKMATE_LOG", "debug")
+        .env(
+            "DESKMATE_SERVER_SEED",
+            SEED_SERVER
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -249,6 +264,7 @@ fn binary_supports_a_direct_udp_path_without_touching_the_relay() {
             interval: Duration::from_millis(100),
         },
         force_relay: false,
+        server_pubkey: server_pubkey(),
     };
     let link = deskmate_core::transport::connect(id, 1, &cfg).expect("should connect directly");
     assert!(link.is_direct(), "expected a direct path, got {link:?}");
@@ -335,6 +351,7 @@ fn binary_relays_a_forced_session_end_to_end() {
         relay,
         punch: deskmate_core::transport::PunchConfig::fast(),
         force_relay: true,
+        server_pubkey: server_pubkey(),
     };
     let link = deskmate_core::transport::connect(id, 4242, &cfg).expect("relay should bridge");
     match link {
@@ -398,7 +415,8 @@ fn binary_bridges_a_relay_session_between_two_real_sockets() {
     // Let the host park before the viewer asks.
     std::thread::sleep(Duration::from_millis(250));
 
-    let mut viewer = request_bridge(relay, 99, id).expect("relay should bridge us");
+    let mut viewer =
+        request_bridge(relay, 99, id, &server_pubkey()).expect("relay should bridge us");
     viewer.write_all(b"hai-dari-viewer!").unwrap();
     viewer.flush().unwrap();
     let mut reply = vec![0u8; 16];

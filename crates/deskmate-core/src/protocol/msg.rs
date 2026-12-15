@@ -538,6 +538,43 @@ pub struct RegisterOk {
     pub id: [u8; 9],
     /// Heartbeat interval the host must honour, seconds.
     pub heartbeat_s: u16,
+    /// Server signature over register_ok_signing_bytes (X-7).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the server REGISTER_OK signature (X-7).
+pub const REGISTER_OK_SIGNING_DOMAIN: &[u8] = b"deskmate-server-register-ok-v1";
+
+/// Bytes a REGISTER_OK signature covers: domain | id(9) | heartbeat_s(BE).
+pub fn register_ok_signing_bytes(id: &[u8; 9], heartbeat_s: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(REGISTER_OK_SIGNING_DOMAIN.len() + 9 + 2);
+    out.extend_from_slice(REGISTER_OK_SIGNING_DOMAIN);
+    out.extend_from_slice(id);
+    out.extend_from_slice(&heartbeat_s.to_be_bytes());
+    out
+}
+
+impl RegisterOk {
+    /// Sign with the server identity (server side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        id: [u8; 9],
+        heartbeat_s: u16,
+    ) -> RegisterOk {
+        let signing_bytes = register_ok_signing_bytes(&id, heartbeat_s);
+        RegisterOk {
+            id,
+            heartbeat_s,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// True when signature verifies under the pinned server key (client, X-7).
+    pub fn verify(&self, server_pubkey: &[u8; 32]) -> bool {
+        let signing_bytes = register_ok_signing_bytes(&self.id, self.heartbeat_s);
+        crate::identity::verify_signature(server_pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -557,6 +594,59 @@ pub struct LookupOk {
     pub pubkey: [u8; 32],
     /// [`nat_type`] value.
     pub nat_type: u8,
+    /// Server signature over lookup_ok_signing_bytes (X-7).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the server LOOKUP_OK signature (X-7).
+pub const LOOKUP_OK_SIGNING_DOMAIN: &[u8] = b"deskmate-server-lookup-ok-v1";
+
+/// Bytes a LOOKUP_OK signature covers: domain | id(9) | addr(4) | port(BE) | pubkey(32) | nat_type.
+pub fn lookup_ok_signing_bytes(
+    id: &[u8; 9],
+    addr: &[u8; 4],
+    port: u16,
+    pubkey: &[u8; 32],
+    nat_type: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(LOOKUP_OK_SIGNING_DOMAIN.len() + 9 + 4 + 2 + 32 + 1);
+    out.extend_from_slice(LOOKUP_OK_SIGNING_DOMAIN);
+    out.extend_from_slice(id);
+    out.extend_from_slice(addr);
+    out.extend_from_slice(&port.to_be_bytes());
+    out.extend_from_slice(pubkey);
+    out.push(nat_type);
+    out
+}
+
+impl LookupOk {
+    /// Sign with the server identity (server side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        id: [u8; 9],
+        addr: [u8; 4],
+        port: u16,
+        pubkey: [u8; 32],
+        nat_type: u8,
+    ) -> LookupOk {
+        let signing_bytes = lookup_ok_signing_bytes(&id, &addr, port, &pubkey, nat_type);
+        LookupOk {
+            id,
+            addr,
+            port,
+            pubkey,
+            nat_type,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// True when signature verifies under the pinned server key (client, X-7).
+    pub fn verify(&self, server_pubkey: &[u8; 32]) -> bool {
+        let signing_bytes =
+            lookup_ok_signing_bytes(&self.id, &self.addr, self.port, &self.pubkey, self.nat_type);
+        crate::identity::verify_signature(server_pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -569,6 +659,59 @@ pub struct PeerAddr {
     pub peer_pubkey: [u8; 32],
     /// 0 = responder, 1 = initiator.
     pub role: u8,
+    /// Server signature over peer_addr_signing_bytes (X-7).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the server PEER_ADDR signature (X-7).
+pub const PEER_ADDR_SIGNING_DOMAIN: &[u8] = b"deskmate-server-peer-addr-v1";
+
+/// Bytes a PEER_ADDR signature covers: domain | peer_addr(4) | peer_port(BE) | peer_pubkey(32) | role.
+pub fn peer_addr_signing_bytes(
+    peer_addr: &[u8; 4],
+    peer_port: u16,
+    peer_pubkey: &[u8; 32],
+    role: u8,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(PEER_ADDR_SIGNING_DOMAIN.len() + 4 + 2 + 32 + 1);
+    out.extend_from_slice(PEER_ADDR_SIGNING_DOMAIN);
+    out.extend_from_slice(peer_addr);
+    out.extend_from_slice(&peer_port.to_be_bytes());
+    out.extend_from_slice(peer_pubkey);
+    out.push(role);
+    out
+}
+
+impl PeerAddr {
+    /// Sign with the server identity (server side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        peer_addr: [u8; 4],
+        peer_port: u16,
+        peer_pubkey: [u8; 32],
+        role: u8,
+    ) -> PeerAddr {
+        let signing_bytes = peer_addr_signing_bytes(&peer_addr, peer_port, &peer_pubkey, role);
+        PeerAddr {
+            peer_addr,
+            peer_port,
+            peer_pubkey,
+            role,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// True when signature verifies under the pinned server key (client, X-7).
+    pub fn verify(&self, server_pubkey: &[u8; 32]) -> bool {
+        let signing_bytes = peer_addr_signing_bytes(
+            &self.peer_addr,
+            self.peer_port,
+            &self.peer_pubkey,
+            self.role,
+        );
+        crate::identity::verify_signature(server_pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -585,6 +728,51 @@ pub struct RelayOk {
     pub relay_port: u16,
     /// Single-use 16-byte token, TTL 60 s.
     pub relay_token: [u8; 16],
+    /// Server signature over relay_ok_signing_bytes (X-7).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the server RELAY_OK signature (X-7).
+pub const RELAY_OK_SIGNING_DOMAIN: &[u8] = b"deskmate-server-relay-ok-v1";
+
+/// Bytes a RELAY_OK signature covers: domain | relay_addr(4) | relay_port(BE) | relay_token(16).
+pub fn relay_ok_signing_bytes(
+    relay_addr: &[u8; 4],
+    relay_port: u16,
+    relay_token: &[u8; 16],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RELAY_OK_SIGNING_DOMAIN.len() + 4 + 2 + 16);
+    out.extend_from_slice(RELAY_OK_SIGNING_DOMAIN);
+    out.extend_from_slice(relay_addr);
+    out.extend_from_slice(&relay_port.to_be_bytes());
+    out.extend_from_slice(relay_token);
+    out
+}
+
+impl RelayOk {
+    /// Sign with the server identity (server side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        relay_addr: [u8; 4],
+        relay_port: u16,
+        relay_token: [u8; 16],
+    ) -> RelayOk {
+        let signing_bytes = relay_ok_signing_bytes(&relay_addr, relay_port, &relay_token);
+        RelayOk {
+            relay_addr,
+            relay_port,
+            relay_token,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// True when signature verifies under the pinned server key (client, X-7).
+    pub fn verify(&self, server_pubkey: &[u8; 32]) -> bool {
+        let signing_bytes =
+            relay_ok_signing_bytes(&self.relay_addr, self.relay_port, &self.relay_token);
+        crate::identity::verify_signature(server_pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,6 +781,43 @@ pub struct RelayAttach {
     pub session_id: u64,
     /// The same single-use token the viewer received in `RELAY_OK`.
     pub token: [u8; 16],
+    /// Server signature over relay_attach_signing_bytes (X-7).
+    #[serde(with = "sig64")]
+    pub signature: [u8; 64],
+}
+
+/// Domain prefix for the server RELAY_ATTACH signature (X-7).
+pub const RELAY_ATTACH_SIGNING_DOMAIN: &[u8] = b"deskmate-server-relay-attach-v1";
+
+/// Bytes a RELAY_ATTACH signature covers: domain | session_id(BE u64) | token(16).
+pub fn relay_attach_signing_bytes(session_id: u64, token: &[u8; 16]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(RELAY_ATTACH_SIGNING_DOMAIN.len() + 8 + 16);
+    out.extend_from_slice(RELAY_ATTACH_SIGNING_DOMAIN);
+    out.extend_from_slice(&session_id.to_be_bytes());
+    out.extend_from_slice(token);
+    out
+}
+
+impl RelayAttach {
+    /// Sign with the server identity (server side).
+    pub fn signed(
+        identity: &crate::identity::DeviceIdentity,
+        session_id: u64,
+        token: [u8; 16],
+    ) -> RelayAttach {
+        let signing_bytes = relay_attach_signing_bytes(session_id, &token);
+        RelayAttach {
+            session_id,
+            token,
+            signature: identity.sign(&signing_bytes),
+        }
+    }
+
+    /// True when signature verifies under the pinned server key (client, X-7).
+    pub fn verify(&self, server_pubkey: &[u8; 32]) -> bool {
+        let signing_bytes = relay_attach_signing_bytes(self.session_id, &self.token);
+        crate::identity::verify_signature(server_pubkey, &signing_bytes, &self.signature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,6 +1107,7 @@ mod tests {
             Message::RegisterOk(RegisterOk {
                 id: *b"111222333",
                 heartbeat_s: 30,
+                signature: [0x44; 64],
             }),
             Message::Lookup(Lookup { id: *b"111222333" }),
             Message::LookupOk(LookupOk {
@@ -890,12 +1116,14 @@ mod tests {
                 port: 40000,
                 pubkey: [0x55; 32],
                 nat_type: nat_type::CONE,
+                signature: [0x44; 64],
             }),
             Message::PeerAddr(PeerAddr {
                 peer_addr: [10, 0, 0, 7],
                 peer_port: 40001,
                 peer_pubkey: [0x66; 32],
                 role: 1,
+                signature: [0x44; 64],
             }),
             Message::RelayAlloc(RelayAlloc {
                 session_id: 7,
@@ -905,10 +1133,12 @@ mod tests {
                 relay_addr: [43, 129, 52, 52],
                 relay_port: 21117,
                 relay_token: [0x77; 16],
+                signature: [0x44; 64],
             }),
             Message::RelayAttach(RelayAttach {
                 session_id: 7,
                 token: [0x77; 16],
+                signature: [0x44; 64],
             }),
             Message::PeerOffline(PeerOffline { id: *b"111222333" }),
         ]

@@ -124,6 +124,7 @@ fn run(args: &[String]) -> Result<(), String> {
 struct Options {
     rendezvous: SocketAddr,
     relay: SocketAddr,
+    server_pubkey: [u8; 32],
     fps: u8,
     quality: u8,
     require_consent: bool,
@@ -191,6 +192,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     Ok(Options {
         rendezvous: parse_addr(&rendezvous)?,
         relay: parse_addr(&relay)?,
+        server_pubkey: server.server_pubkey,
         fps,
         quality,
         require_consent,
@@ -227,6 +229,7 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
     let config = HostConfig {
         rendezvous: options.rendezvous,
         relay: options.relay,
+        server_pubkey: options.server_pubkey,
         local_port: options.local_port,
         ttl_s: 90,
         fps: options.fps,

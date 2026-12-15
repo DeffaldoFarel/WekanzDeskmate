@@ -7,7 +7,7 @@ use std::net::UdpSocket;
 use std::process::ExitCode;
 
 use deskmate_core::config::{self, ServerConfig};
-use deskmate_server::{RateGate, Rendezvous};
+use deskmate_server::RateGate;
 use log::LevelFilter;
 
 const USAGE: &str = "\
@@ -21,6 +21,7 @@ OPTIONS:
     --check-config  Resolve konfigurasi server, cetak (pubkey ter-mask), keluar
     --bind ADDR     Alamat UDP untuk rendezvous (default 0.0.0.0:21116)
     --relay-bind ADDR  Alamat TCP untuk relay (default 0.0.0.0:21117)
+    --identity PATH   File seed Ed25519 server (64 hex); wajib untuk serve
     -h, --help      Cetak bantuan ini
 
 ENV:
@@ -28,12 +29,17 @@ ENV:
     DESKMATE_SERVER               host atau host:port (override rendezvous)
     DESKMATE_SERVER_PUBKEY        64 hex — kunci publik server yang dipin (X-7)
     DESKMATE_RELAY_PORT           port relay (default 21117)
+    DESKMATE_SERVER_SEED          seed Ed25519 server (64 hex); alternatif --identity
 ";
 
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Action {
-    Run { bind: String, relay_bind: String },
+    Run {
+        bind: String,
+        relay_bind: String,
+        identity: Option<String>,
+    },
     Version,
     Help,
     CheckConfig,
@@ -47,6 +53,7 @@ const DEFAULT_RELAY_BIND: &str = "0.0.0.0:21117";
 fn parse_args(args: &[String]) -> Result<Action, String> {
     let mut bind = DEFAULT_BIND.to_owned();
     let mut relay_bind = DEFAULT_RELAY_BIND.to_owned();
+    let mut identity: Option<String> = None;
     let mut iter = args.iter().map(String::as_str);
 
     while let Some(arg) = iter.next() {
@@ -63,6 +70,15 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
                 }
                 bind = value.to_owned();
             }
+            "--identity" => {
+                let value = iter
+                    .next()
+                    .ok_or_else(|| "--identity butuh argumen path".to_owned())?;
+                if value.trim().is_empty() {
+                    return Err("--identity butuh argumen path".to_owned());
+                }
+                identity = Some(value.to_owned());
+            }
             "--relay-bind" => {
                 let value = iter
                     .next()
@@ -75,7 +91,11 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
             other => return Err(format!("argumen tidak dikenal: {other:?}")),
         }
     }
-    Ok(Action::Run { bind, relay_bind })
+    Ok(Action::Run {
+        bind,
+        relay_bind,
+        identity,
+    })
 }
 
 /// `DESKMATE_LOG` → level filter. Unknown values fall back to `info` rather
@@ -109,7 +129,40 @@ fn format_config(config: &ServerConfig) -> String {
     )
 }
 
-fn serve(bind: &str, relay_bind: &str) -> ExitCode {
+/// Load the server signing identity (X-7): --identity file (64 hex seed,
+/// optionally whitespace/newline terminated) or DESKMATE_SERVER_SEED.
+/// The seed is a secret: it is never logged.
+fn load_server_identity(
+    path: Option<&str>,
+) -> Result<deskmate_core::identity::DeviceIdentity, String> {
+    let seed_hex = match path {
+        Some(p) => std::fs::read_to_string(p).map_err(|e| format!("tidak bisa baca --identity {p}: {e}"))?,
+        None => std::env::var("DESKMATE_SERVER_SEED")
+            .map_err(|_| "server identity wajib: pakai --identity PATH atau env DESKMATE_SERVER_SEED (64 hex)".to_owned())?,
+    };
+    let seed_text = seed_hex.trim();
+    if seed_text.len() != 64 {
+        return Err(format!(
+            "server seed harus tepat 64 karakter hex, dapat {} (X-7)",
+            seed_text.len()
+        ));
+    }
+    let mut seed = [0u8; 32];
+    for i in 0..32 {
+        seed[i] = u8::from_str_radix(&seed_text[2 * i..2 * i + 2], 16)
+            .map_err(|_| format!("server seed bukan hex valid di posisi {}", 2 * i))?;
+    }
+    Ok(deskmate_core::identity::DeviceIdentity::from_seed(&seed))
+}
+
+fn serve(bind: &str, relay_bind: &str, identity_path: Option<&str>) -> ExitCode {
+    let identity = match load_server_identity(identity_path) {
+        Ok(identity) => identity,
+        Err(e) => {
+            eprintln!("server identity: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Relay first: a failed TCP bind should stop us before we advertise a
     // rendezvous service that could never bridge anything.
     let relay_listener = match std::net::TcpListener::bind(relay_bind) {
@@ -126,7 +179,11 @@ fn serve(bind: &str, relay_bind: &str) -> ExitCode {
             .parse()
             .unwrap_or_else(|_| "0.0.0.0:21117".parse().expect("valid default")),
     };
-    let relay = deskmate_server::Relay::new(relay_addr);
+    // DeviceIdentity has no Clone: rebuild an equal identity from its file text.
+    let relay_identity =
+        deskmate_core::identity::DeviceIdentity::from_file_text(&identity.to_file_text())
+            .expect("identity just loaded must round-trip");
+    let relay = deskmate_server::Relay::with_identity(relay_addr, relay_identity);
     if let Err(e) = relay.serve(relay_listener) {
         log::error!("relay gagal start: {e}");
         eprintln!("relay error: {e}");
@@ -152,7 +209,8 @@ fn serve(bind: &str, relay_bind: &str) -> ExitCode {
         .unwrap_or_else(|_| bind.to_owned());
     log::info!("rendezvous mendengarkan di {local} (udp)");
 
-    let mut service = Rendezvous::new(RateGate::default_gate());
+    let mut service =
+        deskmate_server::Rendezvous::with_identity(RateGate::default_gate(), identity);
     match service.serve_udp(&socket, || false) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
@@ -206,7 +264,11 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Action::Run { bind, relay_bind } => serve(&bind, &relay_bind),
+        Action::Run {
+            bind,
+            relay_bind,
+            identity,
+        } => serve(&bind, &relay_bind, identity.as_deref()),
     }
 }
 
@@ -225,6 +287,7 @@ mod tests {
             Ok(Action::Run {
                 bind: DEFAULT_BIND.to_owned(),
                 relay_bind: DEFAULT_RELAY_BIND.to_owned(),
+                identity: None,
             })
         );
     }
@@ -236,6 +299,7 @@ mod tests {
             Ok(Action::Run {
                 bind: "127.0.0.1:21116".to_owned(),
                 relay_bind: DEFAULT_RELAY_BIND.to_owned(),
+                identity: None,
             })
         );
         assert_eq!(
@@ -248,6 +312,7 @@ mod tests {
             Ok(Action::Run {
                 bind: "127.0.0.1:21116".to_owned(),
                 relay_bind: "127.0.0.1:21117".to_owned(),
+                identity: None,
             })
         );
     }
@@ -259,6 +324,7 @@ mod tests {
             Ok(Action::Run {
                 bind: DEFAULT_BIND.to_owned(),
                 relay_bind: "0.0.0.0:22000".to_owned(),
+                identity: None,
             })
         );
     }

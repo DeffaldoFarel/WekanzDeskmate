@@ -393,7 +393,13 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
 - **Implementasi (rencana):** service `LocalSystem` yang `CreateProcessAsUser` / `SetThreadDesktop` ke `Winlogon` desktop → capture (DXGI pada desktop Winlogon) + `SendInput` / `WTSDisconnectSession`; protokol internal (bukan TCP publik): host ↔ helper lewat pipe dengan ACL, hanya proses host yang boleh connect.
 - **Acceptance criteria:** setelah Win+L, viewer melihat layar lock (frame terkunci), `--type` password Windows → desktop masuk; log server tetap bersih; host tanpa helper tetap jalan normal untuk sesi unlocked.
 
-## F1-15 — Deploy server ke VPS
+## F1-15a — Tanda tangan server + verifikasi pin (X-7) ✅
+
+- **Tujuan:** pin `server_pubkey` benar-benar memverifikasi balasan server, bukan sekadar wajib ada di config.
+- **Implementasi:** field `signature` + `signed`/`verify` di `RegisterOk`/`LookupOk`/`PeerAddr`/`RelayOk`/`RelayAttach` (`protocol/msg.rs`); server menandatangani (rendezvous + relay menerima `DeviceIdentity`, bin memuat dari `--identity`/env `DESKMATE_SERVER_SEED` dan menolak start tanpanya); host memverifikasi `REGISTER_OK`/`RELAY_OK`/`RELAY_ATTACH`, viewer memverifikasi `LOOKUP_OK`/`RELAY_OK` (`ConnectConfig.server_pubkey` + `RendezvousClient::pinned` + `HostConfig.server_pubkey`); mismatch → `ServerKeyMismatch` (ErrorCode 8) / `RdvError::ServerKeyMismatch`.
+- **Bukti:** 383 test hijau (291 core + 12 host lib + 12 host session + 2 ui_smoke + 41 server lib + 10 server bin + 4 e2e + 4 viewer lib + 7 viewer session), termasuk test baru `lookup_rejects_a_reply_signed_by_the_wrong_key`; fmt + clippy `-D warnings` bersih.
+
+## F1-15b — Deploy server ke VPS
 
 - **Tujuan:** `deskmate-server` jalan di `43.129.52.52`, DNS `deskmate.wekanz.id`.
 - **File tersentuh:** `docs/deploy-server.md`, `deploy/deskmate-server.service`.

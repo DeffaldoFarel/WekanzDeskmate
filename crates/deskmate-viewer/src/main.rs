@@ -66,6 +66,7 @@ struct Options {
     password: String,
     rendezvous: SocketAddr,
     relay: SocketAddr,
+    server_pubkey: [u8; 32],
     out: PathBuf,
     save_every: u64,
     max_frames: Option<u64>,
@@ -199,6 +200,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         password,
         rendezvous: parse_addr(&rendezvous)?,
         relay: parse_addr(&relay)?,
+        server_pubkey: server.server_pubkey,
         out,
         save_every: save_every.max(1),
         max_frames,
@@ -240,6 +242,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let cfg = ConnectConfig {
         rendezvous: options.rendezvous,
         relay: options.relay,
+        server_pubkey: options.server_pubkey,
         punch: PunchConfig::fast(),
         force_relay: !options.punch,
     };
