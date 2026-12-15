@@ -399,7 +399,12 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
 - **Implementasi:** field `signature` + `signed`/`verify` di `RegisterOk`/`LookupOk`/`PeerAddr`/`RelayOk`/`RelayAttach` (`protocol/msg.rs`); server menandatangani (rendezvous + relay menerima `DeviceIdentity`, bin memuat dari `--identity`/env `DESKMATE_SERVER_SEED` dan menolak start tanpanya); host memverifikasi `REGISTER_OK`/`RELAY_OK`/`RELAY_ATTACH`, viewer memverifikasi `LOOKUP_OK`/`RELAY_OK` (`ConnectConfig.server_pubkey` + `RendezvousClient::pinned` + `HostConfig.server_pubkey`); mismatch → `ServerKeyMismatch` (ErrorCode 8) / `RdvError::ServerKeyMismatch`.
 - **Bukti:** 383 test hijau (291 core + 12 host lib + 12 host session + 2 ui_smoke + 41 server lib + 10 server bin + 4 e2e + 4 viewer lib + 7 viewer session), termasuk test baru `lookup_rejects_a_reply_signed_by_the_wrong_key`; fmt + clippy `-D warnings` bersih.
 
-## F1-15b — Deploy server ke VPS
+## F1-15b — Deploy server ke VPS ✅ (server live; DNS menyusul)
+
+- **Status nyata:** `deskmate-server` live di VPS `43.129.52.52` (systemd `deskmate-server.service`, `User=deskmate`, seed `/etc/deskmate/server-seed` 0600, pubkey ter-pin klien `c389e374…b13`). Build native di VPS (egress crates OK); unit di `deploy/deskmate-server.service`, runbook `docs/deploy-server.md`.
+- **Bukti live:** dari PC Kak (jaringan rumahan) dengan `DESKMATE_SERVER=43.129.52.52:21116` + pin pubkey server: viewer menerima `LOOKUP_OK`/`PEER_OFFLINE` bertanda tangan (verifikasi pin lulus), host REGISTER berhasil (`registered (heartbeat 30 s)`), TCP relay parkir. Commit: F1-15a `d0f943b`, F1-15b `b9826ba`.
+- **Risiko terbuka (dicatat, belum dikejar):** flakiness jalan masuk — REGISTER pertama kadang timeout lalu retry heartbeat berhasil; satu kali parkir TCP ke relay:21117 sempat `10060` lalu pulih sendiri. Dugaan: loss/delay sesaat di jalur ISP↔VPS, bukan bug server (di VPS journal tidak ada error; balasan bertanda tangan konsisten). Perlu pengukuran ulang bila muncul lagi.
+- **Sisa:** DNS A `deskmate.wekanz.id` → `43.129.52.52` dibuat via panel Rumahweb (di tangan Kak); ufw di VPS masih nonaktif (port terbuka lebar) — pertimbangkan aktifkan ufw allow 21116/udp 21116/tcp 21117/tcp saja.
 
 - **Tujuan:** `deskmate-server` jalan di `43.129.52.52`, DNS `deskmate.wekanz.id`.
 - **File tersentuh:** `docs/deploy-server.md`, `deploy/deskmate-server.service`.
