@@ -221,6 +221,18 @@ Viewer membuktikan tahu kunci sesi setelah melihat `AUTH_CHALLENGE`; host membuk
 
 ---
 
+### 4.2a Di mana `AUTH_FAILED` boleh muncul (diselesaikan F1-12)
+
+| Kapan | Bentuk | Alasan |
+|---|---|---|
+| Sebelum SPAKE2: `busy`, `rate_limited`, host tanpa password | **frame `AUTH_FAILED` polos** (envelope msg_type `0x0105`, `flags = 0`), lalu koneksi ditutup | payload m2 hanya boleh `postcard(AuthChallenge)`; `postcard(AuthFailed)` 4 byte tidak bisa dibedakan dari `AuthChallenge` (postcard positional). Frame ini tidak memuat rahasia (code, attempts_left, lockout_s) |
+| Setelah `AUTH_RESPONSE` diverifikasi (password salah) | **terenkripsi** transport Noise, `flags.bit0 = 1` | transport sudah aktif setelah m3 |
+| Setelah consent ditolak | **terenkripsi**, didahului `CONSENT_RESPONSE{decision=0}` | sama |
+
+`AUTH_OK` dan `CONSENT_REQUEST` / `CONSENT_RESPONSE` juga dikirim **terenkripsi** dengan transport Noise (`flags.bit0 = 1`) — transport aktif begitu `AUTH_RESPONSE` (m3 Noise) selesai ditulis/dibaca.
+
+Catatan: pada Noise XX, kunci statis inisiator (viewer) baru dikirim di m3. Pengecekan `remote_static() == x25519_public_from_ed25519(HELLO.viewer_pubkey)` karena itu dilakukan host **setelah** membaca `AUTH_RESPONSE`, bukan setelah `HELLO`.
+
 ## 5. Payload per pesan
 
 Semua payload = postcard (ADR-0002). Urutan field = urutan wire.

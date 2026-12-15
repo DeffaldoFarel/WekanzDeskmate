@@ -398,6 +398,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "deskmate-host"
+version = "0.1.0"
+dependencies = [
+ "deskmate-core",
+ "deskmate-server",
+ "env_logger",
+ "getrandom 0.4.4",
+ "log",
+]
+
+[[package]]
 name = "deskmate-server"
 version = "0.1.0"
 dependencies = [

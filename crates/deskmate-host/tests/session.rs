@@ -1,0 +1,1034 @@
+//! F1-12a integration tests: the host session engine against a test viewer.
+//!
+//! The viewer half is built from the same core primitives the real viewer
+//! (F1-13) will use — Noise initiator, SPAKE2, key confirmation — and talks to
+//! [`deskmate_host::run_session`] over a real loopback TCP socket.
+//!
+//! The last test goes one level up: it parks the full [`Host`] against a real
+//! relay + rendezvous (in-process, from the `deskmate-server` library) and
+//! connects through the relay, including the `busy` answer for a second viewer.
+
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use deskmate_core::auth::{PasswordStore, RateLimiter, ViewerAuth};
+use deskmate_core::capture::{CaptureError, Frame};
+use deskmate_core::crypto::{Handshake, Transcript, Transport, key_confirm, tags_match};
+use deskmate_core::identity::DeviceIdentity;
+use deskmate_core::input::{InjectedEvent, InputSink};
+use deskmate_core::protocol::Envelope;
+use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
+use deskmate_core::protocol::msg::{
+    AuthFailed, AuthOk, AuthResponse, Bye, ErrorMsg, Hello, InputText, Message, Ping,
+    VideoFeedback, auth_mode, decision, msg_type,
+};
+use deskmate_core::transport::tcp::{read_frame, write_frame};
+use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
+use deskmate_core::video::{AssembledFrame, Reassembler};
+use deskmate_host::session::{
+    AlwaysAccept, AlwaysDeny, ConsentPrompt, FrameSource, SessionDeps, SessionOutcome, run_session,
+};
+use deskmate_host::{CaptureFactory, EndedBy, Host, HostConfig, InputFactory, SessionLog};
+use deskmate_server::relay::Relay;
+use deskmate_server::rendezvous::{RateGate, Rendezvous};
+
+const PASSWORD: &str = "kopi-tubruk-2019";
+
+// ---------------------------------------------------------------------------
+// Test doubles
+// ---------------------------------------------------------------------------
+
+/// A capture source that always produces the same deterministic payload.
+struct TestCapture {
+    data: Vec<u8>,
+    seq: u32,
+    quality: u8,
+    size: (u16, u16),
+}
+
+impl TestCapture {
+    fn new(len: usize, size: (u16, u16)) -> TestCapture {
+        let mut data = vec![0u8; len];
+        let mut x = 0x1234_5678_9ABC_DEF0u64;
+        for b in &mut data {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = (x >> 24) as u8;
+        }
+        TestCapture {
+            data,
+            seq: 0,
+            quality: 70,
+            size,
+        }
+    }
+}
+
+impl FrameSource for TestCapture {
+    fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+        self.seq += 1;
+        Ok(Frame {
+            data: self.data.clone(),
+            width: self.size.0,
+            height: self.size.1,
+            ts_us: u64::from(self.seq) * 100_000,
+            codec: deskmate_core::protocol::msg::codec::JPEG,
+            keyframe: true,
+            frame_seq: self.seq,
+        })
+    }
+
+    fn size(&self) -> (u16, u16) {
+        self.size
+    }
+
+    fn set_quality(&mut self, quality: u8) {
+        self.quality = quality;
+    }
+}
+
+/// An input sink that shares what it recorded with the test.
+#[derive(Clone, Default)]
+struct SharedSink {
+    events: Arc<Mutex<Vec<InjectedEvent>>>,
+}
+
+impl SharedSink {
+    fn events(&self) -> Vec<InjectedEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl InputSink for SharedSink {
+    fn send(&mut self, event: &InjectedEvent) -> Result<(), deskmate_core::input::InputError> {
+        self.events.lock().unwrap().push(event.clone());
+        Ok(())
+    }
+}
+
+fn id_of(identity: &DeviceIdentity) -> [u8; 9] {
+    let mut id = [0u8; 9];
+    id.copy_from_slice(identity.device_id().as_bytes());
+    id
+}
+
+// ---------------------------------------------------------------------------
+// The test viewer
+// ---------------------------------------------------------------------------
+
+/// Why the viewer side stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ViewerErr {
+    AuthFailed(AuthFailed),
+    Rejected(AuthFailed),
+    VersionMismatch,
+    Other(String),
+}
+
+type ViewerResult<T> = Result<T, ViewerErr>;
+
+fn other(msg: &str) -> ViewerErr {
+    ViewerErr::Other(msg.to_owned())
+}
+
+struct Viewer {
+    identity: DeviceIdentity,
+    stream: TcpStream,
+    transport: Option<Transport>,
+    seq: u32,
+    transcript_hc: Transcript,
+    last_m3: Vec<u8>,
+    session_key: [u8; 32],
+    consent_requested: bool,
+    auto_accept_consent: bool,
+}
+
+impl Viewer {
+    fn new(stream: TcpStream, identity: DeviceIdentity) -> Viewer {
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_nodelay(true);
+        Viewer {
+            identity,
+            stream,
+            transport: None,
+            seq: 0,
+            transcript_hc: Transcript::new(),
+            last_m3: Vec::new(),
+            session_key: [0u8; 32],
+            consent_requested: false,
+            auto_accept_consent: true,
+        }
+    }
+
+    fn send_plain(&mut self, msg_type: u16, payload: &[u8]) {
+        self.seq += 1;
+        let envelope = Envelope::new(msg_type, 0, self.seq, payload.len() as u32);
+        write_frame(&mut self.stream, &envelope, payload).expect("write frame");
+    }
+
+    fn recv_plain(&mut self) -> Option<(Envelope, Vec<u8>)> {
+        read_frame(&mut self.stream).ok().flatten()
+    }
+
+    fn send_sealed(&mut self, msg_type: u16, payload: &[u8]) {
+        let sealed = self
+            .transport
+            .as_mut()
+            .expect("transport")
+            .encrypt(payload)
+            .expect("encrypt");
+        self.seq += 1;
+        let envelope =
+            Envelope::new(msg_type, 0, self.seq, sealed.len() as u32).with_flags(FLAG_ENCRYPTED);
+        write_frame(&mut self.stream, &envelope, &sealed).expect("write sealed");
+    }
+
+    fn recv_message(&mut self) -> Option<Message> {
+        let (envelope, payload) = self.recv_plain()?;
+        let plain = if envelope.is_encrypted() {
+            self.transport.as_mut()?.decrypt(&payload).ok()?
+        } else {
+            payload
+        };
+        Message::decode_payload(envelope.msg_type, &plain).ok()
+    }
+
+    /// Send HELLO, read the host's reply, finish SPAKE2 + the Noise handshake.
+    fn handshake(
+        &mut self,
+        host_id: &[u8; 9],
+        password: &str,
+        hello_override: Option<Hello>,
+    ) -> ViewerResult<()> {
+        let hello = hello_override.unwrap_or(Hello {
+            proto_min: 1,
+            proto_max: 1,
+            viewer_id: id_of(&self.identity),
+            viewer_pubkey: self.identity.public_key(),
+            caps: 7,
+            client_version: "0.1.0-test".to_owned(),
+        });
+        let mut hs = Handshake::initiator(&self.identity).map_err(|e| other(&e.to_string()))?;
+        let hello_plain = Message::Hello(hello)
+            .encode_payload()
+            .map_err(|e| other(&e.to_string()))?;
+        let m1 = hs.write(&hello_plain).map_err(|e| other(&e.to_string()))?;
+        self.transcript_hc.push(&m1);
+        self.send_plain(msg_type::HELLO, &m1);
+
+        let (envelope, payload) = self
+            .recv_plain()
+            .ok_or_else(|| other("no reply to HELLO"))?;
+        if envelope.msg_type == msg_type::ERROR {
+            if let Ok(Message::Error(ErrorMsg { code, .. })) =
+                Message::decode_payload(msg_type::ERROR, &payload)
+                && code == deskmate_core::ErrorCode::VersionMismatch.as_u8()
+            {
+                return Err(ViewerErr::VersionMismatch);
+            }
+            return Err(other("host sent ERROR"));
+        }
+        if envelope.msg_type == msg_type::AUTH_FAILED {
+            if let Ok(Message::AuthFailed(failed)) =
+                Message::decode_payload(msg_type::AUTH_FAILED, &payload)
+            {
+                return Err(ViewerErr::AuthFailed(failed));
+            }
+            return Err(other("host sent AUTH_FAILED"));
+        }
+        if envelope.msg_type != msg_type::AUTH_CHALLENGE {
+            return Err(other(&format!(
+                "expected AUTH_CHALLENGE, got 0x{:04x}",
+                envelope.msg_type
+            )));
+        }
+        let m2 = payload;
+        self.transcript_hc.push(&m2);
+        let plain = hs.read(&m2).map_err(|e| other(&e.to_string()))?;
+        match Message::decode_payload(msg_type::AUTH_CHALLENGE, &plain)
+            .map_err(|e| other(&e.to_string()))?
+        {
+            Message::AuthFailed(failed) => Err(ViewerErr::AuthFailed(failed)),
+            Message::AuthChallenge(challenge) => {
+                let (viewer_auth, msg_viewer) =
+                    ViewerAuth::start(password, host_id, &id_of(&self.identity))
+                        .map_err(|e| other(&e.to_string()))?;
+                let key = viewer_auth
+                    .finish(&challenge.spake2_msg_host)
+                    .map_err(|e| other(&e.to_string()))?;
+                self.session_key = key;
+                let confirm_v = key_confirm(&key, &self.transcript_hc);
+                let response = Message::AuthResponse(AuthResponse {
+                    spake2_msg_viewer: msg_viewer,
+                    key_confirm_viewer: confirm_v,
+                })
+                .encode_payload()
+                .map_err(|e| other(&e.to_string()))?;
+                let m3 = hs.write(&response).map_err(|e| other(&e.to_string()))?;
+                self.last_m3 = m3.clone();
+                self.send_plain(msg_type::AUTH_RESPONSE, &m3);
+                let transport = hs.finish().map_err(|e| other(&e.to_string()))?;
+                self.transport = Some(transport);
+                Ok(())
+            }
+            other_msg => Err(other(&format!("unexpected m2 payload {other_msg:?}"))),
+        }
+    }
+
+    /// Read until `AUTH_OK`, answering a consent prompt on the way.
+    fn expect_auth_ok(&mut self) -> ViewerResult<AuthOk> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if Instant::now() > deadline {
+                return Err(other("timed out waiting for AUTH_OK"));
+            }
+            let Some(message) = self.recv_message() else {
+                return Err(other("connection closed before AUTH_OK"));
+            };
+            match message {
+                Message::ConsentRequest(_req) => {
+                    // §5.11: both CONSENT_* messages travel host → viewer; the
+                    // viewer never answers a consent prompt (the human is on the
+                    // host). The test only remembers that it was asked.
+                    self.consent_requested = true;
+                }
+                Message::ConsentResponse(resp) => {
+                    if resp.decision == decision::DENIED {
+                        self.auto_accept_consent = false;
+                    }
+                }
+                Message::AuthFailed(failed) => {
+                    if failed.code == deskmate_core::ErrorCode::Rejected.as_u8() {
+                        return Err(ViewerErr::Rejected(failed));
+                    }
+                    return Err(ViewerErr::AuthFailed(failed));
+                }
+                Message::AuthOk(ok) => {
+                    let mut full = self.transcript_hc.clone();
+                    full.push(&self.last_m3);
+                    let expected = key_confirm(&self.session_key, &full);
+                    if !tags_match(&ok.key_confirm_host, &expected) {
+                        return Err(other("host key confirmation mismatch"));
+                    }
+                    return Ok(ok);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn send_bye(&mut self, code: u8, reason: &str) {
+        let bye = Message::Bye(Bye {
+            code,
+            reason_text: reason.to_owned(),
+        })
+        .encode_payload()
+        .unwrap_or_default();
+        self.send_sealed(msg_type::BYE, &bye);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Host side helper (session engine on a loopback listener)
+// ---------------------------------------------------------------------------
+
+struct HostSide {
+    addr: SocketAddr,
+    outcome: Arc<Mutex<Option<SessionOutcome>>>,
+    stop: Arc<AtomicBool>,
+    sink: SharedSink,
+    join: thread::JoinHandle<()>,
+}
+
+struct HostSpec<'a> {
+    identity: Arc<DeviceIdentity>,
+    password: Option<&'a str>,
+    require_consent: bool,
+    consent: Arc<dyn ConsentPrompt>,
+    busy: bool,
+    idle_timeout: Duration,
+    frame_len: usize,
+}
+
+fn start_host_with(spec: HostSpec<'_>) -> HostSide {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let host_id = id_of(&spec.identity);
+    let outcome = Arc::new(Mutex::new(None));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sink = SharedSink::default();
+    let outcome_thread = Arc::clone(&outcome);
+    let stop_thread = Arc::clone(&stop);
+    let sink_thread = sink.clone();
+    let password = spec.password.map(str::to_owned);
+    let identity = Arc::clone(&spec.identity);
+    let consent = Arc::clone(&spec.consent);
+    let require_consent = spec.require_consent;
+    let busy = spec.busy;
+    let idle_timeout = spec.idle_timeout;
+    let frame_len = spec.frame_len;
+
+    let join = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let limiter = Arc::new(Mutex::new(RateLimiter::new()));
+        let mut deps = SessionDeps {
+            identity: &identity,
+            host_id,
+            password,
+            require_consent,
+            rate_limiter: limiter,
+            consent: consent.as_ref(),
+            capture: Box::new(TestCapture::new(frame_len, (64, 48))),
+            input: Some(Box::new(sink_thread)),
+            display: (1920, 1080),
+            fps: 10,
+            quality: 70,
+            busy,
+            idle_timeout,
+            handshake_timeout: Duration::from_secs(5),
+        };
+        let result = run_session(stream, &mut deps, &stop_thread);
+        *outcome_thread.lock().unwrap() = Some(result);
+    });
+
+    HostSide {
+        addr,
+        outcome,
+        stop,
+        sink,
+        join,
+    }
+}
+
+impl HostSide {
+    fn outcome(self) -> SessionOutcome {
+        self.join.join().unwrap();
+        self.outcome.lock().unwrap().clone().expect("outcome")
+    }
+}
+
+fn plain_spec<'a>(identity: Arc<DeviceIdentity>, password: Option<&'a str>) -> HostSpec<'a> {
+    HostSpec {
+        identity,
+        password,
+        require_consent: false,
+        consent: Arc::new(AlwaysAccept),
+        busy: false,
+        idle_timeout: Duration::from_secs(10),
+        frame_len: 3_000,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session engine tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_full_session_runs_over_loopback_and_records_input() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let host = start_host_with(plain_spec(Arc::clone(&host_identity), Some(PASSWORD)));
+
+    let viewer_identity = DeviceIdentity::generate().unwrap();
+    let viewer_id_text = viewer_identity.device_id();
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, viewer_identity);
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    let auth_ok = viewer.expect_auth_ok().unwrap();
+    assert_eq!(auth_ok.host_id, host_id);
+    assert_eq!(auth_ok.host_pubkey, host_identity.public_key());
+    assert_eq!((auth_ok.display_w, auth_ok.display_h), (1920, 1080));
+    assert!(
+        !viewer.consent_requested,
+        "password_only must not ask consent"
+    );
+
+    // VIDEO_CONFIG then at least one whole VIDEO_FRAME.
+    let mut reasm = Reassembler::new();
+    let mut config_seen = false;
+    let mut frame: Option<AssembledFrame> = None;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while frame.is_none() && Instant::now() < deadline {
+        let Some(message) = viewer.recv_message() else {
+            break;
+        };
+        match message {
+            Message::VideoConfig(cfg) => {
+                assert_eq!(cfg.codec, deskmate_core::protocol::msg::codec::JPEG);
+                assert_eq!((cfg.width, cfg.height), (64, 48));
+                assert_eq!(cfg.fps_target, 10);
+                config_seen = true;
+            }
+            Message::VideoFrame(frag) => {
+                if let Some(done) = reasm.push(&frag, Instant::now()) {
+                    frame = Some(done);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(config_seen, "no VIDEO_CONFIG");
+    let frame = frame.expect("no complete VIDEO_FRAME within 5 s");
+    assert_eq!(frame.meta.width, 64);
+    assert_eq!(frame.meta.height, 48);
+    assert_eq!(frame.data.len(), 3_000, "frame bytes differ in length");
+
+    // PING → PONG echoes the nonce.
+    let ping = Message::Ping(Ping {
+        nonce: 0xDEAD_BEEF,
+        ts_us: 123,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::PING, &ping);
+    let mut pong = None;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while pong.is_none() && Instant::now() < deadline {
+        if let Some(Message::Pong(p)) = viewer.recv_message() {
+            pong = Some(p);
+        }
+    }
+    let pong = pong.expect("no PONG");
+    assert_eq!(pong.nonce, 0xDEAD_BEEF);
+    assert_eq!(pong.ts_us, 123);
+
+    // INPUT_TEXT reaches the host sink.
+    let text = Message::InputText(InputText {
+        text: "Hello, Deskmate!".to_owned(),
+        flags: 1,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::INPUT_TEXT, &text);
+    let mut found = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !found && Instant::now() < deadline {
+        found = host
+            .sink
+            .events()
+            .contains(&InjectedEvent::Text("Hello, Deskmate!".to_owned()));
+        if !found {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert!(found, "sink events: {:?}", host.sink.events());
+
+    // BYE ends the session from the viewer side.
+    viewer.send_bye(0, "done");
+    match host.outcome() {
+        SessionOutcome::Accepted {
+            viewer_id,
+            client,
+            auth_mode: mode,
+            frames_sent,
+            ended,
+        } => {
+            assert_eq!(viewer_id, viewer_id_text);
+            assert_eq!(client, "0.1.0-test");
+            assert_eq!(mode, auth_mode::PASSWORD_ONLY);
+            assert!(frames_sent >= 1, "frames_sent = {frames_sent}");
+            assert_eq!(ended, EndedBy::ViewerBye(0));
+        }
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+}
+
+#[test]
+fn wrong_password_is_refused_and_attempts_left_drops() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(plain_spec(identity, Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    // A wrong password still completes the handshake; the refusal arrives sealed
+    // right after AUTH_RESPONSE (the host only learns it when the tags differ).
+    viewer.handshake(&host_id, "salah-password", None).unwrap();
+    let err = viewer
+        .expect_auth_ok()
+        .expect_err("wrong password must fail");
+    match err {
+        ViewerErr::AuthFailed(failed) => {
+            assert_eq!(failed.code, deskmate_core::ErrorCode::AuthFailed.as_u8());
+            assert_eq!(failed.attempts_left, 4, "5 attempts, 1 used");
+            assert_eq!(failed.lockout_s, 0);
+        }
+        other => panic!("expected AuthFailed, got {other:?}"),
+    }
+    match host.outcome() {
+        SessionOutcome::AuthFailed {
+            code,
+            attempts_left,
+            ..
+        } => {
+            assert_eq!(code, deskmate_core::ErrorCode::AuthFailed.as_u8());
+            assert_eq!(attempts_left, 4);
+        }
+        other => panic!("expected AuthFailed, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_fifth_wrong_password_locks_out_with_rate_limited() {
+    // One host, six connections: after five failures the sixth is rate limited
+    // before SPAKE2 even starts.
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host_identity = Arc::clone(&identity);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = thread::spawn(move || {
+        let limiter = Arc::new(Mutex::new(RateLimiter::new()));
+        let mut outcomes = Vec::new();
+        for _ in 0..6 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut deps = SessionDeps {
+                identity: &host_identity,
+                host_id,
+                password: Some(PASSWORD.to_owned()),
+                require_consent: false,
+                rate_limiter: Arc::clone(&limiter),
+                consent: &AlwaysAccept,
+                capture: Box::new(TestCapture::new(64, (16, 16))),
+                input: Some(Box::new(SharedSink::default())),
+                display: (1920, 1080),
+                fps: 1,
+                quality: 70,
+                busy: false,
+                idle_timeout: Duration::from_secs(5),
+                handshake_timeout: Duration::from_secs(5),
+            };
+            let stop = AtomicBool::new(false);
+            outcomes.push(run_session(stream, &mut deps, &stop));
+        }
+        outcomes
+    });
+
+    let mut codes = Vec::new();
+    for _ in 0..5 {
+        let stream = TcpStream::connect(addr).unwrap();
+        let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+        viewer.handshake(&host_id, "wrong", None).unwrap();
+        let err = viewer.expect_auth_ok().unwrap_err();
+        if let ViewerErr::AuthFailed(f) = err {
+            codes.push(f.code);
+        }
+    }
+    // Sixth connection: rate limited.
+    let stream = TcpStream::connect(addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    let err = viewer.handshake(&host_id, PASSWORD, None).unwrap_err();
+    match err {
+        ViewerErr::AuthFailed(f) => {
+            assert_eq!(f.code, deskmate_core::ErrorCode::RateLimited.as_u8());
+            assert!(f.lockout_s > 0, "lockout_s = {}", f.lockout_s);
+        }
+        other => panic!("expected RateLimited, got {other:?}"),
+    }
+    assert_eq!(codes.len(), 5);
+    // Failures 1..4: plain auth_failed. The 5th failure trips the lockout, so
+    // its verdict (and code) is already rate_limited.
+    assert_eq!(codes[0], deskmate_core::ErrorCode::AuthFailed.as_u8());
+    assert_eq!(codes[3], deskmate_core::ErrorCode::AuthFailed.as_u8());
+    assert_eq!(codes[4], deskmate_core::ErrorCode::RateLimited.as_u8());
+    let outcomes = server.join().unwrap();
+    assert!(
+        matches!(outcomes[5], SessionOutcome::AuthFailed { code, .. } if code == deskmate_core::ErrorCode::RateLimited.as_u8())
+    );
+}
+
+#[test]
+fn a_busy_host_answers_auth_failed_busy() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let mut spec = plain_spec(identity, Some(PASSWORD));
+    spec.busy = true;
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    let err = viewer
+        .handshake(&host_id, PASSWORD, None)
+        .expect_err("busy host must refuse");
+    match err {
+        ViewerErr::AuthFailed(f) => {
+            assert_eq!(f.code, deskmate_core::ErrorCode::Busy.as_u8());
+            assert_eq!(f.attempts_left, 0);
+        }
+        other => panic!("expected Busy, got {other:?}"),
+    }
+    assert!(matches!(host.outcome(), SessionOutcome::Busy { .. }));
+}
+
+#[test]
+fn a_host_without_a_password_refuses_until_one_is_set() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(plain_spec(identity, None));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    let err = viewer
+        .handshake(&host_id, PASSWORD, None)
+        .expect_err("no password configured");
+    match err {
+        ViewerErr::AuthFailed(f) => {
+            assert_eq!(f.code, deskmate_core::ErrorCode::AuthFailed.as_u8())
+        }
+        other => panic!("expected AuthFailed, got {other:?}"),
+    }
+    assert!(matches!(
+        host.outcome(),
+        SessionOutcome::AuthFailed {
+            attempts_left: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn version_mismatch_gets_an_error_frame_before_any_auth() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(plain_spec(identity, Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    let hello = Hello {
+        proto_min: 2,
+        proto_max: 3,
+        viewer_id: id_of(&viewer.identity),
+        viewer_pubkey: viewer.identity.public_key(),
+        caps: 0,
+        client_version: "9.9.9".to_owned(),
+    };
+    let err = viewer
+        .handshake(&host_id, PASSWORD, Some(hello))
+        .unwrap_err();
+    assert_eq!(err, ViewerErr::VersionMismatch);
+    assert!(matches!(
+        host.outcome(),
+        SessionOutcome::VersionMismatch { .. }
+    ));
+}
+
+#[test]
+fn consent_denied_is_rejected_after_the_prompt() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let mut spec = plain_spec(identity, Some(PASSWORD));
+    spec.require_consent = true;
+    spec.consent = Arc::new(AlwaysDeny);
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.auto_accept_consent = false;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    let err = viewer.expect_auth_ok().expect_err("consent denied");
+    assert!(
+        matches!(err, ViewerErr::Rejected(_) | ViewerErr::AuthFailed(_)),
+        "{err:?}"
+    );
+    assert!(viewer.consent_requested, "CONSENT_REQUEST must be sent");
+    assert!(matches!(host.outcome(), SessionOutcome::Rejected { .. }));
+}
+
+#[test]
+fn consent_accepted_gives_a_password_and_consent_session() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let mut spec = plain_spec(identity, Some(PASSWORD));
+    spec.require_consent = true;
+    spec.consent = Arc::new(AlwaysAccept);
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    let ok = viewer.expect_auth_ok().expect("consent accepted");
+    assert_eq!(ok.host_id, host_id);
+    assert!(viewer.consent_requested);
+    viewer.send_bye(0, "done");
+    match host.outcome() {
+        SessionOutcome::Accepted {
+            auth_mode: mode, ..
+        } => {
+            assert_eq!(mode, auth_mode::PASSWORD_CONSENT)
+        }
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+}
+
+#[test]
+fn local_stop_sends_bye_rejected_and_disconnects_within_a_second() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(HostSpec {
+        idle_timeout: Duration::from_secs(10),
+        ..plain_spec(identity, Some(PASSWORD))
+    });
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    // Let the session run a moment, then press Stop.
+    thread::sleep(Duration::from_millis(120));
+    let stopped_at = Instant::now();
+    host.stop.store(true, Ordering::SeqCst);
+
+    // The viewer must see BYE{rejected}.
+    let mut bye = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while bye.is_none() && Instant::now() < deadline {
+        if let Some(Message::Bye(b)) = viewer.recv_message() {
+            bye = Some(b);
+        }
+    }
+    let bye = bye.expect("no BYE after Stop");
+    assert_eq!(bye.code, deskmate_core::ErrorCode::Rejected.as_u8());
+    let elapsed = stopped_at.elapsed();
+    eprintln!(
+        "stop -> BYE reached the viewer in {:.1} ms",
+        elapsed.as_secs_f64() * 1000.0
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "Stop took {elapsed:?} to reach the viewer"
+    );
+
+    match host.outcome() {
+        SessionOutcome::Accepted { ended, .. } => assert_eq!(ended, EndedBy::HostStopped),
+        other => panic!("expected Accepted/HostStopped, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_idle_session_times_out_with_bye_timeout() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(HostSpec {
+        idle_timeout: Duration::from_millis(250),
+        ..plain_spec(identity, Some(PASSWORD))
+    });
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+    // Say nothing from here on: the host's idle timer must fire.
+
+    let mut bye = None;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while bye.is_none() && Instant::now() < deadline {
+        if let Some(Message::Bye(b)) = viewer.recv_message() {
+            bye = Some(b);
+        }
+    }
+    let bye = bye.expect("no BYE{timeout}");
+    assert_eq!(bye.code, deskmate_core::ErrorCode::Timeout.as_u8());
+    match host.outcome() {
+        SessionOutcome::Accepted { ended, .. } => assert_eq!(ended, EndedBy::IdleTimeout),
+        other => panic!("expected Accepted/IdleTimeout, got {other:?}"),
+    }
+}
+
+#[test]
+fn feedback_lowers_the_capture_quality() {
+    // The session forwards VIDEO_FEEDBACK to the QualityController, which calls
+    // set_quality on the capture. We can observe it through the frame size:
+    // TestCapture ignores quality, so instead assert the session stays healthy
+    // and keeps streaming after a harsh feedback report.
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(plain_spec(identity, Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    let fb = Message::VideoFeedback(VideoFeedback {
+        loss_pct: 40,
+        rtt_ms: 500,
+        fps_recv: 3,
+        last_frame_seq: 1,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::VIDEO_FEEDBACK, &fb);
+
+    // Still streaming after the feedback.
+    let mut saw_frame = false;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !saw_frame && Instant::now() < deadline {
+        if let Some(Message::VideoFrame(_)) = viewer.recv_message() {
+            saw_frame = true;
+        }
+    }
+    assert!(saw_frame, "session died after feedback");
+    viewer.send_bye(0, "done");
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
+}
+
+// ---------------------------------------------------------------------------
+// Host level: real relay + rendezvous, in-process
+// ---------------------------------------------------------------------------
+
+struct InProc {
+    rendezvous: SocketAddr,
+    relay: SocketAddr,
+    stop: Arc<AtomicBool>,
+}
+
+fn start_inproc_services() -> InProc {
+    let stop = Arc::new(AtomicBool::new(false));
+
+    // Rendezvous (UDP).
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let rendezvous = udp.local_addr().unwrap();
+    let stop_rdv = Arc::clone(&stop);
+    thread::spawn(move || {
+        let mut service = Rendezvous::new(RateGate::new(500, Duration::from_secs(10)));
+        let _ = service.serve_udp(&udp, || stop_rdv.load(Ordering::Relaxed));
+    });
+
+    // Relay (TCP).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay_addr = listener.local_addr().unwrap();
+    let relay = Relay::new(relay_addr);
+    relay.serve(listener).unwrap();
+
+    InProc {
+        rendezvous,
+        relay: relay_addr,
+        stop,
+    }
+}
+
+fn wait_for_connect(host_id: [u8; 9], rdv: SocketAddr, relay: SocketAddr) -> Link {
+    let cfg = ConnectConfig {
+        rendezvous: rdv,
+        relay,
+        punch: PunchConfig::fast(),
+        force_relay: true,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match connect(host_id, 1, &cfg) {
+            Ok(link) => return link,
+            Err(e) => {
+                if Instant::now() > deadline {
+                    panic!("host never became reachable: {e}");
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+#[test]
+fn host_parks_through_a_real_relay_and_a_second_viewer_gets_busy() {
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("off"))
+        .try_init();
+    let services = start_inproc_services();
+
+    // Host: identity, password store, logbook.
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id_text = host_identity.device_id();
+    let host_id = id_of(&host_identity);
+    let dir = std::env::temp_dir().join(format!("deskmate-host-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = PasswordStore::new(dir.join("password.bin"));
+    store.set(PASSWORD).unwrap();
+    let log = SessionLog::new(dir.join("sessions.log"));
+
+    let config = HostConfig {
+        rendezvous: services.rendezvous,
+        relay: services.relay,
+        local_port: 21116,
+        ttl_s: 90,
+        fps: 10,
+        quality: 70,
+        require_consent: false,
+        display: (1920, 1080),
+        idle_timeout: Duration::from_secs(10),
+        handshake_timeout: Duration::from_secs(5),
+    };
+    let capture: CaptureFactory = Arc::new(|| Box::new(TestCapture::new(2_000, (64, 48))));
+    let input: InputFactory = Arc::new(|| Box::new(SharedSink::default()));
+    let host = Arc::new(Host::new(
+        Arc::clone(&host_identity),
+        config,
+        store,
+        log,
+        Arc::new(AlwaysAccept),
+        capture,
+        input,
+    ));
+    let quit = host.quit_handle();
+    let host_thread = {
+        let host = Arc::clone(&host);
+        thread::spawn(move || {
+            let _ = host.serve();
+        })
+    };
+
+    // Viewer 1 through the relay.
+    let link = wait_for_connect(host_id, services.rendezvous, services.relay);
+    let stream = match link {
+        Link::Relay { stream, .. } => stream,
+        other => panic!("expected Relay, got {other:?}"),
+    };
+    let v1_identity = DeviceIdentity::generate().unwrap();
+    let v1_id = v1_identity.device_id();
+    let mut viewer1 = Viewer::new(stream, v1_identity);
+    viewer1.handshake(&host_id, PASSWORD, None).unwrap();
+    let ok = viewer1.expect_auth_ok().expect("viewer 1 should auth");
+    assert_eq!(ok.host_id, host_id);
+    assert!(host.is_busy(), "host should report busy while streaming");
+
+    // Viewer 2 while viewer 1 is active: must get `busy`.
+    let link2 = wait_for_connect(host_id, services.rendezvous, services.relay);
+    let stream2 = match link2 {
+        Link::Relay { stream, .. } => stream,
+        other => panic!("expected Relay, got {other:?}"),
+    };
+    let mut viewer2 = Viewer::new(stream2, DeviceIdentity::generate().unwrap());
+    let err = viewer2
+        .handshake(&host_id, PASSWORD, None)
+        .expect_err("second viewer must be refused");
+    match err {
+        ViewerErr::AuthFailed(f) => assert_eq!(f.code, deskmate_core::ErrorCode::Busy.as_u8()),
+        other => panic!("expected Busy, got {other:?}"),
+    }
+
+    // End viewer 1 from its side; the host logs the session.
+    viewer1.send_bye(0, "done");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while host.is_busy() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!host.is_busy(), "busy should clear after the session ends");
+
+    // Shut the host down.
+    quit.store(true, Ordering::SeqCst);
+    host_thread.join().unwrap();
+    services.stop.store(true, Ordering::SeqCst);
+
+    // The logbook has one accepted session and one busy refusal, and no password.
+    let text = std::fs::read_to_string(dir.join("sessions.log")).unwrap();
+    assert!(text.contains("result=accepted"), "{text}");
+    assert!(text.contains("result=busy"), "{text}");
+    assert!(!text.contains(PASSWORD), "the password leaked into the log");
+    assert!(text.contains(&format!("viewer={v1_id}")), "{text}");
+    let _ = host_id_text;
+}

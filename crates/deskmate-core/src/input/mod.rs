@@ -191,6 +191,12 @@ pub trait InputSink {
     fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError>;
 }
 
+impl<T: InputSink + ?Sized> InputSink for Box<T> {
+    fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError> {
+        (**self).send(event)
+    }
+}
+
 /// A sink that records instead of injecting — the test hook the acceptance
 /// criteria ask for ("direkam lewat test hook, bukan dengan mata").
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

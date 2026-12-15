@@ -1,0 +1,28 @@
+[package]
+name = "deskmate-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "deskmate_host"
+path = "src/lib.rs"
+
+[[bin]]
+name = "deskmate-host"
+path = "src/main.rs"
+
+[dependencies]
+deskmate-core = { path = "../deskmate-core" }
+# F1-12: log lines for the host (ID, sessions, errors).
+log = "0.4.35"
+# F1-12: the binary's log backend.
+env_logger = "0.11.13"
+# F1-12: non-zero session ids (AUTH_CHALLENGE.session_id).
+getrandom = "0.4.4"
+
+[dev-dependencies]
+# F1-12 tests park the host against a real relay + rendezvous, in-process.
+deskmate-server = { path = "../deskmate-server" }
+# F1-12 tests: opt-in debug logging via RUST_LOG.
+env_logger = "0.11.13"

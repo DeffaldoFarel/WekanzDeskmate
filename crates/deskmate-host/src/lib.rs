@@ -1,0 +1,27 @@
+//! `deskmate-host` — the host side of Wekanz Deskmate (F1-12).
+//!
+//! * [`host`] — registration, relay parking, one session at a time, Stop/Quit.
+//! * [`session`] — one viewer's whole life: Noise, SPAKE2, consent, stream, BYE.
+//! * [`rendezvous`] — the host's `REGISTER` + heartbeat.
+//! * [`logbook`] — the session log (never a secret).
+//!
+//! The headless engine (this crate, F1-12a) is platform independent; the Win32
+//! window/tray and the real capture/input sources are wired in F1-12b.
+
+pub mod capture;
+pub mod host;
+pub mod logbook;
+pub mod rendezvous;
+pub mod session;
+
+pub use capture::DxgiSource;
+pub use host::{CaptureFactory, Host, HostConfig, InputFactory};
+pub use logbook::{SessionEntry, SessionLog};
+pub use rendezvous::{Heartbeat, RdvError, RendezvousClient};
+pub use session::{
+    AlwaysAccept, AlwaysDeny, ConsentPrompt, EndedBy, FrameSource, SessionDeps, SessionOutcome,
+    run_session,
+};
+
+/// Crate version, from the package metadata.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");

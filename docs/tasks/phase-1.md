@@ -285,22 +285,47 @@ Jalur kritis: F1-1 → F1-2 → F1-3 → F1-4 → F1-5 → F1-6/7/8 → F1-9/10/
   - Saat `BYE`, semua modifier yang tertahan di-release (test).
 - **Catatan:** membutuhkan sesi desktop interaktif; test headless cukup untuk map dan event construction; verifikasi nyata di F1-14.
 
-## F1-12 — Host Windows: aplikasi
+## F1-12a — Host Windows: mesin sesi (headless) ✅ (sudah dikerjakan)
 
-- **Tujuan:** host yang bisa dipakai: ID tampil, password di-set, unattended, satu sesi, stop darurat, tray + autostart.
-- **File tersentuh:** `crates/deskmate-host/src/*` (crate baru di workspace), `Cargo.toml` workspace.
-- **Implementasi:**
-  - UI minimal: **sebelum Flutter (Fase 2)** — window Win32 native (atau tray + dialog). Tampilkan ID 9 digit, status, tombol Set Password / Stop / Quit.
-  - Alur `AUTH_CHALLENGE` → `password_only` / `password+consent` / `consent_only`; `CONSENT_REQUEST` menampilkan dialog Terima/Tolak 30 s.
-  - Satu sesi aktif (H-6 `busy`); `Stop` lokal → `BYE{rejected}` < 1 s (H-8).
-  - Tray icon + `Start with Windows` (registry HKCU Run) (H-9); log sesi masuk (waktu, ID remote, hasil) (H-5); autostart.
-  - Lock screen: jalankan di sesi user; lihat F1-14 untuk uji.
-- **Acceptance criteria:**
-  - Tanpa sentuhan di host: password benar → sesi terbentuk (mode `password_only`).
-  - Klik Stop → koneksi viewer putus < 1 s; viewer dapat `BYE{rejected}`.
-  - Koneksi kedua → `busy`.
-  - Restart host → ID sama; password tetap (dari DPAPI); tray hidup lagi.
-  - Log tidak memuat password/plaintext payload (grep test).
+- **Hasil (crate baru `deskmate-host`, lib + bin `deskmate-host`):**
+  - `src/session.rs` — `run_session(stream, deps, stop)` / `run_session_with(stream, rx, reader, deps, stop)`: Noise XX responder → SPAKE2 host → key confirmation (§4.1) → [consent] → `AUTH_OK` → `VIDEO_CONFIG` + `VIDEO_FRAME` ⇄ `INPUT_*`, `VIDEO_FEEDBACK` (→ `QualityController` → `capture.set_quality`), `KEYFRAME_REQUEST` (`KeyframeGate`), `PING/PONG` → `BYE`. Konstanta §10 dipakai apa adanya (`HANDSHAKE_STEP_TIMEOUT` 10 s, `CONSENT_TIMEOUT` 30 s, `IDLE_TIMEOUT` 30 s, `PING_INTERVAL` 5 s). `SessionOutcome::{Accepted, AuthFailed, Busy, Rejected, VersionMismatch, Closed}` + `EndedBy::{ViewerBye, HostStopped, IdleTimeout, Closed}`. `FrameSource` + `ConsentPrompt` (`AlwaysAccept`/`AlwaysDeny`) + `SessionDeps`.
+  - `src/host.rs` — `Host` + `HostConfig`: `serve()` = register → heartbeat thread → loop `park_once()` (TCP ke relay, `REGISTER` bertanda tangan, tunggu `REGISTER_OK` + `RELAY_ATTACH`) → `spawn_session` → **langsung parkir lagi** supaya viewer kedua sampai ke host dan dapat `busy` (bukan `PEER_OFFLINE`). `stop_handle()`/`quit_handle()`, `is_busy()`, `has_password()`. Satu sesi aktif (H-6) via `AtomicBool` + `was_busy`.
+  - `src/rendezvous.rs` — `RendezvousClient::register` (UDP, `REGISTER` bertanda tangan, retry, `ERROR` → `Rejected`), `Heartbeat::spawn/stop` (re-register tiap `heartbeat_s`, berhenti < 2 s).
+  - `src/logbook.rs` — `SessionLog` + `SessionEntry` (baris `ts=… viewer=… client=… result=… detail=…`, newline di-sanitize, detail di-clip 200 B; API tidak pernah menerima password) (H-5).
+  - `src/capture.rs` — `DxgiSource` (bungkus `DxgiCapture` F1-9 ke `FrameSource`, `#[cfg(windows)]`), `FailedSource`.
+  - `src/main.rs` — CLI: `--id`, `--set-password <pw>`, `--clear-password`, `--rendezvous`, `--relay`, `--fps`, `--quality`, `--consent`, `--local-port`, `--log-file`, `--version`, `-h`. Dipakai: `--id` → `104678989` di mesin ini.
+- **Keputusan yang diambil (dan alasannya):**
+  - **Penolakan sebelum SPAKE2** (`busy`, `rate_limited`, tanpa password) dikirim sebagai **frame `AUTH_FAILED` polos** (msg_type 0x0105, flags 0) lalu tutup — bukan payload m2, karena m2 hanya boleh `postcard(AuthChallenge)` (postcard positional: `AuthFailed` 4 byte tidak bisa dibedakan dari `AuthChallenge`). Tidak ada rahasia di frame itu (code, attempts_left, lockout_s). Ditulis di `docs/protocol.md` §4.2a.
+  - **Rate limiter di-key oleh HOST id**, bukan viewer id: lockout melindungi host dari penebakan password walau penyerang ganti-ganti identitas viewer (5 percobaan gagal → `Locked{60}`).
+  - **Tanpa password set → host menolak** (`AUTH_FAILED{auth_failed, attempts_left 0}`); `consent_only` belum punya definisi kunci sesi di protokol (v1) → ditunda, UI menyuruh set password.
+  - `AUTH_OK`, `CONSENT_*` dan `AUTH_FAILED` setelah `AUTH_RESPONSE` dikirim terenkripsi transport (flags bit0=1); `docs/protocol.md` §4 diberi catatan.
+  - Modul host (session/host/rendezvous/logbook) **tidak** bergantung pada Win32: UI/tray datang di F1-12b, injeksi input lewat trait `InputSink` yang sudah ada.
+- **Tiga bug nyata yang ketemu saat test (penting untuk viewer F1-13):**
+  - **Noise XX: responder baru tahu static key inisiator di m3.** `remote_static()` masih `None` setelah m1; pengecekan `x25519_public_from_ed25519(HELLO.viewer_pubkey)` harus dilakukan setelah `read(AUTH_RESPONSE)` (bukan setelah HELLO) — kalau tidak, semua viewer ditolak `AUTH_FAILED`.
+  - **Mutex RateLimiter dipegang sepanjang sesi** → thread sesi kedua (busy) blocking selamanya dan tidak pernah mengirim `AUTH_FAILED{busy}`. Sekarang limiter di-`Arc<Mutex<…>>` dan dikunci per pemakaian.
+  - **Windows: `shutdown()` tidak membangunkan thread lain yang terblokir di `recv` pada handle klon** → `join()` reader menggantung (5 s di test!). Reader sekarang parser inkremental: `read` dengan timeout 100 ms + `Incoming::Idle`, dan kanal (receiver drop) jadi sinyal berhenti. Plus grace 25 ms sebelum menutup socket setelah frame penolakan (RST Windows bisa membuang write terakhir kalau ada byte inbound yang belum dibaca).
+- **Bukti (12 test integrasi `tests/session.rs` + 9 unit, viewer uji dari primitif core):**
+  - **Sesi penuh loopback:** `AUTH_OK` (host tag terverifikasi, host_id/pubkey/display cocok) → `VIDEO_CONFIG` (codec JPEG, 64×48, fps 10) → frame dirakit utuh 3000 byte → `PING` dijawab `PONG` (nonce & ts kembali) → `INPUT_TEXT "Hello, Deskmate!"` tercatat di sink → `BYE` → outcome `Accepted{auth_mode PASSWORD_ONLY, ended ViewerBye(0)}`.
+  - **Password salah:** `AUTH_FAILED{auth_failed, attempts_left 4, lockout_s 0}`. **5× salah + yang ke-6:** percobaan 1–4 `auth_failed`, ke-5 `rate_limited` (lockout 60 s), koneksi ke-6 ditolak di `check()` sebelum SPAKE2.
+  - **Busy:** `AUTH_FAILED{busy, attempts_left 0}`.
+  - **Stop lokal:** viewer menerima `BYE{rejected}` dalam **4.7 / 8.5 / 12.1 ms** (3 kali jalan; budget 1 s).
+  - **Idle:** sesi tanpa pesan → `BYE{timeout}` setelah idle budget.
+  - **Consent:** `AlwaysDeny` → `CONSENT_REQUEST` + `CONSENT_RESPONSE{denied}` + `AUTH_FAILED{rejected}` → outcome `Rejected`; `AlwaysAccept` → sesi `PASSWORD_CONSENT` jalan.
+  - **Versi beda:** `HELLO{proto 2..3}` → frame `ERROR{version_mismatch}` sebelum auth apa pun → outcome `VersionMismatch`.
+  - **Relay nyata (relay + rendezvous in-process dari lib `deskmate-server`):** host parkir → viewer 1 lewat `connect(force_relay)` → `AUTH_OK` + `host.is_busy()` → `host.parked` lagi → viewer 2 → `AUTH_FAILED{busy}` → viewer 1 `BYE` → `is_busy()` kembali false → logbook berisi `result=accepted` + `result=busy`, viewer id viewer 1, dan **tidak** memuat password.
+  - **Logbook:** round-trip baris, append lintas handle (restart), newline tidak bisa memecah format, detail di-clip 200 B.
+- **Verifikasi:** `cargo test --workspace` → **290 core + 9 host lib + 12 host session + 41 server lib + 10 server bin + 4 e2e = 366 lulus**; clippy `-D warnings` + fmt bersih.
+- **Belum (sengaja, F1-12b):** window Win32 native (ID besar, status, tombol Set Password / Stop / Quit), tray icon + menu, dialog consent 30 s (sekarang `AlwaysAccept`/`AlwaysDeny`), `Start with Windows` (registry HKCU Run). Autostart + tray belum diuji; `--id`/`--set-password` sudah jalan lewat CLI.
+- **Catatan untuk F1-13 (viewer):** setelah `AUTH_RESPONSE`, viewer langsung `hs.finish()` → `Transport`; `AUTH_OK`, `CONSENT_*`, `AUTH_FAILED` dan semua pesan sesi di-`decrypt` dengan transport. `key_confirm_host` mencakup `HELLO‖AUTH_CHALLENGE‖AUTH_RESPONSE` (payload envelope ketiganya). Frame `AUTH_FAILED` **polos** (flags 0) bisa datang sebelum `AUTH_CHALLENGE` untuk busy/rate-limit/tanpa-password.
+
+- **Tujuan (asli):** host yang bisa dipakai: ID tampil, password di-set, unattended, satu sesi, stop darurat, tray + autostart.
+
+## F1-12b — Host Windows: UI Win32 + tray + autostart (belum)
+
+- **Tujuan:** bungkus `deskmate_host::Host` dengan UI yang bisa dipakai manusia: window native (ID 9 digit, status, tombol Set Password / Stop / Quit), tray icon, dialog consent 30 s (`ConsentPrompt`), `Start with Windows`.
+- **File tersentuh:** `crates/deskmate-host/src/ui/*` (`#[cfg(windows)]`), `autostart.rs` (registry HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run), `main.rs` (mode GUI).
+- **Implementasi:** window `CreateWindowExW` + label ID + 3 tombol (atau tray + menu); `ConsentPrompt` → `MessageBox`/`TaskDialogIndirect` dengan timeout 30 s (timer → deny); tray via `Shell_NotifyIconW` (`WM_APP` callback); autostart = tulis/hapus nilai registry `WekanzDeskmate` = path exe; status dari `Host::is_busy`/`has_password` via timer UI.
+- **Acceptance criteria:** window menampilkan ID yang sama dengan `--id`; Set Password menulis store DPAPI; tombol Stop memutus sesi < 1 s; dialog consent muncul saat `require_consent` dan habis waktu 30 s → deny; tray hidup setelah restart; `Start with Windows` menulis/menghapus nilai HKCU Run.
 
 ## F1-13 — Viewer Windows (tanpa Flutter)
 
