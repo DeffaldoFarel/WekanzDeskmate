@@ -17,3 +17,9 @@
      Kursor juga belum digambar di layar seperti itu.
   2. Kursor hilang dari gambar saat isi layar berubah tanpa gerakan mouse
      (semua layar): posisi dari DXGI hanya berlaku bila `LastMouseUpdateTime` ≠ 0.
+- **MM-5, sebagian (2026-12-17):** lewat VPS asli, host rilis + viewer CLI 6 detik
+  per layar: `--display 1` 73 frame (12,1 fps), `--display 2` 88 frame (14,6 fps),
+  0 fragmen dibuang; `--display 3` ditolak (`the host has 2 display(s), not 3`).
+  Resolusi penuh, jadi fps dibatasi jaringan. APK debug terpasang di HP.
+- **MM-5, belum diuji:** tombol layar dan klik dari HP fisik, kunci/buka PC saat
+  layar kedua dipilih, dan mencabut kabel monitor (baru lewat tes otomatis).

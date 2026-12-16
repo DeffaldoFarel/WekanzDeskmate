@@ -18,7 +18,7 @@
     tidak berubah sehingga kualitas maksimum tetap tersedia saat diminta.
   - Negatif: `ALL_MSG_TYPES` 28 → 29, dokumen protokol §3.2/§5.4b
     diperbarui; downscale menambah beban CPU host ~beberapa ms per frame;
-    rotasi layar non-0 melewati jalur composite cursor (belum didukung).
+    rotasi layar non-0 melewati jalur composite cursor (didukung sejak MM-2, ADR-0007).
   - Mitigasi: tes unit `scale_bgra` (warna solid, salinan 1:1, rata-rata
     bilinear), `scaled_size` (rasio aspek, genap), dan tes integrasi host
     `video_options_resizes_the_stream` (minta 1280 → frame berikutnya 1280×720
