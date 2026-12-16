@@ -39,14 +39,23 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
   double _fracX = 0;
   double _fracY = 0;
   double _scrollAcc = 0;
-  bool _moved = false;
+
+  // Tap detection runs on raw pointer events (a Listener takes no part in the
+  // gesture arena, so it cannot steal or lose against the drag/scroll
+  // recognizers): one finger, little travel, short contact, never two fingers.
+  int _pointers = 0;
+  bool _multiTouch = false;
+  Offset _downAt = Offset.zero;
+  Duration _downTime = Duration.zero;
+  double _travel = 0;
+  static const double _tapSlop = 14;
+  static const Duration _tapMax = Duration(milliseconds: 350);
 
   /// Pixels on the host per gesture pixel.
   @visibleForTesting
   double get gain => widget.hostWidth > 0 ? widget.hostWidth / _width : 1.0;
 
   void _onScaleStart(ScaleStartDetails details) {
-    _moved = false;
   }
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
@@ -61,7 +70,6 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
       }
       return;
     }
-    _moved = true;
     _fracX += details.focalPointDelta.dx * gain;
     _fracY += details.focalPointDelta.dy * gain;
     final dx = _fracX.truncate();
@@ -73,12 +81,39 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
   }
 
   void _onScaleEnd(ScaleEndDetails details) {
-    if (!_moved && details.pointerCount == 0) {
-      // Tap: click at the pointer's current position.
+    _scrollAcc = 0;
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    _pointers++;
+    if (_pointers > 1) _multiTouch = true;
+    if (_pointers == 1) {
+      _multiTouch = false;
+      _downAt = e.position;
+      _downTime = e.timeStamp;
+      _travel = 0;
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (_pointers == 1) {
+      final d = (e.position - _downAt).distance;
+      if (d > _travel) _travel = d;
+    }
+  }
+
+  void _onPointerEnd(PointerEvent e, {required bool up}) {
+    final wasLast = _pointers == 1;
+    if (_pointers > 0) _pointers--;
+    if (up &&
+        wasLast &&
+        !_multiTouch &&
+        _travel <= _tapSlop &&
+        e.timeStamp - _downTime <= _tapMax) {
+      // Tap: click at the pointer current position.
       widget.onButton(true);
       widget.onButton(false);
     }
-    _scrollAcc = 0;
   }
 
   @override
@@ -90,11 +125,18 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
           children: [
             Positioned.fill(child: widget.child),
             Positioned.fill(
-              child: GestureDetector(
+              child: Listener(
                 behavior: HitTestBehavior.opaque,
-                onScaleStart: _onScaleStart,
-                onScaleUpdate: _onScaleUpdate,
-                onScaleEnd: _onScaleEnd,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: (e) => _onPointerEnd(e, up: true),
+                onPointerCancel: (e) => _onPointerEnd(e, up: false),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onScaleStart: _onScaleStart,
+                  onScaleUpdate: _onScaleUpdate,
+                  onScaleEnd: _onScaleEnd,
+                ),
               ),
             ),
           ],

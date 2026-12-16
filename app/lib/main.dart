@@ -217,10 +217,17 @@ class _ConnectPageState extends State<ConnectPage> {
     unawaited(viewer.sendMove(nx: nx, ny: ny).catchError((Object _) {}));
   }
 
+  /// Button events are chained: a tap sends press and release back to back,
+  /// and two independent async calls are not guaranteed to reach the host in
+  /// that order (a release before its press leaves the button stuck down).
+  Future<void> _buttonChain = Future<void>.value();
+
   void _sendButton(bool down) {
     final viewer = _viewer;
     if (viewer == null || _viewOnly) return;
-    unawaited(viewer.sendButton(down: down).catchError((Object _) {}));
+    _buttonChain = _buttonChain
+        .then((_) => viewer.sendButton(down: down))
+        .catchError((Object _) {});
   }
 
   void _sendMoveRel(int dx, int dy) {

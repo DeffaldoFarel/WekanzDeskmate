@@ -59,6 +59,23 @@ void main() {
     expect(buttons, [true, false]);
   });
 
+  testWidgets(
+    'a tap with finger jitter inside the touch slop still clicks once',
+    (tester) async {
+      await pump(tester);
+      final g = await tester.startGesture(const Offset(400, 300));
+      await g.moveBy(const Offset(3, 2));
+      await tester.pump(const Duration(milliseconds: 60));
+      await g.up();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(buttons, [
+        true,
+        false,
+      ], reason: 'exactly one click, never doubled');
+    },
+  );
+
   testWidgets('two-finger drag scrolls the wheel', (tester) async {
     await pump(tester);
     final a = await tester.startGesture(const Offset(380, 260), pointer: 1);
