@@ -15,3 +15,12 @@ Bukti otomatis:
 
 Belum diuji: baca/tulis history.txt lewat channel penyimpanan Android dan
 tampilan di emulator/HP (tes widget memakai daftar yang disuntikkan).
+
+Uji di HP fisik (2026-12-16, SM-S948B, Android 17, arm64, build debug via adb):
+  - Pasang `adb install -r`: data lama utuh; layar menampilkan Riwayat dengan
+    "104 678 989" hasil migrasi dari last_host.txt, kolom ID terisi otomatis.
+  - Connect ke host Windows lewat VPS: sessions.log host mencatat
+    `result=accepted detail=password_only / bye 0` (22:16).
+  - Setelah sesi: files/history.txt (10 byte) berisi `104678989`, tanpa duplikat;
+    layar kembali dengan satu entri Riwayat. Tidak ada password di berkas.
+Belum dicoba di HP: ketuk entri riwayat dan tombol X (hanya di tes widget).

@@ -65,5 +65,5 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] `app/lib/src/host_history.dart`: model (maks 5, terbaru dulu, tanpa duplikat) + widget daftar.
 - [x] `main.dart`: history.txt, migrasi dari last_host.txt, ketuk mengisi ID, X menghapus.
 - [x] 9 test Dart; `flutter analyze` bersih.
-- [ ] Belum: dicoba di emulator/HP (penyimpanan lewat channel Android).
+- [x] Dicoba di HP fisik: migrasi, connect, history.txt tertulis (ketuk/X belum).
 - [ ] Belum: APK release baru (`dist/` masih build lama).
