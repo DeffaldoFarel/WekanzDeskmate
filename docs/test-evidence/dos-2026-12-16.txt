@@ -1,0 +1,24 @@
+Definition of Success (PRD §10) — uji ulang 2026-12-16
+Build: dist/deskmate-host.exe (release, server 43.129.52.52 + pubkey ter-pin) + deskmate-viewer release.
+Host uji terisolasi (APPDATA sementara, ID 513427181, password acak) agar host asli pemilik tidak tersentuh;
+semua lewat server VPS sungguhan (jalur "relay"), satu PC (host dan viewer di mesin yang sama, lewat internet).
+
+1. Connect ID+password, unattended, tanpa dialog persetujuan:   LULUS (satu PC; dua mesin LAN belum)
+   sesi terbuka tanpa dialog; sessions.log: result=accepted detail=password_only
+2. >= 24 fps:                                                     LULUS
+   2560x1440, 360 frame/13,1 s, fps rata 27,5 (WAN via relay), 40.712 fragmen, 0 dibuang.
+   Catatan: latensi p95 ~1,0 s karena uplink ~29 Mbit/s jenuh pada 2K (MJPEG); lihat f2-13-latency.txt.
+   Input keyboard/mouse terbukti di F1-14 (f1-14-input-field.txt).
+3. Layar terkunci:                                                SEBAGIAN
+   capture lock screen via helper SYSTEM terbukti (f1-14b-lock-capture.txt, 89 frame). Mengetik
+   password Windows dari viewer sampai desktop terbuka BELUM diuji (butuh izin pemilik).
+4. Relay saat P2P gagal (NAT simetris):                           SEBAGIAN
+   jalur relay terbukti lewat WAN (di atas) dan lewat tes force-relay; NAT simetris sungguhan
+   tidak bisa dibuat di mesin ini.
+5. Password salah ditolak + rate limit:                           LULUS (WAN)
+   salah #1-#4: auth_failed, sisa 4/3/2/1; #5 dan #6: rate_limited 60 s; password BENAR saat
+   terkunci: tetap rate_limited; setelah 62 s: diterima.
+6. Tidak ada plaintext di log server:                             LULUS lokal, VPS belum diperiksa
+   f1-14-server-grep.txt (server lokal). Log server VPS tidak bisa dibaca dari sini (perlu ssh pemilik).
+7. Stop dari host < 1 detik:                                      LULUS
+   tes local_stop...: BYE tiba di viewer 10,8 ms; uji jendela nyata F1-14: 43-73 ms.
