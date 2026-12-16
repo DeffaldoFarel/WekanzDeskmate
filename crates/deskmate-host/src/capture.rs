@@ -125,6 +125,9 @@ mod windows_hybrid {
 
     use crate::session::FrameSource;
 
+    /// How often a timing-out helper is double-checked against the normal desktop.
+    const PROBE_EVERY: Duration = Duration::from_millis(400);
+
     /// Pixel size parsed from a JPEG SOF segment (helper frames carry no
     /// explicit dimensions on the wire).
     fn jpeg_size(jpeg: &[u8]) -> Option<(u16, u16)> {
@@ -202,6 +205,34 @@ mod windows_hybrid {
             if let Some(handle) = self.handle.take() {
                 handle.stop();
             }
+        }
+    }
+
+    /// What the hybrid wrappers need from the secure-desktop side. The real
+    /// implementation is [`HelperBridge`]; tests plug in a fake.
+    pub trait SecureDesktop: Send {
+        fn frame(&self) -> Result<HelperReply, String>;
+        fn input(&self, events: &[InjectedEvent]) -> Result<(), String>;
+        fn is_active(&self) -> bool;
+        fn set_active(&self, active: bool);
+        fn size(&self) -> (u16, u16);
+    }
+
+    impl SecureDesktop for HelperBridge {
+        fn frame(&self) -> Result<HelperReply, String> {
+            HelperBridge::frame(self)
+        }
+        fn input(&self, events: &[InjectedEvent]) -> Result<(), String> {
+            HelperBridge::input(self, events)
+        }
+        fn is_active(&self) -> bool {
+            HelperBridge::is_active(self)
+        }
+        fn set_active(&self, active: bool) {
+            HelperBridge::set_active(self, active)
+        }
+        fn size(&self) -> (u16, u16) {
+            HelperBridge::size(self)
         }
     }
 
@@ -390,17 +421,35 @@ mod windows_hybrid {
     /// FrameSource: local DXGI normally, SYSTEM helper on AccessLost.
     pub struct HybridCapture {
         local: Box<dyn FrameSource + Send>,
-        bridge: HelperBridge,
+        bridge: Box<dyn SecureDesktop>,
         helper_active: bool,
+        last_probe: Option<Instant>,
     }
 
     impl HybridCapture {
-        pub fn new(local: Box<dyn FrameSource + Send>, bridge: HelperBridge) -> HybridCapture {
+        pub fn new(
+            local: Box<dyn FrameSource + Send>,
+            bridge: impl SecureDesktop + 'static,
+        ) -> HybridCapture {
             HybridCapture {
                 local,
-                bridge,
+                bridge: Box::new(bridge),
                 helper_active: false,
+                last_probe: None,
             }
+        }
+
+        /// True at most once per [`PROBE_EVERY`].
+        fn probe_due(&mut self) -> bool {
+            let now = Instant::now();
+            if self
+                .last_probe
+                .is_some_and(|t| now.duration_since(t) < PROBE_EVERY)
+            {
+                return false;
+            }
+            self.last_probe = Some(now);
+            true
         }
 
         fn helper_frame(&self, seq: u32, jpeg: Vec<u8>) -> Frame {
@@ -427,6 +476,18 @@ mod windows_hybrid {
                     }
                     Ok(HelperReply::Timeout) => {
                         self.helper_active = true;
+                        // A static lock screen times out, and so does a secure
+                        // desktop that is gone (the user unlocked): the helper
+                        // would say "nothing changed" forever and the viewer
+                        // would stay black. Now and then ask the local capture;
+                        // it only yields a frame on the normal desktop.
+                        if self.probe_due() {
+                            if let Ok(frame) = self.local.next_frame() {
+                                self.helper_active = false;
+                                self.bridge.set_active(false);
+                                return Ok(frame);
+                            }
+                        }
                         return Err(CaptureError::Timeout);
                     }
                     Err(e) => {
@@ -486,30 +547,30 @@ mod windows_hybrid {
     /// InputSink: local SendInput normally, SYSTEM helper while locked.
     pub struct HybridInput {
         local: Box<dyn InputSink + Send>,
-        bridge: HelperBridge,
-        locked: bool,
+        bridge: Box<dyn SecureDesktop>,
     }
 
     impl HybridInput {
-        pub fn new(local: Box<dyn InputSink + Send>, bridge: HelperBridge) -> HybridInput {
+        pub fn new(
+            local: Box<dyn InputSink + Send>,
+            bridge: impl SecureDesktop + 'static,
+        ) -> HybridInput {
             HybridInput {
                 local,
-                bridge,
-                locked: false,
+                bridge: Box::new(bridge),
             }
         }
     }
 
     impl InputSink for HybridInput {
         fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError> {
-            if self.locked || self.bridge.is_active() {
+            // Route by what the capture side last saw, never by a flag of our
+            // own: after an unlock the capture flips back to the normal desktop
+            // and input must follow it.
+            if self.bridge.is_active() {
                 return match self.bridge.input(std::slice::from_ref(event)) {
-                    Ok(()) => {
-                        self.locked = true;
-                        Ok(())
-                    }
+                    Ok(()) => Ok(()),
                     Err(e) => {
-                        self.locked = false;
                         self.bridge.set_active(false);
                         Err(InputError::Sink(format!(
                             "secure-desktop input unavailable: {e}"
@@ -518,13 +579,10 @@ mod windows_hybrid {
                 };
             }
             match self.local.send(event) {
-                Ok(()) => {
-                    self.locked = false;
-                    Ok(())
-                }
+                Ok(()) => Ok(()),
                 Err(e) => match self.bridge.input(std::slice::from_ref(event)) {
                     Ok(()) => {
-                        self.locked = true;
+                        self.bridge.set_active(true);
                         Ok(())
                     }
                     Err(helper_error) => {
@@ -535,6 +593,153 @@ mod windows_hybrid {
                     }
                 },
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        /// The secure-desktop side, scripted: `locked` decides whether it
+        /// has a (one-off) frame or just reports "nothing changed".
+        #[derive(Clone, Default)]
+        struct FakeSecure {
+            active: Arc<AtomicBool>,
+            has_frame: Arc<AtomicBool>,
+            input_calls: Arc<AtomicUsize>,
+        }
+
+        impl SecureDesktop for FakeSecure {
+            fn frame(&self) -> Result<HelperReply, String> {
+                self.active.store(true, SeqCst);
+                if self.has_frame.swap(false, SeqCst) {
+                    Ok(HelperReply::Frame {
+                        seq: 1,
+                        jpeg: vec![0xFF, 0xD8],
+                    })
+                } else {
+                    // A static lock screen, or a secure desktop that is gone:
+                    // indistinguishable from here.
+                    Ok(HelperReply::Timeout)
+                }
+            }
+            fn input(&self, _events: &[InjectedEvent]) -> Result<(), String> {
+                self.input_calls.fetch_add(1, SeqCst);
+                Ok(())
+            }
+            fn is_active(&self) -> bool {
+                self.active.load(SeqCst)
+            }
+            fn set_active(&self, active: bool) {
+                self.active.store(active, SeqCst);
+            }
+            fn size(&self) -> (u16, u16) {
+                (64, 48)
+            }
+        }
+
+        /// The normal desktop: no frames (access lost) while the PC is locked.
+        struct FakeLocal {
+            unlocked: Arc<AtomicBool>,
+        }
+
+        impl FrameSource for FakeLocal {
+            fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+                if self.unlocked.load(SeqCst) {
+                    Ok(Frame {
+                        data: vec![1, 2, 3],
+                        width: 64,
+                        height: 48,
+                        ts_us: 0,
+                        codec: codec::JPEG,
+                        keyframe: true,
+                        frame_seq: 7,
+                    })
+                } else {
+                    Err(CaptureError::Unavailable("access lost".to_owned()))
+                }
+            }
+            fn size(&self) -> (u16, u16) {
+                (64, 48)
+            }
+        }
+
+        struct FakeInput {
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl InputSink for FakeInput {
+            fn send(&mut self, _event: &InjectedEvent) -> Result<(), InputError> {
+                self.calls.fetch_add(1, SeqCst);
+                Ok(())
+            }
+        }
+
+        fn click() -> InjectedEvent {
+            InjectedEvent::MouseMoveAbs { x: 1, y: 1 }
+        }
+
+        #[test]
+        fn the_viewer_gets_the_normal_desktop_back_after_an_unlock() {
+            let secure = FakeSecure::default();
+            let unlocked = Arc::new(AtomicBool::new(false));
+            let mut cap = HybridCapture::new(
+                Box::new(FakeLocal {
+                    unlocked: Arc::clone(&unlocked),
+                }),
+                secure.clone(),
+            );
+
+            // Locked: the helper delivers the lock screen, then goes quiet.
+            secure.has_frame.store(true, SeqCst);
+            assert_eq!(cap.next_frame().unwrap().data, vec![0xFF, 0xD8]);
+            for _ in 0..3 {
+                assert!(
+                    matches!(cap.next_frame(), Err(CaptureError::Timeout)),
+                    "a static lock screen stays on the helper"
+                );
+                std::thread::sleep(PROBE_EVERY + Duration::from_millis(20));
+            }
+            assert!(secure.is_active());
+
+            // The user unlocks at the PC. The helper only says "nothing
+            // changed"; the stream must still come back on its own.
+            unlocked.store(true, SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let frame = loop {
+                match cap.next_frame() {
+                    Ok(f) => break f,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(50))
+                    }
+                    Err(e) => panic!("still black 2 s after the unlock: {e}"),
+                }
+            };
+            assert_eq!(frame.data, vec![1, 2, 3], "the normal desktop is back");
+            assert!(!secure.is_active(), "the helper is no longer the source");
+        }
+
+        #[test]
+        fn input_follows_the_desktop_the_capture_is_on() {
+            let secure = FakeSecure::default();
+            let local_calls = Arc::new(AtomicUsize::new(0));
+            let mut input = HybridInput::new(
+                Box::new(FakeInput {
+                    calls: Arc::clone(&local_calls),
+                }),
+                secure.clone(),
+            );
+
+            secure.set_active(true); // locked
+            input.send(&click()).unwrap();
+            assert_eq!(secure.input_calls.load(SeqCst), 1);
+            assert_eq!(local_calls.load(SeqCst), 0);
+
+            secure.set_active(false); // unlocked again
+            input.send(&click()).unwrap();
+            assert_eq!(local_calls.load(SeqCst), 1, "back on the normal desktop");
+            assert_eq!(secure.input_calls.load(SeqCst), 1);
         }
     }
 }

@@ -99,3 +99,11 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - `dist/WekanzDeskmate-0.1.0-release.apk`: release, ditandatangani v2 (apksigner OK; kunci debug, seperti build rilis sebelumnya), `.so` memuat server+pubkey, kartu "This device", pesan penolakan netral.
 - Diverifikasi end-to-end: APK release terpasang di HP fisik -> terhubung ke host baru lewat VPS (sessions.log: accepted), lencana "Remote control active" muncul di layar PC selama sesi.
 - Catatan: APK masih bertanda tangan kunci debug; untuk distribusi sungguhan perlu keystore rilis.
+
+# Bugfix: layar hitam setelah Win+L + unlock (2026-12-16)
+
+Laporan pemilik: saat sesi Android berjalan lalu Win+L, tampilan di HP menjadi hitam dan tetap hitam walau PC sudah di-unlock.
+- **Sebab:** setelah helper SYSTEM mengambil alih (layar kunci), `HybridCapture` hanya bertanya ke helper. Helper memakai DXGI yang hanya melapor saat ada perubahan, jadi setelah unlock ia terus menjawab "Timeout" (tak ada perubahan) dan host tidak pernah kembali ke capture desktop biasa.
+- **Perbaikan (`capture.rs`):** tiap 400 ms saat helper Timeout, host mencoba capture lokal; bila menghasilkan frame (desktop biasa kembali) host berpindah kembali. Routing input kini mengikuti state capture (tanpa flag `locked` yang menempel). Dibuat trait `SecureDesktop` agar bisa diuji dengan tiruan.
+- **Tes:** `the_viewer_gets_the_normal_desktop_back_after_an_unlock` (gagal tanpa perbaikan: "still black 2 s after the unlock"; lulus dengan perbaikan), `input_follows_the_desktop_the_capture_is_on`.
+- [ ] Belum diverifikasi di mesin nyata (butuh host ter-elevasi + Win+L dan unlock oleh pemilik).
