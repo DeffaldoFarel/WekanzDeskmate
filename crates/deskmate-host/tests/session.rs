@@ -23,7 +23,7 @@ use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
 use deskmate_core::protocol::msg::{
     AuthFailed, AuthOk, AuthResponse, Bye, ErrorMsg, Hello, InputText, Message, Ping,
-    VideoFeedback, auth_mode, decision, msg_type,
+    VideoFeedback, ViewOnly, auth_mode, decision, msg_type,
 };
 use deskmate_core::transport::tcp::{read_frame, write_frame};
 use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
@@ -535,6 +535,75 @@ fn a_full_session_runs_over_loopback_and_records_input() {
         }
         other => panic!("expected Accepted, got {other:?}"),
     }
+}
+
+#[test]
+fn view_only_makes_the_host_ignore_input_until_cleared() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let host = start_host_with(plain_spec(Arc::clone(&host_identity), Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    // Helper: send INPUT_TEXT and wait up to a short window for it in the sink.
+    let send_text = |viewer: &mut Viewer, host: &HostSide, text: &str| -> bool {
+        let payload = Message::InputText(InputText {
+            text: text.to_owned(),
+            flags: 1,
+        })
+        .encode_payload()
+        .unwrap();
+        viewer.send_sealed(msg_type::INPUT_TEXT, &payload);
+        let want = InjectedEvent::Text(text.to_owned());
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            if host.sink.events().contains(&want) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        false
+    };
+
+    // 1. Normal: input reaches the host.
+    assert!(
+        send_text(&mut viewer, &host, "sebelum view-only"),
+        "input before view-only must reach the sink"
+    );
+
+    // 2. Turn view-only on: the host must ignore input entirely.
+    let on = Message::ViewOnly(ViewOnly { enabled: 1 })
+        .encode_payload()
+        .unwrap();
+    viewer.send_sealed(msg_type::VIEW_ONLY, &on);
+    thread::sleep(Duration::from_millis(120));
+    let before = host.sink.events().len();
+    assert!(
+        !send_text(&mut viewer, &host, "harus diabaikan"),
+        "input during view-only must not reach the sink"
+    );
+    assert_eq!(
+        host.sink.events().len(),
+        before,
+        "sink changed while view-only"
+    );
+
+    // 3. Turn it off again: input flows as before.
+    let off = Message::ViewOnly(ViewOnly { enabled: 0 })
+        .encode_payload()
+        .unwrap();
+    viewer.send_sealed(msg_type::VIEW_ONLY, &off);
+    thread::sleep(Duration::from_millis(120));
+    assert!(
+        send_text(&mut viewer, &host, "sesudah view-only"),
+        "input after view-only cleared must reach the sink"
+    );
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
 }
 
 #[test]

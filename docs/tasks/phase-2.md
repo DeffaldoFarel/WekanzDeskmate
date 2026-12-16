@@ -74,7 +74,7 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 
 - **Selesai:** `app/lib/src/trackpad_surface.dart` (`TrackpadSurface`: geser satu jari = MOVE_REL dengan gain `hostWidth/lebar surface`, tap = klik di posisi kursor, dua jari = scroll kelipatan 120); toggle mode trackpad & view-only di AppBar; chip status menampilkan `trackpad` / `lihat saja`; guard `_viewOnly` mematikan semua pengiriman input (mouse, trackpad, scroll, keyboard, tombol khusus). API Rust baru `send_move_rel` / `send_scroll` (+ `MobileViewer`, binding FRB).
 - **Bukti:** hook mouse host (hanya event injected) — mode trackpad: tap hanya `BD/BU` di posisi kursor, geser = rangkaian `M` relatif; view-only: tap + swipe = **0 byte** event, lalu normal lagi setelah dimatikan; 3 widget test trackpad lulus; `flutter analyze` bersih, 12 tes Flutter lulus, workspace Rust hijau. Detail di `docs/test-evidence/f2-7-modes.txt`.
-- **Catatan:** view-only ditegakkan di sisi viewer (app tidak mengirim input). Penolakan di sisi host sesuai kalimat PRD butuh pesan protokol baru (mis. `SET_VIEW_ONLY`) — belum dikerjakan, menunggu keputusan Kak.
+- **Catatan:** view-only ditegakkan di sisi viewer (app tidak mengirim input) **dan** di sisi host lewat pesan protokol baru `VIEW_ONLY` (`0x0404`, ADR-0004) — host mengabaikan `INPUT_MOUSE/KEY/TEXT` selama `enabled != 0`; toggle di app ikut mengirim `send_view_only`. Tes integrasi host `view_only_makes_the_host_ignore_input_until_cleared` lulus; `ALL_MSG_TYPES` 27 → 28, docs/protocol.md §3.4 + §5.9b diperbarui.
 
 ## F2-8 — Disconnect & auto-reconnect (V-9) (belum)
 

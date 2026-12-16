@@ -174,6 +174,11 @@ impl MobileViewer {
             .map_err(viewer_error)
     }
 
+    /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
+    pub fn send_view_only(&mut self, enabled: bool) -> Result<(), String> {
+        self.session.send_view_only(enabled).map_err(viewer_error)
+    }
+
     /// Send `BYE` and half-close the session.
     pub fn close(&mut self) -> Result<(), String> {
         self.session.close(0, "bye").map_err(viewer_error)
@@ -418,6 +423,8 @@ mod tests {
         viewer.send_key(0x2B, 0, true).unwrap();
         viewer.send_key(0x2B, 0, false).unwrap();
         viewer.send_combo(0x06, 0x01).unwrap();
+        viewer.send_view_only(true).unwrap();
+        viewer.send_view_only(false).unwrap();
         viewer.send_move_rel(12, -8).unwrap();
         viewer.send_scroll(-120, 0).unwrap();
 

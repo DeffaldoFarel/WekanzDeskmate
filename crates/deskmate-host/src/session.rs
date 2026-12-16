@@ -819,6 +819,7 @@ fn run_inner(
             .expect("the session takes the input sink after AUTH_OK"),
     );
     let mut gate = KeyframeGate::default();
+    let mut view_only = false;
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(deps.fps.max(1)));
     let mut next_frame_at = Instant::now();
     let mut ping_at = Instant::now() + PING_INTERVAL;
@@ -873,25 +874,39 @@ fn run_inner(
                         break EndedBy::ViewerBye(bye.code);
                     }
                     Ok(Message::InputMouse(m)) => {
-                        log::debug!(
-                            "input mouse: kind={} buttons={} x={} y={}",
-                            m.kind,
-                            m.buttons,
-                            m.x,
-                            m.y
-                        );
-                        let _ = input.on_mouse(&m);
+                        if view_only {
+                            log::debug!("input mouse ignored: view-only");
+                        } else {
+                            log::debug!(
+                                "input mouse: kind={} buttons={} x={} y={}",
+                                m.kind,
+                                m.buttons,
+                                m.x,
+                                m.y
+                            );
+                            let _ = input.on_mouse(&m);
+                        }
                     }
                     Ok(Message::InputKey(k)) => {
-                        if let Err(e) = input.on_key(&k) {
+                        if view_only {
+                            log::debug!("input key ignored: view-only");
+                        } else if let Err(e) = input.on_key(&k) {
                             log::debug!("input key ignored: {e}");
                         }
                     }
                     Ok(Message::InputText(t)) => {
-                        log::debug!("input text: {} bytes", t.text.len());
-                        if let Err(e) = input.on_text(&t) {
-                            log::debug!("input text ignored: {e}");
+                        if view_only {
+                            log::debug!("input text ignored: view-only");
+                        } else {
+                            log::debug!("input text: {} bytes", t.text.len());
+                            if let Err(e) = input.on_text(&t) {
+                                log::debug!("input text ignored: {e}");
+                            }
                         }
+                    }
+                    Ok(Message::ViewOnly(v)) => {
+                        view_only = v.enabled != 0;
+                        log::info!("viewer {viewer_id} set view_only={view_only}");
                     }
                     Ok(Message::VideoFeedback(fb)) => {
                         if let QualityChange::Lowered { quality, .. }

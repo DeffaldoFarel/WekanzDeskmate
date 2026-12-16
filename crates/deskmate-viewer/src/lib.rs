@@ -31,7 +31,7 @@ use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
     AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputKey, InputMouse, InputText, Message, Ping,
-    Pong, VideoConfig, auth_mode, decision, mouse_kind, msg_type,
+    Pong, VideoConfig, ViewOnly, auth_mode, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
@@ -828,6 +828,18 @@ impl ViewerSession {
             &down.encode_payload().map_err(protocol)?,
         )?;
         self.send_sealed(msg_type::INPUT_KEY, &up.encode_payload().map_err(protocol)?)
+    }
+
+    /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
+    /// The host applies it on receipt; no acknowledgement is sent back.
+    pub fn send_view_only(&mut self, enabled: bool) -> Result<(), ViewerError> {
+        let msg = Message::ViewOnly(ViewOnly {
+            enabled: u8::from(enabled),
+        });
+        self.send_sealed(
+            msg_type::VIEW_ONLY,
+            &msg.encode_payload().map_err(protocol)?,
+        )
     }
 
     /// Send `BYE` and half-close the stream (the host reads the BYE and closes).

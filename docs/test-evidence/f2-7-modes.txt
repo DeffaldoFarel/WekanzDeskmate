@@ -42,10 +42,19 @@ BU -854,2131
 - `cargo fmt --check` bersih, `cargo clippy -D warnings` bersih,
   `cargo test --workspace` hijau (294 + … total 390+).
 
-## Tindak lanjut yang dicatat
+## Tindak lanjut (Sudah dikerjakan 2026-12-16)
 
 V-11 di PRD berbunyi "toggle yang membuat host menolak input injection".
-Implementasi sekarang menegakkannya di sisi viewer (app tidak mengirim input
-sama sekali). Penolakan di sisi host butuh pesan protokol baru (mis.
-`SET_VIEW_ONLY 0x0404` viewer → host) + perubahan docs/protocol.md dan host
-session; belum dikerjakan karena itu perubahan protokol.
+Awalnya hanya ditegakkan di sisi viewer. Sekarang ditambahkan pesan protokol
+`VIEW_ONLY` (`0x0404`, viewer → host, terenkripsi) — lihat
+`docs/adr/0004-view-only-message.md`:
+
+- Host menyimpan flag per sesi; selama `enabled != 0` host tidak memanggil
+  input sink untuk `INPUT_MOUSE`, `INPUT_KEY`, `INPUT_TEXT` (tetap streaming
+  video dan menjawab PING).
+- Toggle view-only di app mengirim `viewer.sendViewOnly(enabled: …)`; sesi baru
+  selalu mulai dengan `_viewOnly = false` (host default input aktif).
+- Tes integrasi host `view_only_makes_the_host_ignore_input_until_cleared`
+  (session.rs): input sebelum view-only masuk ke sink; saat aktif tidak masuk;
+  setelah `enabled=0` masuk lagi. `docs/protocol.md` §3.4 + §5.9b dan
+  `ALL_MSG_TYPES` (27 → 28) diperbarui.

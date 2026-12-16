@@ -305,6 +305,7 @@ class _ConnectPageState extends State<ConnectPage> {
         _sampleBytes = 0;
         _state = SessionState.connected;
         _notice = '';
+        _viewOnly = false; // fresh host session starts with input allowed (V-11)
       });
       _enterSessionUi();
       unawaited(_pump(viewer));
@@ -416,7 +417,20 @@ class _ConnectPageState extends State<ConnectPage> {
             IconButton(
               tooltip: _viewOnly ? 'Matikan mode lihat saja' : 'Mode lihat saja',
               icon: Icon(_viewOnly ? Icons.visibility_off : Icons.visibility),
-              onPressed: () => setState(() => _viewOnly = !_viewOnly),
+              onPressed: () {
+                final next = !_viewOnly;
+                setState(() => _viewOnly = next);
+                // V-11: the host is told too, so it refuses input injection
+                // even if a stray input message arrives.
+                final viewer = _viewer;
+                if (viewer != null) {
+                  unawaited(
+                    viewer
+                        .sendViewOnly(enabled: next)
+                        .catchError((Object _) {}),
+                  );
+                }
+              },
             ),
             IconButton(
               tooltip: _showKeyBar

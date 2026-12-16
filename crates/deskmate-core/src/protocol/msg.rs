@@ -50,6 +50,8 @@ pub mod msg_type {
     pub const PING: u16 = 0x0401;
     pub const PONG: u16 = 0x0402;
     pub const BYE: u16 = 0x0403;
+    /// viewer → host: host must ignore input while enabled (V-11).
+    pub const VIEW_ONLY: u16 = 0x0404;
 
     // 0x05xx server
     pub const REGISTER: u16 = 0x0501;
@@ -66,7 +68,7 @@ pub mod msg_type {
 
 /// The full v1 `msg_type` table: `(number, name)`. The test below locks this
 /// against `docs/protocol.md` §3 — adding a message means touching both.
-pub const ALL_MSG_TYPES: [(u16, &str); 27] = [
+pub const ALL_MSG_TYPES: [(u16, &str); 28] = [
     (msg_type::HELLO, "HELLO"),
     (msg_type::AUTH_CHALLENGE, "AUTH_CHALLENGE"),
     (msg_type::AUTH_RESPONSE, "AUTH_RESPONSE"),
@@ -85,6 +87,7 @@ pub const ALL_MSG_TYPES: [(u16, &str); 27] = [
     (msg_type::PING, "PING"),
     (msg_type::PONG, "PONG"),
     (msg_type::BYE, "BYE"),
+    (msg_type::VIEW_ONLY, "VIEW_ONLY"),
     (msg_type::REGISTER, "REGISTER"),
     (msg_type::REGISTER_OK, "REGISTER_OK"),
     (msg_type::LOOKUP, "LOOKUP"),
@@ -435,6 +438,14 @@ pub struct Bye {
     pub code: u8,
     /// For logs/UI; must not contain secrets.
     pub reason_text: String,
+}
+
+/// `VIEW_ONLY` (0x0404): while `enabled != 0` the host ignores every input
+/// message from this viewer — the desktop is visible but nothing is injected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewOnly {
+    /// 0 = input allowed again, 1 = ignore input.
+    pub enabled: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -851,6 +862,7 @@ pub enum Message {
     Ping(Ping),
     Pong(Pong),
     Bye(Bye),
+    ViewOnly(ViewOnly),
     Register(Register),
     RegisterOk(RegisterOk),
     Lookup(Lookup),
@@ -916,6 +928,7 @@ impl Message {
             Message::Ping(_) => msg_type::PING,
             Message::Pong(_) => msg_type::PONG,
             Message::Bye(_) => msg_type::BYE,
+            Message::ViewOnly(_) => msg_type::VIEW_ONLY,
             Message::Register(_) => msg_type::REGISTER,
             Message::RegisterOk(_) => msg_type::REGISTER_OK,
             Message::Lookup(_) => msg_type::LOOKUP,
@@ -949,6 +962,7 @@ impl Message {
             Message::Ping(m) => encode_body(m),
             Message::Pong(m) => encode_body(m),
             Message::Bye(m) => encode_body(m),
+            Message::ViewOnly(m) => encode_body(m),
             Message::Register(m) => encode_body(m),
             Message::RegisterOk(m) => encode_body(m),
             Message::Lookup(m) => encode_body(m),
@@ -982,6 +996,7 @@ impl Message {
             msg_type::PING => Message::Ping(decode_body(payload)?),
             msg_type::PONG => Message::Pong(decode_body(payload)?),
             msg_type::BYE => Message::Bye(decode_body(payload)?),
+            msg_type::VIEW_ONLY => Message::ViewOnly(decode_body(payload)?),
             msg_type::REGISTER => Message::Register(decode_body(payload)?),
             msg_type::REGISTER_OK => Message::RegisterOk(decode_body(payload)?),
             msg_type::LOOKUP => Message::Lookup(decode_body(payload)?),
@@ -1097,6 +1112,7 @@ mod tests {
                 code: crate::ErrorCode::Rejected.as_u8(),
                 reason_text: "host stopped the session".to_owned(),
             }),
+            Message::ViewOnly(ViewOnly { enabled: 1 }),
             Message::Register(Register {
                 id: *b"111222333",
                 pubkey: [0x55; 32],
@@ -1145,8 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn table_has_27_unique_types() {
-        assert_eq!(ALL_MSG_TYPES.len(), 27);
+    fn table_has_28_unique_types() {
+        assert_eq!(ALL_MSG_TYPES.len(), 28);
         let mut numbers: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();
         numbers.sort_unstable();
         let before = numbers.len();
@@ -1163,7 +1179,7 @@ mod tests {
     #[test]
     fn samples_cover_the_whole_table() {
         let samples = sample_messages();
-        assert_eq!(samples.len(), 27);
+        assert_eq!(samples.len(), 28);
         let mut from_samples: Vec<u16> = samples.iter().map(Message::msg_type).collect();
         from_samples.sort_unstable();
         let mut from_table: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();

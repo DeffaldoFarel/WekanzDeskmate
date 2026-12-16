@@ -95,6 +95,7 @@ Semua `msg_type` terdaftar di sini. Nomor tidak boleh dipakai ulang.
 | 0x0401 | `PING` | dua arah | reliable | nonce + timestamp pengirim |
 | 0x0402 | `PONG` | dua arah | reliable | gema nonce + timestamp |
 | 0x0403 | `BYE` | dua arah | reliable | penutupan sesi dengan `ErrorCode` |
+| 0x0404 | `VIEW_ONLY` | viewer → host | reliable | `enabled` u8: selama ≠ 0 host mengabaikan semua input (V-11) |
 
 ### 3.5 Server (rendezvous & relay) — `0x05xx`
 
@@ -338,6 +339,18 @@ Untuk teks panjang, viewer memecah per ≤4096 byte di batas karakter.
 | reason_text | String (maks 200 byte, untuk log/UI; tidak boleh berisi rahasia) |
 
 Penerima `BYE` menghentikan streaming dan menutup koneksi dalam < 1 detik (H-8).
+
+### 5.9b `VIEW_ONLY` (0x0404, reliable, viewer → host)
+
+| Field | Tipe |
+|---|---|
+| enabled | u8 (0 = input aktif lagi, ≠ 0 = abaikan input) |
+
+Terenkripsi (setelah `AUTH_OK`). Selama `enabled != 0` host **tidak** memanggil
+input sink untuk `INPUT_MOUSE`, `INPUT_KEY`, maupun `INPUT_TEXT` — desktop
+tetap tampil, tidak ada injeksi. Status tidak dikonfirmasi balik; host
+mengabaikan pesan ini sebelum autentikasi. Default setelah `AUTH_OK`: input
+aktif (0).
 
 ### 5.10 `ERROR` (0x0108, reliable, dua arah)
 

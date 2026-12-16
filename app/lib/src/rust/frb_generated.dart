@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -20902337;
+  int get rustContentHash => -1891422677;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -137,6 +137,11 @@ abstract class RustLibApi extends BaseApi {
     required MobileViewer that,
     required String text,
     required bool enter,
+  });
+
+  Future<void> crateApiMobileViewerSendViewOnly({
+    required MobileViewer that,
+    required bool enabled,
   });
 
   Future<MobileStats> crateApiMobileViewerStats({required MobileViewer that});
@@ -599,6 +604,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSendViewOnly({
+    required MobileViewer that,
+    required bool enabled,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 12,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendViewOnlyConstMeta,
+        argValues: [that, enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendViewOnlyConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_view_only",
+        argNames: ["that", "enabled"],
+      );
+
+  @override
   Future<MobileStats> crateApiMobileViewerStats({required MobileViewer that}) {
     return handler.executeNormal(
       NormalTask(
@@ -611,7 +654,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -642,7 +685,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -678,7 +721,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -711,7 +754,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -1481,6 +1524,10 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
       .instance
       .api
       .crateApiMobileViewerSendText(that: this, text: text, enter: enter);
+
+  /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
+  Future<void> sendViewOnly({required bool enabled}) => RustLib.instance.api
+      .crateApiMobileViewerSendViewOnly(that: this, enabled: enabled);
 
   /// Current counters + RTT.
   Future<MobileStats> stats() =>

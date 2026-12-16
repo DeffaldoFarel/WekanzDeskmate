@@ -79,6 +79,9 @@ abstract class MobileViewer implements RustOpaqueInterface {
   /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
   Future<void> sendText({required String text, required bool enter});
 
+  /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
+  Future<void> sendViewOnly({required bool enabled});
+
   /// Current counters + RTT.
   Future<MobileStats> stats();
 
