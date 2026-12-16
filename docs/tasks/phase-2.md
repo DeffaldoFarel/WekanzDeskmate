@@ -46,11 +46,18 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Bukti:** integration test di emulator (via **VPS**, bukan loopback): `flutter test integration_test/connect_smoke_test.dart -d emulator-5554 --dart-define=…` → **All tests passed**, log `first frame decode: 107 ms`; host mencatat `session 689594581 -> accepted (password_only / bye 0)` setelah 6 frame, server relay mencatat `bridging session … ↔ 0.0.0.0:21117`. Dengan demikian frame 2560×1440 dari host nyata ter-decode < 500 ms di Android (V-2).
 - **Catatan:** `flutter analyze` bersih, widget test lulus, `flutter build apk --debug` sukses.
 
-## F2-4 — Layar utama + sesi (V-1, V-8, V-10) (belum)
+## F2-3b — Perbaikan framing: timeout tidak boleh memutus frame ✅ (2026-12-16)
 
-- **Tujuan:** form: input ID (validasi 9 digit), password, tombol Connect; layar sesi: video + status + overlay kualitas (fps, bitrate, latensi) real-time.
-- **Rencana:** state machine: disconnected → connecting → waiting consent → connected → reconnecting; simpan ID terakhir (shared_preferences/local).
-- **Acceptance:** validasi format ID; status tampil benar; fps/latensi dari tick viewer.
+- **Gejala:** sesi putus setelah 1–2 frame dengan `codec: bad envelope magic` (app Android dan viewer Windows CLI, lewat relay maupun proxy loopback).
+- **Akar masalah:** `read_frame_timeout` memasang `SO_RCVTIMEO` untuk seluruh frame; bila budget 50 ms habis di tengah frame ~250 KB, byte yang sudah dibaca hilang dan pembacaan berikutnya mulai di tengah payload.
+- **Perbaikan:** `deskmate_core::transport::tcp::read_frame_after_first` baru (pisah "baca byte pertama" dari "selesaikan frame"); `read_frame_timeout` hanya membatasi penantian byte pertama, sisanya blocking. Tes regresi `a_slow_frame_is_not_abandoned_mid_frame`.
+- **Bukti:** viewer CLI via VPS 15 s → 120 frame (205 KiB rata-rata), 8.0 fps, 22372 fragmen, **0 dibuang** (sebelumnya mati di 1–2 frame). `cargo test --workspace` hijau (390 tes).
+
+## F2-4 — Layar utama + sesi (V-1, V-8, V-10) ✅ (2026-12-16)
+
+- **Selesai:** `app/lib/main.dart` — state machine `SessionState {idle, connecting, connected}`; form ID (validasi 9 digit + cek password kosong), ID terakhir disimpan ke `last_host.txt` dan diisi otomatis; layar sesi video penuh dengan dua chip overlay (kualitas `fps • Mbps • rtt ms` dihitung dari delta `stats()` tiap ≥500 ms, status `host • state • W×H • frame pertama`) + aksi AppBar (toggle chip, disconnect); error Rust diterjemahkan ke pesan manusiawi (offline/timeout/password/refused).
+- **Bukti:** screenshot emulator: chip `2.0 fps • 3.1 Mbps • 37 ms` dan `host 104678989 • terhubung • 2560×1440 • frame pertama 8320 ms`, video desktop host tampil via relay VPS. `flutter analyze` bersih, 2 widget test lulus (termasuk validasi ID). Detail di `docs/test-evidence/f2-4-session-ui.txt`.
+- **Temuan tersisa (untuk F2-8):** koneksi TCP parkir host yang idle ±5 menit di belakang NAT mati diam-diam → bridging berikutnya timeout walau host hidup. Perlu TCP keepalive / park heartbeat di host.
 
 ## F2-5 — Gestur sentuh → mouse (V-3, V-12) (belum)
 

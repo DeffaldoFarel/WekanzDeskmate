@@ -16,6 +16,10 @@ Future<void> main() async {
 
 const _storage = MethodChannel('deskmate/storage');
 
+/// F2-4: satu state machine kecil supaya status sesi tidak pernah "setengah
+/// jalan" (mis. tombol masih "Connect" padahal viewer sudah hidup).
+enum SessionState { idle, connecting, connected }
+
 class DeskmateApp extends StatelessWidget {
   const DeskmateApp({super.key});
 
@@ -43,10 +47,9 @@ class _ConnectPageState extends State<ConnectPage> {
   String _dir = '';
   String? _localConfig;
   String _server = 'memuat konfigurasi…';
-  String _status = '';
-  bool _busy = false;
+  String _notice = '';
+  SessionState _state = SessionState.idle;
   MobileViewer? _viewer;
-  String _stats = '';
 
   // --- video (F2-3) ---
   Uint8List? _frame;
@@ -54,6 +57,15 @@ class _ConnectPageState extends State<ConnectPage> {
   int _videoH = 0;
   DateTime? _connectedAt;
   int? _firstFrameMs;
+
+  // --- kualitas sesi (F2-4): dihitung dari delta stats viewer ---
+  double _fps = 0;
+  double _mbps = 0;
+  int? _rttMs;
+  int _sampleFrames = 0;
+  int _sampleBytes = 0;
+  DateTime _sampleAt = DateTime.now();
+  bool _showQuality = true;
 
   void _onFrameDecoded(int decodeMs) {
     if (_firstFrameMs != null || _connectedAt == null) return;
@@ -70,6 +82,9 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   void dispose() {
+    final viewer = _viewer;
+    _viewer = null;
+    if (viewer != null) unawaited(viewer.close());
     _id.dispose();
     _password.dispose();
     super.dispose();
@@ -82,15 +97,22 @@ class _ConnectPageState extends State<ConnectPage> {
         throw StateError('filesDir tidak tersedia');
       }
       _dir = dir;
-      final file = File('$_dir/config.toml');
-      if (await file.exists()) {
-        _localConfig = await file.readAsString();
+      final configFile = File('$_dir/config.toml');
+      if (await configFile.exists()) {
+        _localConfig = await configFile.readAsString();
       }
+      final lastHostFile = File('$_dir/last_host.txt');
+      final lastHost = await lastHostFile.exists()
+          ? (await lastHostFile.readAsString()).trim()
+          : '';
       final cfg = await resolveServerConfig(localConfigToml: _localConfig);
       if (!mounted) return;
       setState(() {
         _server =
             '${cfg.host}  •  rendezvous ${cfg.rendezvousPort}  •  relay ${cfg.relayPort}';
+        if (RegExp(r'^\d{9}$').hasMatch(lastHost)) {
+          _id.text = lastHost;
+        }
       });
     } catch (e) {
       if (!mounted) return;
@@ -98,15 +120,33 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  Future<void> _rememberHost(String id) async {
+    if (_dir.isEmpty) return;
+    try {
+      await File('$_dir/last_host.txt').writeAsString(id);
+    } catch (_) {
+      // Menyimpan ID terakhir itu kenyamanan, bukan syarat sesi.
+    }
+  }
+
   Future<void> _connect() async {
     final id = _id.text.trim();
     if (!RegExp(r'^\d{9}$').hasMatch(id)) {
-      setState(() => _status = 'ID host harus 9 digit angka');
+      setState(() => _notice = 'ID host harus 9 digit angka.');
+      return;
+    }
+    if (_password.text.isEmpty) {
+      setState(() => _notice = 'Password host belum diisi.');
       return;
     }
     setState(() {
-      _busy = true;
-      _status = 'menghubungkan…';
+      _state = SessionState.connecting;
+      _notice = '';
+      _frame = null;
+      _firstFrameMs = null;
+      _fps = 0;
+      _mbps = 0;
+      _rttMs = null;
     });
     try {
       final viewer = await connectViewer(
@@ -116,23 +156,28 @@ class _ConnectPageState extends State<ConnectPage> {
         localConfigToml: _localConfig,
       );
       final size = await viewer.displaySize();
-      if (!mounted) return;
+      unawaited(_rememberHost(id));
+      if (!mounted) {
+        await viewer.close();
+        return;
+      }
       setState(() {
         _viewer = viewer;
         _videoW = size.$1;
         _videoH = size.$2;
-        _frame = null;
         _connectedAt = DateTime.now();
-        _firstFrameMs = null;
-        _status = 'terhubung — host ${size.$1}×${size.$2} px';
-        _busy = false;
+        _sampleAt = DateTime.now();
+        _sampleFrames = 0;
+        _sampleBytes = 0;
+        _state = SessionState.connected;
+        _notice = '';
       });
-      _pump(viewer);
+      unawaited(_pump(viewer));
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _status = 'gagal: $e';
-        _busy = false;
+        _state = SessionState.idle;
+        _notice = _humanError(e);
       });
     }
   }
@@ -144,20 +189,28 @@ class _ConnectPageState extends State<ConnectPage> {
         final frame = await viewer.nextFrame(waitMs: 50);
         final s = await viewer.stats();
         if (!mounted || _viewer != viewer) return;
+        final now = DateTime.now();
+        final dtMs = now.difference(_sampleAt).inMilliseconds;
+        final sampled = dtMs >= 500;
+        if (sampled) {
+          _fps = (s.frames - _sampleFrames) * 1000 / dtMs;
+          _mbps = (s.bytes - _sampleBytes) * 8 / dtMs / 1000;
+          _rttMs = s.rttLastMs?.round();
+          _sampleFrames = s.frames;
+          _sampleBytes = s.bytes;
+          _sampleAt = now;
+        }
         setState(() {
           if (frame != null) {
             _frame = frame.data;
           }
-          _stats =
-              'frame ${s.frames} • ${(s.bytes * 8 / 1024 / 1024).toStringAsFixed(1)} MB total • '
-              'rtt ${s.rttLastMs?.toStringAsFixed(0) ?? '-'} ms'
-              '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}';
         });
       } catch (e) {
         if (!mounted) return;
         setState(() {
-          _status = 'sesi berakhir: $e';
           _viewer = null;
+          _state = SessionState.idle;
+          _notice = 'Sesi berakhir — ${_humanError(e)}';
         });
         break;
       }
@@ -173,64 +226,217 @@ class _ConnectPageState extends State<ConnectPage> {
       } catch (_) {}
     }
     if (!mounted) return;
-    setState(() => _status = 'disconnect');
+    setState(() {
+      _state = SessionState.idle;
+      _notice = 'Sesi ditutup.';
+      _frame = null;
+      _fps = 0;
+      _mbps = 0;
+      _rttMs = null;
+    });
   }
+
+  /// Error Rust diterjemahkan ke kalimat yang bisa ditindaklanjuti.
+  String _humanError(Object e) {
+    final text = e.toString();
+    final lower = text.toLowerCase();
+    if (lower.contains('offline') || lower.contains('tidak terdaftar')) {
+      return 'Host tidak online — nyalakan PC dan pastikan Wekanz Deskmate berjalan.';
+    }
+    if (lower.contains('password') ||
+        lower.contains('auth') ||
+        lower.contains('denied')) {
+      return 'Password ditolak host. Periksa lagi password di aplikasi host.';
+    }
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return 'Server tidak menjawab (timeout). Periksa koneksi internet.';
+    }
+    if (lower.contains('refused') || lower.contains('connection reset')) {
+      return 'Koneksi ditolak server. Coba lagi sebentar.';
+    }
+    return 'Gagal terhubung: $text';
+  }
+
+  String get _stateLabel => switch (_state) {
+    SessionState.idle => 'siap',
+    SessionState.connecting => 'menghubungkan…',
+    SessionState.connected => 'terhubung',
+  };
 
   @override
   Widget build(BuildContext context) {
-    final connected = _viewer != null;
+    final theme = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Wekanz Deskmate')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(_server, style: const TextStyle(fontSize: 12)),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _id,
-              enabled: !connected,
-              keyboardType: TextInputType.number,
-              maxLength: 9,
-              decoration: const InputDecoration(labelText: 'ID host (9 digit)'),
+      appBar: AppBar(
+        title: const Text('Wekanz Deskmate'),
+        actions: [
+          if (_state == SessionState.connected) ...[
+            IconButton(
+              tooltip: _showQuality ? 'Sembunyikan kualitas' : 'Tampilkan kualitas',
+              icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
+              onPressed: () => setState(() => _showQuality = !_showQuality),
             ),
-            TextField(
-              controller: _password,
-              enabled: !connected,
-              obscureText: true,
-              decoration: const InputDecoration(labelText: 'Password'),
+            IconButton(
+              tooltip: 'Disconnect',
+              icon: const Icon(Icons.link_off),
+              onPressed: _disconnect,
             ),
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: _busy ? null : (connected ? _disconnect : _connect),
-              child: Text(connected ? 'Disconnect' : 'Connect'),
-            ),
-            const SizedBox(height: 16),
-            Text(_status),
-            if (connected) ...[
-              const SizedBox(height: 8),
-              Expanded(
-                child: Center(
-                  child: _frame == null
-                      ? const Text('menunggu frame…')
-                      : AspectRatio(
-                          aspectRatio: _videoW > 0 && _videoH > 0
-                              ? _videoW / _videoH
-                              : 16 / 9,
-                          child: RemoteVideo(
-                            jpeg: _frame,
-                            onDecoded: (_, decodeMs) => _onFrameDecoded(decodeMs),
-                          ),
-                        ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(_stats, style: const TextStyle(fontSize: 12)),
-            ],
           ],
-        ),
+        ],
       ),
+      body: _state == SessionState.connected
+          ? _sessionView(theme)
+          : _connectView(theme),
+    );
+  }
+
+  Widget _connectView(ThemeData theme) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Text(_server, style: theme.textTheme.bodySmall),
+        const SizedBox(height: 20),
+        TextField(
+          controller: _id,
+          keyboardType: TextInputType.number,
+          maxLength: 9,
+          decoration: const InputDecoration(
+            labelText: 'ID host (9 digit)',
+            helperText: 'Tertera di aplikasi host Windows',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _password,
+          obscureText: true,
+          onSubmitted: (_) => _connect(),
+          decoration: const InputDecoration(
+            labelText: 'Password',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 20),
+        FilledButton.icon(
+          onPressed: _state == SessionState.connecting ? null : _connect,
+          icon: _state == SessionState.connecting
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.link),
+          label: Text(
+            _state == SessionState.connecting ? 'Menghubungkan…' : 'Connect',
+          ),
+        ),
+        if (_notice.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          Text(
+            _notice,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        ],
+        const SizedBox(height: 24),
+        Text(
+          'Status: $_stateLabel',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sessionView(ThemeData theme) {
+    final chipStyle = theme.textTheme.bodySmall?.copyWith(color: Colors.white);
+    return Column(
+      children: [
+        Expanded(
+          child: ColoredBox(
+            color: Colors.black,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Center(
+                    child: _frame == null
+                        ? const Text(
+                            'menunggu frame…',
+                            style: TextStyle(color: Colors.white70),
+                          )
+                        : AspectRatio(
+                            aspectRatio: _videoW > 0 && _videoH > 0
+                                ? _videoW / _videoH
+                                : 16 / 9,
+                            child: RemoteVideo(
+                              jpeg: _frame,
+                              onDecoded: (_, decodeMs) =>
+                                  _onFrameDecoded(decodeMs),
+                            ),
+                          ),
+                  ),
+                ),
+                if (_showQuality)
+                  Positioned(
+                    left: 8,
+                    top: 8,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        child: Text(
+                          '${_fps.toStringAsFixed(1)} fps • '
+                          '${_mbps.toStringAsFixed(1)} Mbps • '
+                          '${_rttMs?.toString() ?? '-'} ms',
+                          style: chipStyle,
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  left: 8,
+                  bottom: 8,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.black54,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      child: Text(
+                        'host ${_id.text.trim()} • $_stateLabel'
+                        '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
+                        '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}',
+                        style: chipStyle,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_notice.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: Text(
+              _notice,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

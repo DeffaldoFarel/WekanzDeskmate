@@ -1,0 +1,70 @@
+# F2-4 — Layar utama + sesi: bukti uji (2026-12-16)
+
+Lingkungan: emulator Pixel_10_Pro_XL (x86_64, 1344x2992), host `deskmate-host`
+release di PC Windows (2560x1440), server `deskmate-server` di VPS
+43.129.52.52 (rendezvous UDP 21116, relay TCP 21117). APK debug terpasang di
+emulator; `config.toml` app berisi host 43.129.52.52 + server_pubkey ter-pin.
+
+## Bug yang ditemukan saat verifikasi UI (diperbaiki di commit yang sama)
+
+Sesi putus 1-2 frame setelah tersambung dengan
+`codec: bad envelope magic`, baik di app Android maupun di viewer Windows CLI
+(lewat relay maupun loopback proxy) — jadi bukan bug UI.
+
+Akar masalah: `read_frame_timeout` (crates/deskmate-viewer/src/lib.rs) memasang
+`SO_RCVTIMEO` untuk SELURUH frame. Bila budget 50 ms habis di tengah frame
+(~200-250 KB), `read_frame` sudah menelan sebagian header/payload lalu keluar
+sebagai `Timeout`; pembacaan berikutnya dimulai dari tengah payload →
+`BadMagic`.
+
+Perbaikan:
+- `deskmate-core::transport::tcp::read_frame_after_first` — memisahkan "baca
+  byte pertama" dari "selesaikan frame".
+- `read_frame_timeout` — timeout hanya membatasi penantian byte PERTAMA; setelah
+  byte pertama masuk, sisa frame dibaca tanpa timeout (blocking).
+- Tes regresi `a_slow_frame_is_not_abandoned_mid_frame` (viewer kirim 10 byte,
+  jeda 120 ms, lalu sisanya; budget 20 ms → frame tetap utuh).
+
+Verifikasi seusai perbaikan (viewer CLI via VPS):
+```
+durasi    : 15.0 s
+frame     : 120 (25214127 byte, 205.2 KiB rata-rata)
+fps rata  : 8.0
+latensi p95: 817.0 ms
+fragmen   : 22372 diterima, 0 dibuang
+```
+(sebelum perbaikan: `sesi terbuka — host 2560x1440 px` lalu langsung
+`kesalahan jaringan: codec: bad envelope magic` setelah 1-2 frame)
+
+## Bukti UI (screenshot emulator 1344x2992, sesi aktif via relay VPS)
+
+Layar sesi menampilkan video desktop Windows host (2560x1440, halaman browser
+InferNet + taskbar) di atas latar hitam, dengan dua chip overlay:
+
+- chip kualitas (kiri atas): `2.0 fps • 3.1 Mbps • 37 ms`
+- chip status (kiri bawah): `host 104678989 • terhubung • 2560×1440 • frame pertama 8320 ms`
+
+AppBar sesi memuat dua aksi: toggle chip kualitas (ikon speed) dan disconnect
+(ikon link_off).
+
+## Perilaku form yang diverifikasi
+
+- ID tersimpan setelah sesi sukses (`last_host.txt` di filesDir) dan terisi
+  otomatis saat app dibuka lagi (`104678989`).
+- ID bukan 9 digit → `ID host harus 9 digit angka.` tanpa memanggil FFI
+  (widget test `rejects a host ID that is not 9 digits`).
+- Password kosong → `Password host belum diisi.`
+- Saat connect, tombol berubah menjadi `Menghubungkan…` + spinner dan status
+  `menghubungkan…`.
+- Error diterjemahkan: host offline → `Host tidak online — nyalakan PC dan
+  pastikan Wekanz Deskmate berjalan.`; timeout → `Server tidak menjawab
+  (timeout). Periksa koneksi internet.`; password ditolak → `Password ditolak
+  host…`.
+- Sesi putus di tengah jalan → kembali ke form dengan `Sesi berakhir — …`.
+
+## Catatan / temuan tersisa
+
+Setelah host parkir idle ±5 menit di belakang NAT, bridging berikutnya gagal
+(viewer timeout) walau host masih hidup dan heartbeat rendezvous jalan:
+koneksi TCP parkir host sudah mati diam-diam. Perlu TCP keepalive / park
+heartbeat di host (tugas berikut, terkait F2-8 auto-reconnect).
