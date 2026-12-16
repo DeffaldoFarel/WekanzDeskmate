@@ -122,6 +122,9 @@ pub struct SessionDeps<'a> {
     pub idle_timeout: Duration,
     /// Handshake step budget; tests shorten it.
     pub handshake_timeout: Duration,
+    /// Viewer IDs allowed to connect (H-7); checked once the Noise handshake
+    /// has proven which key the viewer holds.
+    pub allowlist: crate::allowlist::Allowlist,
 }
 
 /// Who ended an established session.
@@ -172,6 +175,11 @@ pub enum SessionOutcome {
         /// Viewer device ID.
         viewer_id: String,
     },
+    /// The viewer's (proven) ID is not in the host's allowlist (H-7).
+    NotAllowed {
+        /// Viewer device ID, derived from its proven public key.
+        viewer_id: String,
+    },
     /// The viewer's protocol range does not include ours.
     VersionMismatch {
         /// Viewer device ID.
@@ -194,6 +202,7 @@ impl SessionOutcome {
             | SessionOutcome::AuthFailed { viewer_id, .. }
             | SessionOutcome::Busy { viewer_id }
             | SessionOutcome::Rejected { viewer_id }
+            | SessionOutcome::NotAllowed { viewer_id }
             | SessionOutcome::VersionMismatch { viewer_id }
             | SessionOutcome::Closed { viewer_id, .. } => viewer_id.clone(),
         }
@@ -206,6 +215,7 @@ impl SessionOutcome {
             SessionOutcome::AuthFailed { .. } => "auth_failed",
             SessionOutcome::Busy { .. } => "busy",
             SessionOutcome::Rejected { .. } => "rejected",
+            SessionOutcome::NotAllowed { .. } => "rejected",
             SessionOutcome::VersionMismatch { .. } => "version_mismatch",
             SessionOutcome::Closed { .. } => "closed",
         }
@@ -237,6 +247,7 @@ impl SessionOutcome {
             } => format!("code {code} attempts_left {attempts_left}"),
             SessionOutcome::Busy { .. } => "another session is active".to_owned(),
             SessionOutcome::Rejected { .. } => "consent denied".to_owned(),
+            SessionOutcome::NotAllowed { .. } => "not in allowlist".to_owned(),
             SessionOutcome::VersionMismatch { .. } => "protocol version mismatch".to_owned(),
             SessionOutcome::Closed { detail, .. } => detail.clone(),
         }
@@ -683,6 +694,30 @@ fn run_inner(
             viewer_id: viewer_id.clone(),
             code: ErrorCode::AuthFailed.as_u8(),
             attempts_left: 0,
+        };
+    }
+
+    // ------------------------------------------------------------ allowlist
+    // H-7. The ID is derived from the key Noise just proved the viewer owns,
+    // not taken from HELLO (which any peer can fill with someone else's ID).
+    // Checked before the password is verified: an unlisted viewer learns
+    // nothing about the password, and does not burn the rate-limit budget.
+    let proven_id = deskmate_core::device_id::device_id_from_pubkey(&hello.viewer_pubkey);
+    if !deps.allowlist.permits(&proven_id) {
+        log::info!("refusing {proven_id}: not in the allowlist");
+        *viewer_id = proven_id;
+        let payload = Message::AuthFailed(AuthFailed {
+            code: ErrorCode::Rejected.as_u8(),
+            attempts_left: 0,
+            lockout_s: 0,
+        })
+        .encode_payload()
+        .unwrap_or_default();
+        if let Ok(mut transport) = handshake.finish() {
+            let _ = out.sealed(msg_type::AUTH_FAILED, &payload, &mut transport);
+        }
+        return SessionOutcome::NotAllowed {
+            viewer_id: viewer_id.clone(),
         };
     }
 

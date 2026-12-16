@@ -120,6 +120,7 @@ fn start_host(spec: HostSpec<'_>) -> HostSide {
             busy,
             idle_timeout,
             handshake_timeout: Duration::from_secs(5),
+            allowlist: deskmate_host::Allowlist::open(),
         };
         let result = run_session(stream, &mut deps, &stop_thread);
         *outcome_thread.lock().unwrap() = Some(result);

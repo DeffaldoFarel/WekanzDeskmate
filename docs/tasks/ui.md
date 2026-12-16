@@ -35,3 +35,14 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Tray: ikon hijau → merah (inti putih) + tooltip saat `is_busy()`; `NIM_MODIFY` tiap tick 500 ms.
 - [x] Test: unit (6) + smoke UI nyata Ready → Controlled → Ready.
 - [ ] Belum: overlay di layar (PRD H-10 menyebut "overlay kecil/tray icon"; tray dipilih).
+
+# H-7 — Whitelist ID remote
+
+**Status: selesai (2026-12-16).** Bukti: `docs/test-evidence/h-7-allowlist.txt`.
+
+- [x] `allowlist.rs`: `allowed_ids.txt`, kosong/tak ada = terbuka, rusak = tolak semua.
+- [x] Pemeriksaan di `session.rs` memakai ID dari kunci terbukti, sebelum verifikasi password.
+- [x] `SessionOutcome::NotAllowed` (log `rejected`), viewer menerima `AUTH_FAILED{rejected}`.
+- [x] 5 unit + 4 test integrasi.
+- [ ] Belum: UI untuk mengedit daftar (saat ini edit `allowed_ids.txt` manual).
+- [ ] Catatan: `HELLO.viewer_id` belum divalidasi terhadap `viewer_pubkey` di sesi; log lama masih memakai ID klaim untuk sesi yang lolos.

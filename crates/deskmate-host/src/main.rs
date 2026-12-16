@@ -287,6 +287,11 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
             .unwrap_or_else(|| PathBuf::from("sessions.log"))
     });
 
+    let allowlist_path = ident_path
+        .parent()
+        .map(|p| p.join(deskmate_host::allowlist::FILE_NAME))
+        .unwrap_or_else(|| PathBuf::from(deskmate_host::allowlist::FILE_NAME));
+
     let display = display_size();
     #[cfg(windows)]
     let bridge = HelperBridge::new(display);
@@ -336,6 +341,7 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
         quality: options.quality,
         require_consent: options.require_consent,
         display,
+        allowlist_path: Some(allowlist_path.clone()),
         ..HostConfig::new(options.rendezvous, options.relay)
     };
     // Windowed: the consent dialog is the Win32 window. Headless: accept.
@@ -362,6 +368,7 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
         options.rendezvous, options.relay
     );
     println!("log       : {}", log_path.display());
+    println!("allowlist : {}", allowlist_path.display());
     if !host.has_password() {
         println!("password  : (not set — viewers will be refused until one is set)");
     }

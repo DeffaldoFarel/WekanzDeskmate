@@ -359,6 +359,7 @@ mod tests {
                 busy: false,
                 idle_timeout: Duration::from_secs(10),
                 handshake_timeout: Duration::from_secs(5),
+                allowlist: deskmate_host::Allowlist::open(),
             };
             let _ = run_session(stream, &mut deps, &stop_thread);
         });

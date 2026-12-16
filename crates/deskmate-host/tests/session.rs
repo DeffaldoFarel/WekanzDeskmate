@@ -368,6 +368,7 @@ struct HostSpec<'a> {
     require_consent: bool,
     consent: Arc<dyn ConsentPrompt>,
     busy: bool,
+    allowlist: deskmate_host::Allowlist,
     idle_timeout: Duration,
     frame_len: usize,
 }
@@ -387,6 +388,7 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
     let consent = Arc::clone(&spec.consent);
     let require_consent = spec.require_consent;
     let busy = spec.busy;
+    let allowlist = spec.allowlist.clone();
     let idle_timeout = spec.idle_timeout;
     let frame_len = spec.frame_len;
 
@@ -408,6 +410,7 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
             busy,
             idle_timeout,
             handshake_timeout: Duration::from_secs(5),
+            allowlist,
         };
         let result = run_session(stream, &mut deps, &stop_thread);
         *outcome_thread.lock().unwrap() = Some(result);
@@ -436,6 +439,7 @@ fn plain_spec<'a>(identity: Arc<DeviceIdentity>, password: Option<&'a str>) -> H
         require_consent: false,
         consent: Arc::new(AlwaysAccept),
         busy: false,
+        allowlist: deskmate_host::Allowlist::open(),
         idle_timeout: Duration::from_secs(10),
         frame_len: 3_000,
     }
@@ -689,6 +693,7 @@ fn the_fifth_wrong_password_locks_out_with_rate_limited() {
                 busy: false,
                 idle_timeout: Duration::from_secs(5),
                 handshake_timeout: Duration::from_secs(5),
+                allowlist: deskmate_host::Allowlist::open(),
             };
             let stop = AtomicBool::new(false);
             outcomes.push(run_session(stream, &mut deps, &stop));
@@ -1053,6 +1058,7 @@ fn host_parks_through_a_real_relay_and_a_second_viewer_gets_busy() {
         display: (1920, 1080),
         idle_timeout: Duration::from_secs(10),
         handshake_timeout: Duration::from_secs(5),
+        allowlist_path: None,
         server_pubkey: deskmate_core::identity::DeviceIdentity::from_seed(&[0x5e; 32]).public_key(),
     };
     let capture: CaptureFactory = Arc::new(|| Box::new(TestCapture::new(2_000, (64, 48))));
@@ -1193,4 +1199,107 @@ fn video_options_resizes_the_stream() {
 
     viewer.send_bye(0, "done");
     host.join.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------
+// H-7: allowlist of viewer IDs
+// ---------------------------------------------------------------------------
+
+fn spec_allowing<'a>(identity: Arc<DeviceIdentity>, ids: &[&str]) -> HostSpec<'a> {
+    HostSpec {
+        allowlist: deskmate_host::Allowlist::only(ids.iter().copied()),
+        ..plain_spec(identity, Some(PASSWORD))
+    }
+}
+
+#[test]
+fn a_listed_viewer_connects_normally() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let viewer_identity = DeviceIdentity::generate().unwrap();
+    let listed = viewer_identity.device_id();
+    let host = start_host_with(spec_allowing(identity, &["111111111", &listed]));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, viewer_identity);
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer
+        .expect_auth_ok()
+        .expect("a listed viewer gets AUTH_OK");
+    viewer.send_bye(0, "done");
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
+}
+
+#[test]
+fn an_unlisted_viewer_is_rejected_even_with_the_right_password() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(spec_allowing(identity, &["111111111"]));
+
+    let viewer_identity = DeviceIdentity::generate().unwrap();
+    let own_id = viewer_identity.device_id();
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, viewer_identity);
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    let err = viewer.expect_auth_ok().expect_err("not allowed");
+    match err {
+        ViewerErr::Rejected(failed) => {
+            assert_eq!(failed.code, deskmate_core::ErrorCode::Rejected.as_u8());
+        }
+        other => panic!("expected Rejected, got {other:?}"),
+    }
+    match host.outcome() {
+        SessionOutcome::NotAllowed { viewer_id } => assert_eq!(viewer_id, own_id),
+        other => panic!("expected NotAllowed, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_unlisted_viewer_cannot_tell_a_right_password_from_a_wrong_one() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(spec_allowing(identity, &["111111111"]));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, "salah-password", None).unwrap();
+    let err = viewer.expect_auth_ok().expect_err("not allowed");
+    assert!(
+        matches!(err, ViewerErr::Rejected(_)),
+        "a wrong password must look the same as a right one: {err:?}"
+    );
+    assert!(matches!(host.outcome(), SessionOutcome::NotAllowed { .. }));
+}
+
+#[test]
+fn claiming_a_listed_id_in_hello_does_not_help() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    // The attacker knows a listed ID but not its key.
+    let listed = "123456789";
+    let host = start_host_with(spec_allowing(identity, &[listed]));
+
+    let attacker = DeviceIdentity::generate().unwrap();
+    let hello = Hello {
+        proto_min: 1,
+        proto_max: 1,
+        viewer_id: *b"123456789",
+        viewer_pubkey: attacker.public_key(),
+        caps: 7,
+        client_version: "0.1.0-test".to_owned(),
+    };
+    let own_id = attacker.device_id();
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, attacker);
+    viewer.handshake(&host_id, PASSWORD, Some(hello)).unwrap();
+    assert!(matches!(
+        viewer.expect_auth_ok(),
+        Err(ViewerErr::Rejected(_))
+    ));
+    match host.outcome() {
+        SessionOutcome::NotAllowed { viewer_id } => {
+            assert_eq!(viewer_id, own_id, "logged under the proven ID");
+        }
+        other => panic!("expected NotAllowed, got {other:?}"),
+    }
 }

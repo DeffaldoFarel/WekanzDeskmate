@@ -69,6 +69,9 @@ pub struct HostConfig {
     /// Pinned server Ed25519 public key (X-7): REGISTER_OK / relay replies
     /// must verify under it.
     pub server_pubkey: [u8; 32],
+    /// File with the viewer IDs allowed to connect (H-7); `None` = anyone with
+    /// the password. Re-read for every session, so edits apply immediately.
+    pub allowlist_path: Option<std::path::PathBuf>,
 }
 
 impl HostConfig {
@@ -88,6 +91,7 @@ impl HostConfig {
             idle_timeout: crate::session::IDLE_TIMEOUT,
             handshake_timeout: crate::session::HANDSHAKE_STEP_TIMEOUT,
             server_pubkey: [0u8; 32],
+            allowlist_path: None,
         }
     }
 }
@@ -336,6 +340,10 @@ impl Host {
         let quality = self.config.quality;
         let idle_timeout = self.config.idle_timeout;
         let handshake_timeout = self.config.handshake_timeout;
+        let allowlist = self.config.allowlist_path.as_deref().map_or_else(
+            crate::allowlist::Allowlist::open,
+            crate::allowlist::Allowlist::load,
+        );
         let consent = Arc::clone(&self.consent);
         let capture = (self.capture)();
         let input = (self.input)();
@@ -362,6 +370,7 @@ impl Host {
                     busy: was_busy,
                     idle_timeout,
                     handshake_timeout,
+                    allowlist,
                 };
                 let outcome =
                     crate::session::run_session_with(stream, rx, reader, &mut deps, &stop);

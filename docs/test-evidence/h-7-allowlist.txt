@@ -1,0 +1,23 @@
+H-7 — whitelist ID remote (2026-12-16)
+
+Berkas: allowed_ids.txt di folder data host (sebelah identitas/sessions.log).
+Satu ID 9 digit per baris, '#' = komentar.
+  - tidak ada berkas / tidak ada ID -> terbuka (semua dengan password benar), default PRD
+  - ada ID                          -> hanya ID itu
+  - berkas rusak/tak terbaca        -> tolak semua (fail closed)
+Dibaca ulang tiap sesi: perubahan berlaku tanpa restart.
+
+ID yang diperiksa diturunkan dari kunci publik viewer yang sudah dibuktikan
+oleh Noise (bukan teks viewer_id di HELLO). Pemeriksaan terjadi sebelum
+password diverifikasi: viewer tak terdaftar tidak bisa menebak password,
+tidak memakai jatah rate limit, dan menerima AUTH_FAILED{rejected} yang sama
+untuk password benar maupun salah. Logbook: result=rejected detail="not in allowlist".
+
+Bukti (otomatis):
+  allowlist::tests (5)    parse, komentar, CRLF, baris rusak, load missing/rusak/direktori
+  tests/session.rs (+4)   terdaftar -> AUTH_OK; tak terdaftar + password benar -> Rejected;
+                          password salah tak bisa dibedakan; mengaku ID terdaftar di HELLO
+                          dengan kunci sendiri -> ditolak, tercatat dengan ID sebenarnya
+  cargo test --workspace         hijau
+  cargo clippy ... -D warnings   bersih
+  cargo fmt --all -- --check     bersih
