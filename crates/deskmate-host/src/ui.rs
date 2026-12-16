@@ -16,7 +16,9 @@
 #[cfg(windows)]
 pub use win_ui::WindowConsent;
 #[cfg(windows)]
-pub use win_ui::{run_window_ui, signal_existing_window, tray_indicator};
+pub use win_ui::{
+    answer_consent, run_window_ui, send_tray_command, signal_existing_window, tray_indicator,
+};
 
 #[cfg(not(windows))]
 pub use stub::{WindowConsent, run_window_ui};
@@ -71,11 +73,11 @@ mod win_ui {
         AddFontResourceExW, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
         CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
         CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-        DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
-        EndPaint, FF_DONTCARE, FONT_RESOURCE_CHARACTERISTICS, FW_NORMAL, FillRect, GetDC,
-        GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx,
-        OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, SelectObject, SetBkColor, SetBkMode,
-        SetTextCharacterExtra, SetTextColor, TRANSPARENT,
+        DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC, DeleteObject,
+        DrawTextW, EndPaint, FF_DONTCARE, FONT_RESOURCE_CHARACTERISTICS, FW_NORMAL, FillRect,
+        GetDC, GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo,
+        MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, SelectObject, SetBkColor,
+        SetBkMode, SetTextCharacterExtra, SetTextColor, TRANSPARENT,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -86,6 +88,7 @@ mod win_ui {
     use windows::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
     };
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetFocus, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     };
@@ -94,14 +97,19 @@ mod win_ui {
         Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BS_PUSHBUTTON, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon,
-        DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetCursorPos,
-        GetMessageW, GetWindowTextW, HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
-        HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW,
-        IDC_HAND, IDI_APPLICATION, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MSG,
-        MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, RegisterClassExW,
-        SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-        SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, HWND_TOPMOST, MF_GRAYED, MF_SEPARATOR,
+        MF_STRING, TPM_BOTTOMALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, WM_KEYDOWN, WM_NULL,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow,
+        DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetCursorPos, GetMessageW,
+        GetWindowTextW, HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
+        HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW, IDC_HAND,
+        IDI_APPLICATION, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MSG, MoveWindow,
+        NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETWORKAREA,
+        SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_NOACTIVATE,
+        SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor,
         SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
         TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
         WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
@@ -114,6 +122,7 @@ mod win_ui {
     use crate::autostart;
     use crate::host::Host;
     use crate::indicator::{ICON_SIZE, Indicator};
+    use crate::prompts::{self, TrayCommand, TrayEntry};
     use crate::session::ConsentPrompt;
 
     // ------------------------------------------------------------------ ids
@@ -244,8 +253,7 @@ mod win_ui {
     }
 
     // ------------------------------------------------------------- geometry
-
-    #[derive(Clone, Copy, Default)]
+    #[derive(Clone, Copy, Debug, Default)]
     struct R {
         x: i32,
         y: i32,
@@ -937,7 +945,63 @@ mod win_ui {
             pressed: bool,
             disabled: bool,
         ) {
+            paint_button(
+                hdc,
+                self.pal,
+                self.scale,
+                self.fonts[F_LABEL],
+                r,
+                label,
+                (kind, hovered, pressed, disabled),
+            );
+        }
+
+        fn draw_badge(&self, hdc: HDC, r: R, label: &str, kind: BadgeKind) {
             let pal = self.pal;
+            let (bg, fg, border): (Option<COLORREF>, COLORREF, Option<COLORREF>) = match kind {
+                BadgeKind::Default => (Some(pal.primary), pal.primary_fg, None),
+                BadgeKind::Secondary => (
+                    Some(pal.muted),
+                    if pal.dark { pal.fg } else { pal.primary },
+                    None,
+                ),
+                BadgeKind::Destructive => (
+                    Some(blend(pal.destructive, pal.card, 0.10)),
+                    pal.destructive,
+                    None,
+                ),
+            };
+            if let Some(bg) = bg {
+                fill(hdc, r, bg);
+            }
+            if let Some(bd) = border {
+                frame(hdc, r, self.p(1.0).max(1), bd);
+            }
+            self.text(
+                hdc,
+                F_LABEL,
+                fg,
+                r,
+                label,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+    }
+
+    /// shadcn Button painter shared by the host window and the consent dialog.
+    /// `state` = (kind, hovered, pressed, disabled).
+    fn paint_button(
+        hdc: HDC,
+        pal: Pal,
+        scale: f32,
+        font: HFONT,
+        r: R,
+        label: &str,
+        state: (BtnKind, bool, bool, bool),
+    ) {
+        let (kind, hovered, pressed, disabled) = state;
+        let one = ((1.0 * scale).round() as i32).max(1);
+        {
             let (mut bg, mut fg, mut border): (Option<COLORREF>, COLORREF, Option<COLORREF>) =
                 match kind {
                     BtnKind::Default => {
@@ -982,53 +1046,24 @@ mod win_ui {
                 fill(hdc, r, bg);
             }
             if let Some(bd) = border {
-                frame(hdc, r, self.p(1.0).max(1), bd);
+                frame(hdc, r, one, bd);
             }
             let mut tr = r;
             if pressed && !disabled {
-                tr.y += self.p(1.0).max(1);
+                tr.y += one;
             }
-            self.text(
+            draw_text_fmt(
                 hdc,
-                F_LABEL,
+                font,
                 fg,
                 tr,
                 label,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
         }
+    }
 
-        fn draw_badge(&self, hdc: HDC, r: R, label: &str, kind: BadgeKind) {
-            let pal = self.pal;
-            let (bg, fg, border): (Option<COLORREF>, COLORREF, Option<COLORREF>) = match kind {
-                BadgeKind::Default => (Some(pal.primary), pal.primary_fg, None),
-                BadgeKind::Secondary => (
-                    Some(pal.muted),
-                    if pal.dark { pal.fg } else { pal.primary },
-                    None,
-                ),
-                BadgeKind::Destructive => (
-                    Some(blend(pal.destructive, pal.card, 0.10)),
-                    pal.destructive,
-                    None,
-                ),
-            };
-            if let Some(bg) = bg {
-                fill(hdc, r, bg);
-            }
-            if let Some(bd) = border {
-                frame(hdc, r, self.p(1.0).max(1), bd);
-            }
-            self.text(
-                hdc,
-                F_LABEL,
-                fg,
-                r,
-                label,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-        }
-
+    impl Ui {
         fn draw_check(&self, hdc: HDC, l: &Layout) {
             let pal = self.pal;
             let b = l.chk_box;
@@ -2090,6 +2125,92 @@ mod win_ui {
         }
     }
 
+    /// U-2: the tray's right-click menu (Buka jendela / Stop sesi / Keluar).
+    fn show_tray_menu(hwnd: HWND) {
+        let Some(host) = HOST.get() else {
+            return;
+        };
+        let entries = prompts::tray_menu(&host.id(), host.is_busy());
+        // SAFETY: the popup menu is created, shown and destroyed inside this
+        // function; every string outlives its `AppendMenuW` call (the menu
+        // copies it).
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            for entry in &entries {
+                match entry {
+                    TrayEntry::Status(text) => {
+                        let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, pcwstr(&wide(text)));
+                    }
+                    TrayEntry::Item {
+                        command,
+                        label,
+                        enabled,
+                    } => {
+                        let flags = if *enabled {
+                            MF_STRING
+                        } else {
+                            MF_STRING | MF_GRAYED
+                        };
+                        let _ = AppendMenuW(menu, flags, command.id(), pcwstr(&wide(label)));
+                    }
+                    TrayEntry::Separator => {
+                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                }
+            }
+            let mut pt = windows::Win32::Foundation::POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            // Required so the menu closes when the user clicks elsewhere.
+            let _ = SetForegroundWindow(hwnd);
+            // The chosen entry arrives as WM_COMMAND on `hwnd`.
+            let _ = TrackPopupMenu(
+                menu,
+                TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+                pt.x,
+                pt.y,
+                None,
+                hwnd,
+                None,
+            );
+            let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+            let _ = DestroyMenu(menu);
+        }
+    }
+
+    fn run_tray_command(hwnd: HWND, command: TrayCommand) {
+        match command {
+            TrayCommand::Open => show_window(hwnd),
+            TrayCommand::Stop => {
+                if let Some(host) = HOST.get() {
+                    host.stop_handle().store(true, Ordering::SeqCst);
+                }
+            }
+            TrayCommand::Quit => request_quit(hwnd),
+        }
+    }
+
+    /// Run a tray-menu command on the running host window, exactly as if it
+    /// had been picked from the menu. Returns false when no window exists.
+    /// (The hook the tests use.)
+    pub fn send_tray_command(command: TrayCommand) -> bool {
+        let class = wide(MAIN_CLASS);
+        // SAFETY: live class string; a missing window is fine.
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
+        };
+        match hwnd {
+            Ok(h) if !h.0.is_null() => {
+                // SAFETY: live window handle; posting a message touches no memory.
+                let _ =
+                    unsafe { PostMessageW(Some(h), WM_COMMAND, WPARAM(command.id()), LPARAM(0)) };
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn activate_elem(hwnd: HWND, elem: Elem) {
         match elem {
             Elem::Copy => {
@@ -2484,6 +2605,10 @@ mod win_ui {
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                if let Some(command) = TrayCommand::from_id(id) {
+                    run_tray_command(hwnd, command);
+                    return LRESULT(0);
+                }
                 if id == ID_PW_EDIT {
                     if code == EN_CHANGE {
                         let had_error = UI.with(|c| {
@@ -2570,6 +2695,9 @@ mod win_ui {
             WM_TRAY | WM_RESTORE => {
                 if msg == WM_RESTORE || (lparam.0 & 0xFFFF) as u32 == 0x0203 {
                     show_window(hwnd);
+                } else if (lparam.0 & 0xFFFF) as u32 == 0x0205 {
+                    // WM_RBUTTONUP on the tray icon.
+                    show_tray_menu(hwnd);
                 }
                 LRESULT(0)
             }
@@ -2616,8 +2744,13 @@ mod win_ui {
 
     // ------------------------------------------------------------- consent
 
-    /// A `ConsentPrompt` backed by a small modal window: two buttons, and a
-    /// timer that denies on its own after the budget (30 s, H-4).
+    /// A `ConsentPrompt` backed by a small design-system dialog: the viewer's
+    /// ID, a countdown, and two buttons. It denies on its own once the budget
+    /// (30 s, H-4) runs out, on Esc, and when it is closed.
+    ///
+    /// There is deliberately **no keyboard shortcut for Accept**: the dialog
+    /// grabs the foreground, so an Enter meant for another window could
+    /// otherwise hand over control of the PC.
     pub struct WindowConsent;
 
     impl ConsentPrompt for WindowConsent {
@@ -2626,42 +2759,272 @@ mod win_ui {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn child(
-        parent: HWND,
-        class: &str,
-        text: &str,
-        style: u32,
-        x: i32,
-        y: i32,
+    /// Consent dialog geometry, in device pixels.
+    #[derive(Clone, Copy, Default, Debug)]
+    struct ConsentLayout {
         w: i32,
         h: i32,
-        id: usize,
-    ) -> HWND {
-        let class_w = wide(class);
-        let text_w = wide(text);
-        // SAFETY: live strings and parent handle; returns the child or null.
+        header: R,
+        mark: R,
+        title: R,
+        label: R,
+        id: R,
+        body: R,
+        bar: R,
+        countdown: R,
+        btn_deny: R,
+        btn_accept: R,
+    }
+
+    fn consent_layout(scale: f32) -> ConsentLayout {
+        let p = |v: f32| (v * scale).round() as i32;
+        let pad = p(24.0);
+        let w = p(400.0);
+        let inner = w - 2 * pad;
+        let header_h = p(36.0);
+        let mut l = ConsentLayout {
+            w,
+            ..Default::default()
+        };
+        l.header = R {
+            x: 0,
+            y: 0,
+            w,
+            h: header_h,
+        };
+        l.mark = R {
+            x: pad,
+            y: (header_h - p(10.0)) / 2,
+            w: p(10.0),
+            h: p(10.0),
+        };
+        l.title = R {
+            x: pad + p(18.0),
+            y: 0,
+            w: inner - p(18.0),
+            h: header_h,
+        };
+        l.label = R {
+            x: pad,
+            y: header_h + p(20.0),
+            w: inner,
+            h: p(16.0),
+        };
+        l.id = R {
+            x: pad,
+            y: l.label.bottom() + p(2.0),
+            w: inner,
+            h: p(52.0),
+        };
+        l.body = R {
+            x: pad,
+            y: l.id.bottom() + p(8.0),
+            w: inner,
+            h: p(36.0),
+        };
+        l.bar = R {
+            x: pad,
+            y: l.body.bottom() + p(12.0),
+            w: inner,
+            h: p(4.0).max(2),
+        };
+        l.countdown = R {
+            x: pad,
+            y: l.bar.bottom() + p(8.0),
+            w: inner,
+            h: p(16.0),
+        };
+        let btn_y = l.countdown.bottom() + p(20.0);
+        let (aw, dw, bh, gap) = (p(104.0), p(96.0), p(32.0), p(8.0));
+        l.btn_accept = R {
+            x: w - pad - aw,
+            y: btn_y,
+            w: aw,
+            h: bh,
+        };
+        l.btn_deny = R {
+            x: l.btn_accept.x - gap - dw,
+            y: btn_y,
+            w: dw,
+            h: bh,
+        };
+        l.h = btn_y + bh + pad;
+        l
+    }
+
+    /// Which button is under `(x, y)`: [`ID_CONSENT_ACCEPT`], [`ID_CONSENT_DENY`]
+    /// or 0.
+    fn consent_hit(l: &ConsentLayout, x: i32, y: i32) -> usize {
+        if l.btn_accept.contains(x, y) {
+            ID_CONSENT_ACCEPT
+        } else if l.btn_deny.contains(x, y) {
+            ID_CONSENT_DENY
+        } else {
+            0
+        }
+    }
+
+    /// State of the open consent dialog (lives on the session thread that asked).
+    struct ConsentUi {
+        scale: f32,
+        pal: Pal,
+        fonts: [HFONT; FONTS_N],
+        viewer_id: String,
+        deadline: Instant,
+        total: Duration,
+        hover: usize,
+        pressed: usize,
+        tracking: bool,
+    }
+
+    thread_local! {
+        static CONSENT: RefCell<Option<ConsentUi>> = const { RefCell::new(None) };
+    }
+
+    impl ConsentUi {
+        fn paint(&self, hdc: HDC, w: i32, h: i32) {
+            let l = consent_layout(self.scale);
+            let pal = self.pal;
+            let one = ((self.scale).round() as i32).max(1);
+            // SAFETY: compatible DC/bitmap created for this paint, freed below.
+            let (mem, bmp) = unsafe {
+                let mem = CreateCompatibleDC(Some(hdc));
+                let bmp = CreateCompatibleBitmap(hdc, w.max(1), h.max(1));
+                (mem, bmp)
+            };
+            // SAFETY: selecting our own bitmap into our own DC.
+            let old_bmp = unsafe { SelectObject(mem, HGDIOBJ(bmp.0)) };
+
+            fill(mem, R { x: 0, y: 0, w, h }, pal.bg);
+            // Header: mark + title on the card colour, hairline under it.
+            fill(mem, l.header, pal.card);
+            fill(
+                mem,
+                R {
+                    x: 0,
+                    y: l.header.bottom() - one,
+                    w,
+                    h: one,
+                },
+                pal.card_ring,
+            );
+            fill(mem, l.mark, pal.fg);
+            draw_text_fmt(
+                mem,
+                self.fonts[F_TITLE],
+                pal.fg,
+                l.title,
+                "Permintaan akses",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            draw_text_fmt(
+                mem,
+                self.fonts[F_SMALL],
+                pal.muted_fg,
+                l.label,
+                "ID perangkat yang meminta akses",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            draw_text_fmt(
+                mem,
+                self.fonts[F_STAT],
+                pal.fg,
+                l.id,
+                &prompts::group_id(&self.viewer_id),
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            draw_text_fmt(
+                mem,
+                self.fonts[F_SMALL],
+                pal.muted_fg,
+                l.body,
+                "Jika diterima, perangkat ini dapat melihat layar dan mengendalikan keyboard serta mouse PC ini.",
+                DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
+            );
+
+            // Countdown: a track, the part of the budget that is left, a label.
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            fill(mem, l.bar, pal.muted);
+            let frac = prompts::remaining_fraction(remaining, self.total);
+            fill(
+                mem,
+                R {
+                    w: (l.bar.w as f32 * frac).round() as i32,
+                    ..l.bar
+                },
+                pal.primary,
+            );
+            draw_text_fmt(
+                mem,
+                self.fonts[F_SMALL],
+                pal.muted_fg,
+                l.countdown,
+                &prompts::countdown_label(remaining),
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            for (id, rect, label, kind) in [
+                (ID_CONSENT_DENY, l.btn_deny, "Tolak", BtnKind::Outline),
+                (ID_CONSENT_ACCEPT, l.btn_accept, "Terima", BtnKind::Default),
+            ] {
+                paint_button(
+                    mem,
+                    pal,
+                    self.scale,
+                    self.fonts[F_LABEL],
+                    rect,
+                    label,
+                    (kind, self.hover == id, self.pressed == id, false),
+                );
+            }
+            // Outer 1px border around the borderless popup.
+            frame(mem, R { x: 0, y: 0, w, h }, one, pal.card_ring);
+
+            // SAFETY: copy to the window DC, then release what we created.
+            unsafe {
+                let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                SelectObject(mem, old_bmp);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                let _ = DeleteDC(mem);
+            }
+        }
+    }
+
+    /// Settle the dialog: record the answer and close it.
+    fn consent_decide(hwnd: HWND, accepted: bool) {
+        CONSENT_DECISION.store(if accepted { 1 } else { 2 }, Ordering::SeqCst);
+        // SAFETY: live dialog window handle; ends its message loop.
         unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                pcwstr(&class_w),
-                pcwstr(&text_w),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | style),
-                x,
-                y,
-                w,
-                h,
-                Some(parent),
-                Some(HMENU(id as *mut c_void)),
-                None,
-                None,
-            )
-            .unwrap_or_default()
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    /// Answer the open consent dialog as if its button had been clicked.
+    /// Returns false when no dialog is open. (Also the hook the tests use.)
+    pub fn answer_consent(accept: bool) -> bool {
+        let class = wide(CONSENT_CLASS);
+        // SAFETY: live class string; a missing window is fine.
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
+        };
+        match hwnd {
+            Ok(h) if !h.0.is_null() => {
+                let id = if accept {
+                    ID_CONSENT_ACCEPT
+                } else {
+                    ID_CONSENT_DENY
+                };
+                // SAFETY: live window handle; posting a message touches no memory.
+                let _ = unsafe { PostMessageW(Some(h), WM_COMMAND, WPARAM(id), LPARAM(0)) };
+                true
+            }
+            _ => false,
         }
     }
 
     fn ask_window(viewer_id: &str, timeout: Duration) -> bool {
         CONSENT_DECISION.store(0, Ordering::SeqCst);
+        install_fonts();
         // SAFETY: the dialog is created, pumped and destroyed inside this
         // function on the calling thread.
         unsafe {
@@ -2676,24 +3039,22 @@ mod win_ui {
                 hInstance: instance,
                 hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH(
-                    (windows::Win32::Graphics::Gdi::COLOR_WINDOW.0 + 1) as usize as *mut c_void,
-                ),
+                hbrBackground: HBRUSH(std::ptr::null_mut()),
                 lpszClassName: pcwstr(&class_name),
                 ..Default::default()
             };
             RegisterClassExW(&wc);
 
-            let title = wide(&format!("Permintaan akses dari {viewer_id}"));
+            let title = wide("Permintaan akses");
             let Ok(hwnd) = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 pcwstr(&class_name),
                 pcwstr(&title),
-                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                200,
-                200,
-                440,
-                200,
+                WS_POPUP,
+                0,
+                0,
+                10,
+                10,
                 None,
                 None,
                 Some(instance),
@@ -2702,41 +3063,40 @@ mod win_ui {
                 return false;
             };
 
-            child(
-                hwnd,
-                "STATIC",
-                "Izinkan koneksi masuk dan mengendalikan PC ini?",
-                0,
-                16,
-                16,
-                400,
-                28,
-                0,
-            );
-            child(
-                hwnd,
-                "BUTTON",
-                "Terima",
-                BS_PUSHBUTTON as u32,
-                16,
-                72,
-                140,
-                32,
-                ID_CONSENT_ACCEPT,
-            );
-            child(
-                hwnd,
-                "BUTTON",
-                "Tolak",
-                BS_PUSHBUTTON as u32,
-                176,
-                72,
-                140,
-                32,
-                ID_CONSENT_DENY,
-            );
+            let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+            let pal = if system_prefers_dark() {
+                Pal::dark()
+            } else {
+                Pal::light()
+            };
+            CONSENT.with(|c| {
+                *c.borrow_mut() = Some(ConsentUi {
+                    scale,
+                    pal,
+                    fonts: make_fonts(scale),
+                    viewer_id: viewer_id.to_owned(),
+                    deadline: Instant::now() + timeout,
+                    total: timeout,
+                    hover: 0,
+                    pressed: 0,
+                    tracking: false,
+                });
+            });
 
-            SetTimer(Some(hwnd), CONSENT_TIMER, timeout.as_millis() as u32, None);
+            // Size it and centre it on the primary work area.
+            let l = consent_layout(scale);
+            let mut work = RECT::default();
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut work as *mut RECT as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+            let x = work.left + ((work.right - work.left) - l.w) / 2;
+            let y = work.top + ((work.bottom - work.top) - l.h) / 2;
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, l.w, l.h, SWP_NOACTIVATE);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            SetTimer(Some(hwnd), CONSENT_TIMER, 100, None);
             let _ = SetForegroundWindow(hwnd);
 
             let mut msg = MSG::default();
@@ -2744,8 +3104,18 @@ mod win_ui {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            if let Some(ui) = CONSENT.with(|c| c.borrow_mut().take()) {
+                delete_fonts(&ui.fonts);
+            }
         }
         CONSENT_DECISION.load(Ordering::SeqCst) == 1
+    }
+
+    fn consent_invalidate(hwnd: HWND) {
+        // SAFETY: live window handle; null rect = whole client area.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     }
 
     unsafe extern "system" fn consent_wndproc(
@@ -2754,37 +3124,166 @@ mod win_ui {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
+        let point = || {
+            (
+                (lparam.0 & 0xFFFF) as i16 as i32,
+                ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            )
+        };
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: BeginPaint/EndPaint bracket this arm on a live hwnd.
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                let mut rc = RECT::default();
+                // SAFETY: live handle, live rect.
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rc);
+                }
+                CONSENT.with(|c| {
+                    if let Some(ui) = c.borrow().as_ref() {
+                        ui.paint(hdc, rc.right.max(1), rc.bottom.max(1));
+                    }
+                });
+                // SAFETY: matches BeginPaint above.
+                unsafe {
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_NCHITTEST => {
+                let (sx, sy) = point();
+                let mut pt = windows::Win32::Foundation::POINT { x: sx, y: sy };
+                // SAFETY: live hwnd; POINT is a live local.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                let header = CONSENT.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .map(|u| consent_layout(u.scale).header)
+                        .unwrap_or_default()
+                });
+                // The header drags the dialog; everything else is client area.
+                LRESULT(if header.contains(pt.x, pt.y) {
+                    HTCAPTION as isize
+                } else {
+                    HTCLIENT as isize
+                })
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = point();
+                let changed = CONSENT.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ui) = b.as_mut() else { return false };
+                    let hit = consent_hit(&consent_layout(ui.scale), x, y);
+                    let changed = hit != ui.hover;
+                    ui.hover = hit;
+                    if !ui.tracking {
+                        ui.tracking = true;
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        // SAFETY: live track struct for the call.
+                        unsafe {
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                    }
+                    changed
+                });
+                if changed {
+                    consent_invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                CONSENT.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        ui.tracking = false;
+                        ui.hover = 0;
+                        ui.pressed = 0;
+                    }
+                });
+                consent_invalidate(hwnd);
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let hovering = CONSENT.with(|c| c.borrow().as_ref().is_some_and(|u| u.hover != 0));
+                if hovering && (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                    // SAFETY: stock cursor handle.
+                    unsafe {
+                        SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                    }
+                    LRESULT(1)
+                } else {
+                    // SAFETY: default handling with the original arguments.
+                    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+                }
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = point();
+                CONSENT.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        ui.pressed = consent_hit(&consent_layout(ui.scale), x, y);
+                    }
+                });
+                consent_invalidate(hwnd);
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = point();
+                let clicked = CONSENT.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let ui = b.as_mut()?;
+                    let hit = consent_hit(&consent_layout(ui.scale), x, y);
+                    let was = ui.pressed;
+                    ui.pressed = 0;
+                    (hit != 0 && hit == was).then_some(hit)
+                });
+                if let Some(id) = clicked {
+                    // SAFETY: live window handle; handled by WM_COMMAND below.
+                    let _ = unsafe { PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(id), LPARAM(0)) };
+                } else {
+                    consent_invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                if wparam.0 == VK_ESCAPE.0 as usize {
+                    consent_decide(hwnd, false);
+                }
+                LRESULT(0)
+            }
             WM_COMMAND => {
-                let id = wparam.0 & 0xFFFF;
-                match id {
-                    ID_CONSENT_ACCEPT => {
-                        CONSENT_DECISION.store(1, Ordering::SeqCst);
-                        // SAFETY: live dialog window handle.
-                        unsafe {
-                            let _ = DestroyWindow(hwnd);
-                        }
-                    }
-                    ID_CONSENT_DENY => {
-                        CONSENT_DECISION.store(2, Ordering::SeqCst);
-                        // SAFETY: live dialog window handle.
-                        unsafe {
-                            let _ = DestroyWindow(hwnd);
-                        }
-                    }
+                match wparam.0 & 0xFFFF {
+                    ID_CONSENT_ACCEPT => consent_decide(hwnd, true),
+                    ID_CONSENT_DENY => consent_decide(hwnd, false),
                     _ => {}
                 }
                 LRESULT(0)
             }
             WM_TIMER => {
                 if wparam.0 == CONSENT_TIMER {
-                    // Timed out: deny (H-4: dialog consent habis waktu = tolak).
-                    CONSENT_DECISION.store(2, Ordering::SeqCst);
-                    // SAFETY: live dialog window handle.
-                    unsafe {
-                        let _ = DestroyWindow(hwnd);
+                    let expired = CONSENT.with(|c| {
+                        c.borrow()
+                            .as_ref()
+                            .is_none_or(|u| Instant::now() >= u.deadline)
+                    });
+                    if expired {
+                        // H-4: a dialog nobody answers in time denies.
+                        consent_decide(hwnd, false);
+                    } else {
+                        consent_invalidate(hwnd);
                     }
                 }
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                consent_decide(hwnd, false);
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -2793,6 +3292,51 @@ mod win_ui {
                 LRESULT(0)
             }
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_consent_layout_fits_and_the_buttons_do_not_overlap() {
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let l = consent_layout(scale);
+                let window = R {
+                    x: 0,
+                    y: 0,
+                    w: l.w,
+                    h: l.h,
+                };
+                for r in [
+                    l.label,
+                    l.id,
+                    l.body,
+                    l.bar,
+                    l.countdown,
+                    l.btn_deny,
+                    l.btn_accept,
+                ] {
+                    assert!(r.x >= 0 && r.y >= 0, "{r:?}");
+                    assert!(r.right() <= window.right() && r.bottom() <= window.bottom());
+                }
+                assert!(l.btn_deny.right() < l.btn_accept.x, "buttons are apart");
+                assert!(l.countdown.bottom() <= l.btn_deny.y, "text above buttons");
+                assert!(l.body.bottom() <= l.bar.y);
+            }
+        }
+
+        #[test]
+        fn clicks_land_on_the_right_button() {
+            let l = consent_layout(1.0);
+            let mid = |r: R| (r.x + r.w / 2, r.y + r.h / 2);
+            let (ax, ay) = mid(l.btn_accept);
+            let (dx, dy) = mid(l.btn_deny);
+            assert_eq!(consent_hit(&l, ax, ay), ID_CONSENT_ACCEPT);
+            assert_eq!(consent_hit(&l, dx, dy), ID_CONSENT_DENY);
+            assert_eq!(consent_hit(&l, 1, 1), 0);
+            assert_eq!(consent_hit(&l, l.id.x, l.id.y), 0);
         }
     }
 }

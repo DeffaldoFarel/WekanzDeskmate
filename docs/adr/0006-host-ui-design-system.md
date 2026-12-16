@@ -57,6 +57,21 @@
 
 - Semua state UI (`Ui`) tinggal di `thread_local`; `WM_PAINT` memakai double
   buffer GDI agar tidak berkedip.
-- Dialog consent (30 detik) **belum** ikut ditata — masih kontrol klasik
-  (tindak lanjut U-2).
+- Dialog consent (30 detik) ditata di U-2 (lihat di bawah); sebelumnya masih
+  kontrol klasik.
 - Screenshot bukti: lihat `docs/test-evidence/u-1-host-ui.txt`.
+
+## Tambahan U-2 (2026-12-16)
+
+- **Dialog consent** memakai token/komponen yang sama (`paint_button` dipakai
+  bersama jendela utama): popup tanpa bingkai `WS_EX_TOPMOST`, header 36px
+  (bisa diseret), ID peminta 40px berkelompok `123 456 789`, penjelasan,
+  progress bar + hitung mundur ("Ditolak otomatis dalam N dtk"), tombol
+  Tolak (outline) dan Terima (default). Tema mengikuti Windows.
+- **Keselamatan:** tidak ada pintasan keyboard untuk *Terima* (dialog merebut
+  foreground; Enter yang ditujukan ke jendela lain tidak boleh menyerahkan
+  kendali). Esc, tombol tutup, dan habis waktu = tolak (H-4).
+- **Menu klik kanan tray:** status (ID + Siaga/Sedang dikendalikan), Buka
+  jendela, Stop sesi (aktif hanya saat ada sesi), Keluar. Memakai menu popup
+  native Windows (bukan digambar sendiri), model teks/aturannya ada di
+  `prompts.rs` dan diuji unit.

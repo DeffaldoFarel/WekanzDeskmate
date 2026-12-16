@@ -5,6 +5,7 @@
 //! * [`rendezvous`] — the host's `REGISTER` + heartbeat.
 //! * [`allowlist`] — optional list of viewer IDs that may connect (H-7).
 //! * [`indicator`] — the "being controlled" tray state, tooltip and icon (H-10).
+//! * [`prompts`] — consent-dialog wording/countdown and the tray menu model (U-2).
 //! * [`logbook`] — the session log (never a secret).
 //! * [`ui`] — the Win32 window, tray icon and consent dialog (F1-12b).
 //!
@@ -17,6 +18,7 @@ pub mod capture;
 pub mod host;
 pub mod indicator;
 pub mod logbook;
+pub mod prompts;
 pub mod rendezvous;
 pub mod session;
 pub mod ui;

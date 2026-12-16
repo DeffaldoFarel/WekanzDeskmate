@@ -1,0 +1,20 @@
+U-2 — dialog consent + menu tray (2026-12-16)
+
+Dialog consent: popup topmost bergaya design system (terang/gelap mengikuti
+Windows), ID peminta berkelompok, progress + hitung mundur, Tolak/Terima.
+Dilihat langsung (screenshot layar, tema gelap): header "Permintaan akses",
+"123 456 789", teks penjelasan, bar, "Ditolak otomatis dalam 22 dtk", tombol
+Tolak (outline) + Terima (primer). Tidak ada pintasan keyboard untuk Terima.
+
+Menu tray (klik kanan): status, Buka jendela, Stop sesi (nonaktif bila tidak
+ada sesi), Keluar. Menu native; jalur perintahnya diuji lewat WM_COMMAND.
+Belum dilihat secara visual (klik kanan sungguhan pada ikon tray tidak diuji).
+
+Bukti otomatis:
+  prompts::tests (6)         pengelompokan ID, hitung mundur, progress, id perintah, aturan menu
+  ui::win_ui::tests (2)      layout dialog muat di 100-200% DPI; klik -> tombol yang benar
+  tests/ui_smoke.rs          jendela+tray nyata: perintah Stop sesi -> stop flag; Keluar -> quit flag;
+                             dialog: Terima=true, Tolak=false (jalur WM_COMMAND), habis waktu=false
+  cargo test --workspace         hijau
+  cargo clippy ... -D warnings   bersih
+  cargo fmt --all -- --check     bersih

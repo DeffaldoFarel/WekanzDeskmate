@@ -21,7 +21,7 @@
 - [x] `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings`,
       `cargo test --workspace` hijau; bukti di
       `docs/test-evidence/u-1-host-ui.txt`.
-- [ ] U-2 (berikutnya): dialog consent + (opsional) menu tray kanan.
+- [x] U-2: dialog consent + menu tray kanan (lihat bagian U-2 di bawah).
 
 Catatan bukti: pengujian interaksi memakai `PostMessage` WM_LBUTTONDOWN/UP ke
 HWND (klik window-relatif) — alat capture desktop sempat memindahkan/menimkan
@@ -46,3 +46,14 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] 5 unit + 4 test integrasi.
 - [ ] Belum: UI untuk mengedit daftar (saat ini edit `allowed_ids.txt` manual).
 - [ ] Catatan: `HELLO.viewer_id` belum divalidasi terhadap `viewer_pubkey` di sesi; log lama masih memakai ID klaim untuk sesi yang lolos.
+
+# U-2 — Dialog consent + menu tray
+
+**Status: selesai (2026-12-16).** ADR-0006 (tambahan U-2). Bukti:
+`docs/test-evidence/u-2-consent-tray.txt`.
+
+- [x] Dialog consent di design system: ID berkelompok, progress + hitung mundur, Tolak/Terima.
+- [x] Tidak ada pintasan Terima; Esc / tutup / habis waktu = tolak.
+- [x] Menu klik kanan tray: status, Buka jendela, Stop sesi (hanya saat ada sesi), Keluar.
+- [x] `prompts.rs` (model teks + menu, diuji), `paint_button` dipakai bersama.
+- [ ] Belum: menu tray tidak digambar sendiri (native), dan belum diuji dengan klik kanan sungguhan.

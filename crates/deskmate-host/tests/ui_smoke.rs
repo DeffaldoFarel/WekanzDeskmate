@@ -15,8 +15,9 @@ use deskmate_core::capture::{CaptureError, Frame};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::input::RecordingSink;
 use deskmate_host::indicator::Indicator;
+use deskmate_host::prompts::TrayCommand;
 use deskmate_host::session::FrameSource;
-use deskmate_host::ui::{run_window_ui, tray_indicator};
+use deskmate_host::ui::{answer_consent, run_window_ui, send_tray_command, tray_indicator};
 use deskmate_host::{AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionLog};
 
 struct NullCapture;
@@ -84,9 +85,23 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
     wait_for(|| tray_indicator() == Some(Indicator::Ready));
     assert_eq!(tray_indicator(), Some(Indicator::Ready));
 
-    // Quit: the timer tick sees the flag and destroys the window.
-    host.quit_handle()
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // U-2: the tray menu's "Stop sesi" raises the host's Stop flag (H-8)...
+    use std::sync::atomic::Ordering::SeqCst;
+    assert!(!host.stop_handle().load(SeqCst));
+    assert!(send_tray_command(TrayCommand::Stop));
+    wait_for(|| host.stop_handle().load(SeqCst));
+    assert!(
+        host.stop_handle().load(SeqCst),
+        "Stop sesi must set the stop flag"
+    );
+
+    // ...and "Keluar" quits the host: the window is destroyed and the loop ends.
+    assert!(send_tray_command(TrayCommand::Quit));
+    wait_for(|| host.quit_handle().load(SeqCst));
+    assert!(
+        host.quit_handle().load(SeqCst),
+        "Keluar must set the quit flag"
+    );
     let deadline = Instant::now() + Duration::from_secs(3);
     while !ui_thread.is_finished() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(50));
@@ -103,6 +118,7 @@ fn the_consent_dialog_denies_on_its_own_when_the_budget_runs_out() {
     use deskmate_host::ConsentPrompt;
     use deskmate_host::ui::WindowConsent;
 
+    let _guard = CONSENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let started = Instant::now();
     // 300 ms budget instead of 30 s: the dialog's timer must deny by itself.
     let accepted = WindowConsent.ask("123456789", Duration::from_millis(300));
@@ -116,4 +132,49 @@ fn the_consent_dialog_denies_on_its_own_when_the_budget_runs_out() {
         elapsed < Duration::from_secs(5),
         "the dialog did not close itself: {elapsed:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// U-2: the consent dialog (answered through the same WM_COMMAND path a click uses)
+// ---------------------------------------------------------------------------
+
+/// Only one consent dialog may exist at a time (tests find it by class).
+static CONSENT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Open the dialog on this thread with a 30 s budget while a helper thread
+/// answers it as soon as it exists; returns the answer and how long it took.
+fn ask_and_answer(accept: bool) -> (bool, Duration) {
+    use deskmate_host::ConsentPrompt;
+    use deskmate_host::ui::WindowConsent;
+
+    let _guard = CONSENT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let helper = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if answer_consent(accept) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    let started = Instant::now();
+    let answer = WindowConsent.ask("123456789", Duration::from_secs(30));
+    let elapsed = started.elapsed();
+    assert!(helper.join().unwrap(), "the dialog never appeared");
+    (answer, elapsed)
+}
+
+#[test]
+fn the_consent_dialog_returns_true_when_terima_is_pressed() {
+    let (answer, elapsed) = ask_and_answer(true);
+    assert!(answer, "Terima must accept");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+}
+
+#[test]
+fn the_consent_dialog_returns_false_when_tolak_is_pressed() {
+    let (answer, elapsed) = ask_and_answer(false);
+    assert!(!answer, "Tolak must deny");
+    assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
 }
