@@ -550,7 +550,7 @@ mod windows_hybrid {
                         return Err(CaptureError::Timeout);
                     }
                     Err(e) => {
-                        log::debug!("lock helper frame failed, trying local capture: {e}");
+                        log::warn!("lock helper frame failed, trying local capture: {e}");
                         self.helper_active = false;
                         self.bridge.set_active(false);
                     }
