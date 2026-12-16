@@ -22,3 +22,7 @@ semua lewat server VPS sungguhan (jalur "relay"), satu PC (host dan viewer di me
    f1-14-server-grep.txt (server lokal). Log server VPS tidak bisa dibaca dari sini (perlu ssh pemilik).
 7. Stop dari host < 1 detik:                                      LULUS
    tes local_stop...: BYE tiba di viewer 10,8 ms; uji jendela nyata F1-14: 43-73 ms.
+
+Tambahan — Android ke host asli (HP fisik SM-S948B, debug APK, lewat VPS):
+ terhubung ke host 104678989 dengan password uji; layar 1280x720, frame pertama 167 ms,
+ chip 25,1 fps • 15,3 Mbps • 38 ms; sesi ditutup dari app (tombol putus). Dialog persetujuan tidak muncul.
