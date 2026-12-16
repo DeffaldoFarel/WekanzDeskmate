@@ -26,3 +26,11 @@ semua lewat server VPS sungguhan (jalur "relay"), satu PC (host dan viewer di me
 Tambahan — Android ke host asli (HP fisik SM-S948B, debug APK, lewat VPS):
  terhubung ke host 104678989 dengan password uji; layar 1280x720, frame pertama 167 ms,
  chip 25,1 fps • 15,3 Mbps • 38 ms; sesi ditutup dari app (tombol putus). Dialog persetujuan tidak muncul.
+
+Tambahan — allowlist (H-7) dengan HP fisik, host asli 104678989, lewat VPS:
+ A. allowed_ids.txt = 801212673 (HP terdaftar)  -> sesi diterima (sessions.log: accepted, password_only).
+ B. allowed_ids.txt = 999999999 (HP tidak terdaftar), password benar -> ditolak; log host:
+    "viewer=801212673 result=rejected detail=not in allowlist"; app menampilkan
+    "The host rejected the password. Check it in the host app." (sengaja sama dengan password salah,
+    supaya perangkat tak terdaftar tidak bisa membedakannya).
+ Setelah uji berkas allowed_ids.txt dihapus (kembali terbuka, seperti semula).
