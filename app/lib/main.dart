@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/host_history.dart';
 import 'src/key_input.dart';
 import 'src/remote_surface.dart';
 import 'src/trackpad_surface.dart';
@@ -47,6 +48,9 @@ class ConnectPage extends StatefulWidget {
 class _ConnectPageState extends State<ConnectPage> {
   final _id = TextEditingController();
   final _password = TextEditingController();
+
+  /// V-10: ID host yang pernah dipakai (history.txt).
+  HostHistory _history = HostHistory();
 
   String _dir = '';
   String? _localConfig;
@@ -245,10 +249,18 @@ class _ConnectPageState extends State<ConnectPage> {
       if (await configFile.exists()) {
         _localConfig = await configFile.readAsString();
       }
-      final lastHostFile = File('$_dir/last_host.txt');
-      final lastHost = await lastHostFile.exists()
-          ? (await lastHostFile.readAsString()).trim()
-          : '';
+      final historyFile = File('$_dir/history.txt');
+      final loaded = await historyFile.exists()
+          ? HostHistory.parse(await historyFile.readAsString())
+          : HostHistory();
+      if (loaded.isEmpty) {
+        // Migrasi dari versi sebelum riwayat: hanya satu ID terakhir.
+        final legacy = File('$_dir/last_host.txt');
+        if (await legacy.exists()) {
+          loaded.add((await legacy.readAsString()).trim());
+        }
+      }
+      final lastHost = loaded.latest ?? '';
       final edgeFile = File('$_dir/max_edge.txt');
       final edge = int.tryParse(
         await edgeFile.exists() ? (await edgeFile.readAsString()).trim() : '',
@@ -258,6 +270,7 @@ class _ConnectPageState extends State<ConnectPage> {
       setState(() {
         _server =
             '${cfg.host}  •  rendezvous ${cfg.rendezvousPort}  •  relay ${cfg.relayPort}';
+        _history = loaded;
         if (RegExp(r'^\d{9}$').hasMatch(lastHost)) {
           _id.text = lastHost;
         }
@@ -271,12 +284,23 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  /// Catat [id] sebagai yang terbaru (V-10) dan simpan ke history.txt.
   Future<void> _rememberHost(String id) async {
+    if (mounted) setState(() => _history.add(id));
+    await _saveHistory();
+  }
+
+  void _forgetHost(String id) {
+    setState(() => _history.remove(id));
+    unawaited(_saveHistory());
+  }
+
+  Future<void> _saveHistory() async {
     if (_dir.isEmpty) return;
     try {
-      await File('$_dir/last_host.txt').writeAsString(id);
+      await File('$_dir/history.txt').writeAsString(_history.serialize());
     } catch (_) {
-      // Menyimpan ID terakhir itu kenyamanan, bukan syarat sesi.
+      // Riwayat itu kenyamanan, bukan syarat sesi.
     }
   }
 
@@ -651,6 +675,12 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ),
         ],
+        const SizedBox(height: 16),
+        HostHistoryList(
+          ids: _history.ids,
+          onPick: (id) => setState(() => _id.text = id),
+          onRemove: _forgetHost,
+        ),
         const SizedBox(height: 24),
         Text(
           'Status: $_stateLabel',

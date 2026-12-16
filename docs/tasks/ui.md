@@ -57,3 +57,13 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Menu klik kanan tray: status, Buka jendela, Stop sesi (hanya saat ada sesi), Keluar.
 - [x] `prompts.rs` (model teks + menu, diuji), `paint_button` dipakai bersama.
 - [ ] Belum: menu tray tidak digambar sendiri (native), dan belum diuji dengan klik kanan sungguhan.
+
+# V-10 — Riwayat koneksi (Android)
+
+**Status: selesai (2026-12-16).** Bukti: `docs/test-evidence/v-10-history.txt`.
+
+- [x] `app/lib/src/host_history.dart`: model (maks 5, terbaru dulu, tanpa duplikat) + widget daftar.
+- [x] `main.dart`: history.txt, migrasi dari last_host.txt, ketuk mengisi ID, X menghapus.
+- [x] 9 test Dart; `flutter analyze` bersih.
+- [ ] Belum: dicoba di emulator/HP (penyimpanan lewat channel Android).
+- [ ] Belum: APK release baru (`dist/` masih build lama).

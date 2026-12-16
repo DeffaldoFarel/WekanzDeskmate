@@ -1,0 +1,17 @@
+V-10 — riwayat koneksi (2026-12-16)
+
+Layar connect di app Android menampilkan "Riwayat": sampai 5 ID host terakhir,
+terbaru di atas, tanpa duplikat, tampil berkelompok (123 456 789). Ketuk = isi
+kolom ID; tombol X = hapus satu ID. Hanya ID yang disimpan (history.txt di
+filesDir), tidak pernah password. ID terbaru mengisi kolom saat app dibuka.
+Migrasi: bila history.txt belum ada, last_host.txt lama dibaca sebagai entri awal.
+
+Bukti otomatis:
+  test/host_history_test.dart (9)  urutan/dedupe/batas 5, abaikan non-9-digit,
+                                   serialize<->parse, berkas rusak (CRLF/sampah),
+                                   hapus/kosongkan, widget: ketuk memilih, X menghapus satu
+  flutter analyze                  No issues found
+  flutter test                     22 lulus (13 lama + 9 baru)
+
+Belum diuji: baca/tulis history.txt lewat channel penyimpanan Android dan
+tampilan di emulator/HP (tes widget memakai daftar yang disuntikkan).
