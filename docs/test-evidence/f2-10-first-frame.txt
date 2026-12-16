@@ -1,0 +1,63 @@
+# F2-10 — Frame pertama cepat: bukti uji (2026-12-16)
+
+## Gejala
+
+App Android (emulator) kadang menunggu lama untuk frame pertama:
+
+| Pengukuran | Nilai |
+|---|---|
+| app, sesi setelah reconnect (F2-8) | 35 099–39 929 ms |
+| app, sesi F2-9 | 10 288 ms lalu 1 052 ms (sesi berikutnya) |
+| app, siklus connect/disconnect beruntun (instrumentasi debugPrint) | 4 470 ms; 12 358 ms; 129–149 ms |
+| viewer CLI (host baru start, layar sama) | 100–150 ms |
+
+Jadi lambatnya bukan di host "dingin" dan bukan di decode: byte frame tiba
+terlambat (log `[dm] first frame bytes=… after 12358 ms`), sementara decode
+hanya 50–250 ms.
+
+## Akar masalah
+
+`crates/deskmate-core/src/capture/windows.rs`, `DxgiCapture::grab_with`:
+
+```rust
+if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+    return Err(CaptureError::Timeout);
+}
+```
+
+Aturan ini benar untuk update "pointer saja" setelah frame pertama, tetapi
+salah untuk **akuisisi pertama** setelah `DuplicateOutput`: DXGI menyerahkan
+gambar desktop saat ini walau belum ada presentasi baru (kedua penghitung nol).
+Frame itu dibuang → viewer menunggu sampai ada perubahan di layar host (4–40 s
+pada desktop statis).
+
+## Perbaikan
+
+Akuisisi pertama (`frame_seq == 0`) dipakai walau `LastPresentTime == 0` dan
+`AccumulatedFrames == 0`; bila `resource` tetap `None` pada akuisisi pertama,
+kembali `Timeout` (perilaku lama). Setelah `frame_seq > 0` aturan lama berlaku.
+
+## Bukti sesudah perbaikan
+
+Emulator `Pixel_10_Pro_XL` (1344×2992), host 2560×1440, lewat relay VPS; layar
+host statis (halaman browser terbuka, tanpa animasi); 6 siklus tap Connect →
+tunggu frame pertama → tap disconnect → 6 s:
+
+```
+cycle 1: bytes=278755 after 419 ms -> decoded decode=148ms firstFrame=535 ms
+cycle 2: bytes=160952 after 319 ms -> decoded decode=106ms firstFrame=374 ms
+cycle 3: bytes=152132 after 332 ms -> decoded decode=155ms firstFrame=384 ms
+cycle 4: bytes=113164 after 324 ms -> decoded decode=106ms firstFrame=360 ms
+cycle 5: bytes=119926 after 259 ms -> decoded decode=112ms firstFrame=336 ms
+cycle 6: bytes=126417 after 218 ms -> decoded decode=86ms  firstFrame=299 ms
+```
+
+Frame pertama kini **0,3–0,5 s** (sebelumnya 1–40 s). Viewer CLI tetap 100–150 ms.
+
+## Verifikasi
+
+- `cargo fmt --all -- --check` bersih
+- `cargo clippy --workspace --all-targets -- -D warnings` bersih
+- `cargo test --workspace` hijau
+- `flutter analyze` bersih, `flutter test` 12 lulus
+- Instrumentasi `debugPrint` sementara sudah dihapus setelah pengukuran

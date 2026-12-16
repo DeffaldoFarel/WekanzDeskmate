@@ -85,5 +85,12 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 
 - **Tujuan:** HP/emulator Android mengontrol PC Windows lewat `deskmate-server` di VPS, item V-2..V-12 terverifikasi.
 - **Selesai:** dijalankan di emulator `Pixel_10_Pro_XL` (x86_64, 1344×2992), host Windows 2560×1440, lewat relay VPS; identitas viewer emulator `610116813`. Sesi 166 dan 395 frame, BYE tercatat di log host (tombol disconnect AppBar), relay VPS `bridging session …`. Ringkasan V-2..V-12 dan bukti per item ada di `docs/test-evidence/f2-9-e2e-emulator.txt`.
-- **Keterbatasan:** belum ada HP fisik terpasang — bukti diambil di emulator resmi sesuai keputusan Kak; latensi frame pertama setelah host dingin 1–40 s (warm-up capture), sesi hangat ~1 s; keepalive idle > 5 menit belum diuji di run ini.
-- **Status fase:** seluruh item F2-0..F2-9 ✅ (bukti di `docs/test-evidence/f2-*.txt`), kecuali catatan emulator di atas.
+- **Keterbatasan:** belum ada HP fisik terpasang — bukti diambil di emulator resmi sesuai keputusan Kak; latensi frame pertama sempat 1–40 s (ternyata bukan warm-up capture — akar masalah + perbaikan di F2-10); keepalive idle > 5 menit belum diuji di run ini.
+- **Status fase:** seluruh item F2-0..F2-10 ✅ (bukti di `docs/test-evidence/f2-*.txt`), kecuali catatan emulator di atas.
+
+## F2-10 — Frame pertama cepat (DXGI primed) ✅ (2026-12-16)
+
+- **Masalah:** sesi pertama kadang menunggu 1–40 s sebelum frame pertama muncul; hipotesis awal "warm-up capture DXGI" ternyata salah — viewer CLI mengukur 100–150 ms pada host dingin, sementara app Android 4,5–12,4 s pada layar host statis.
+- **Akar masalah:** `DxgiCapture::grab_with` mengembalikan `Timeout` setiap kali `LastPresentTime == 0 && AccumulatedFrames == 0`, termasuk **akuisisi pertama** setelah `DuplicateOutput`. DXGI memang menyerahkan gambar desktop saat ini pada akuisisi pertama walau tak ada perubahan yang dipresentasikan — frame itu dibuang, jadi viewer menunggu sampai ada gerakan di layar host.
+- **Perbaikan:** `crates/deskmate-core/src/capture/windows.rs` — akuisisi pertama (`frame_seq == 0`) dipakai walau kedua penghitung nol; bila resource tetap `None` pada akuisisi pertama → `Timeout` seperti sebelumnya.
+- **Bukti:** 6 siklus connect → disconnect di emulator (layar host statis): frame pertama **299, 336, 360, 374, 384, 535 ms** (byte tiba 218–419 ms, decode 86–155 ms); sebelum perbaikan siklus yang sama memberi 4 470 ms dan 12 358 ms. Detail di `docs/test-evidence/f2-10-first-frame.txt`. `cargo fmt --check` bersih, `cargo clippy -D warnings` bersih, `cargo test --workspace` hijau, `flutter analyze` bersih, 12 tes Flutter lulus.

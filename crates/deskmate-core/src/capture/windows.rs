@@ -332,12 +332,24 @@ impl DxgiCapture {
     ) -> Result<Frame, CaptureError> {
         // Pointer-only updates carry no desktop image (LastPresentTime == 0 and
         // no accumulated frames): report "nothing new" without touching the GPU.
-        if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 {
+        //
+        // Exception: the very first acquisition after the duplication opens.
+        // DXGI hands back the current desktop even when nothing was presented
+        // since `DuplicateOutput` (both counters zero). Dropping it left the
+        // viewer on a placeholder until something on the host moved — seen as
+        // 4–40 s "frame pertama" times on a static desktop.
+        if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 && self.frame_seq > 0 {
             return Err(CaptureError::Timeout);
         }
-        let resource = resource.ok_or_else(|| {
-            CaptureError::Internal("AcquireNextFrame succeeded without a resource".to_owned())
-        })?;
+        let Some(resource) = resource else {
+            return if self.frame_seq == 0 {
+                Err(CaptureError::Timeout)
+            } else {
+                Err(CaptureError::Internal(
+                    "AcquireNextFrame succeeded without a resource".to_owned(),
+                ))
+            };
+        };
         // SAFETY: the duplication always hands back a texture2d-backed resource.
         let texture: ID3D11Texture2D = resource
             .cast()
