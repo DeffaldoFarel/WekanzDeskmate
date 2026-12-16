@@ -58,8 +58,27 @@ server_pubkey = "0123…cdef"   # 64 karakter hex, kunci publik server kamu
 |---|---|
 | Rust 1.98+ | ✅ terpasang |
 | Git | ✅ |
-| Flutter SDK | ❌ belum — dibutuhkan mulai Fase 2 (`app/`) |
+| Flutter SDK | ✅ 3.50.3 (`C:\flutter`) |
 | Python / make | ❌ tidak dipakai (jangan tambah `Makefile`) |
+
+## Build APK release (Android)
+
+Server default di-bake saat compile Rust (tangga prioritas #3):
+
+```bash
+export DESKMATE_DEFAULT_SERVER=43.129.52.52 \
+       DESKMATE_DEFAULT_SERVER_PUBKEY=<64 hex pubkey server> \
+       DESKMATE_DEFAULT_RELAY_PORT=21117
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+  -o app/android/app/src/main/jniLibs build --release -p deskmate-mobile
+cd app && flutter build apk --release
+# hasil: app/build/app/outputs/flutter-apk/app-release.apk (universal, ~50 MB)
+```
+
+APK release ditandatangani debug key (`signingConfigs.debug` di
+`app/android/app/build.gradle.kts`) — cukup untuk sideload. Kalau build-time
+default berubah, `cargo clean -p deskmate-core -p deskmate-mobile` dulu supaya
+`option_env!` di `config.rs` ikut terkompilasi ulang.
 
 ## Struktur
 

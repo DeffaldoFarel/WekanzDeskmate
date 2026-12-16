@@ -27,6 +27,20 @@ class _RemoteVideoState extends State<RemoteVideo> {
   bool _decoding = false;
 
   @override
+  void initState() {
+    super.initState();
+    // The first frame can arrive before the session UI is built: the widget is
+    // then created with a non-null jpeg and didUpdateWidget never fires for it.
+    // Decode it here so the viewer never sits on "menunggu frame…" until the
+    // host happens to change something on screen (F2-10b).
+    final jpeg = widget.jpeg;
+    if (jpeg != null) {
+      _pending = jpeg;
+      _drain();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant RemoteVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
     final jpeg = widget.jpeg;

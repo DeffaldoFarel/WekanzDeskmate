@@ -1,0 +1,86 @@
+# F2-10b — Frame pertama di app Android (release APK): bukti uji (2026-12-16)
+
+## Gejala (release APK, install bersih di emulator, tanpa config.toml)
+
+APK release default ke VPS Kak (`43.129.52.52`, rendezvous 21116, relay 21117,
+pubkey ter-pin dari build-time default). Sesi pertama setelah connect:
+
+| Sesi | "frame pertama" di chip |
+|---|---|
+| 1 | 20 277 ms |
+| 2 | 10 382 ms |
+| 3 | 2 950 ms |
+| 4 | 780 ms |
+
+Sesi 1 screenshot: layar hitam + `menunggu frame…` padahal `terhubung` dan
+RTT 114 ms. Log host (diagnostik sementara) menunjukkan host mengirim frame
+pertama ~1 s setelah sesi dimulai:
+
+```
+dxgi first acquire: last_present=2784622148060 accum=1 resource=true
+first frame sent: 322354 bytes, seq 1
+```
+
+Jadi bukan host/capture: frame sudah dikirim, tetapi tidak ditampilkan app.
+
+## Diagnosis (debugPrint sementara, release build)
+
+```
+18:22:56.430  connected displaySize=(2560, 1440)
+18:22:56.991  frame arrived bytes=321052 after 561 ms
+18:22:57.021  rv drain start 321052 bytes      <-- hanya setelah fix initState
+```
+
+Sebelum fix (run 18:20):
+
+```
+18:20:54.455  connected displaySize=(2560, 1440)
+18:20:54.903  frame arrived bytes=321246 after 448 ms   (setState _frame)
+18:21:00.224  frame arrived bytes=279493 after 5768 ms  (baru frame ke-2)
+18:21:00.242  rv didUpdateWidget pending=279493 decoding=false
+18:21:00.332  rv frame ready 89 ms
+18:21:00.332  decoded decode=90ms firstFrame=5877 ms
+```
+
+`rv didUpdateWidget` tidak terpanggil untuk frame pertama.
+
+## Akar masalah
+
+`app/lib/src/remote_video.dart` hanya memulai decode di `didUpdateWidget`.
+Bila frame pertama tiba **sebelum** UI sesi dibangun (connect → setState →
+build), `RemoteVideo` dibuat langsung dengan `jpeg != null`; `initState` tidak
+men-decode apa pun → placeholder `menunggu frame…` bertahan sampai host
+mengubah layar (frame berikutnya) — bisa detik-an atau tak terhingga pada
+layar statis. Race ini yang membuat angka 0,3–40 s bervariasi.
+
+## Perbaikan
+
+`RemoteVideo.initState` men-decode `widget.jpeg` bila sudah ada saat widget
+dibuat. Tes regresi `app/test/remote_video_test.dart` (gagal tanpa fix, lulus
+dengan fix).
+
+## Bukti sesudah perbaikan (APK release final)
+
+```
+18:22:56.991  frame arrived bytes=321052 after 561 ms
+18:22:57.131  rv frame ready 110 ms
+18:22:57.132  decoded decode=110ms firstFrame=701 ms
+```
+
+APK final (tanpa debugPrint), dua sesi berurutan di emulator:
+`frame pertama 620 ms` dan `frame pertama 602 ms` (screenshot chip status).
+
+## APK release
+
+- `app/build/app/outputs/flutter-apk/app-release.apk` (49,6 MB, universal:
+  arm64-v8a, armeabi-v7a, x86_64; ditandatangani debug key via
+  `signingConfigs.debug`, terverifikasi `apksigner verify` v2).
+- Server default di-bake saat compile Rust:
+  `DESKMATE_DEFAULT_SERVER=43.129.52.52`,
+  `DESKMATE_DEFAULT_SERVER_PUBKEY=c389e374…b1d1b13`,
+  `DESKMATE_DEFAULT_RELAY_PORT=21117`
+  (terverifikasi: install bersih tanpa `config.toml` → baris server
+  `43.129.52.52 • rendezvous 21116 • relay 21117` dan connect sukses).
+- `cargo clippy --workspace --all-targets -- -D warnings` bersih,
+  `cargo fmt --all -- --check` bersih, `flutter analyze` bersih,
+  `flutter test` 13 lulus.

@@ -18,3 +18,4 @@ app/android/local.properties
 **/*.key
 **/*.pem
 *.log
+dist/
