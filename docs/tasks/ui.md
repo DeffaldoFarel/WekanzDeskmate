@@ -76,7 +76,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] App Android (`main.dart`, `host_history.dart`, `remote_video.dart`): layar connect, status, pesan galat, tooltip.
 - [x] Pesan galat viewer (`describe`, `ViewerError`) dan CLI viewer/server diinggriskan (sebelumnya campur Indonesia, melanggar konvensi `Display` = Inggris).
 - [x] Tes yang menegaskan teks ikut diperbarui; `cargo test/clippy/fmt` dan `flutter analyze/test` bersih.
-- [ ] Belum: PRD X-5 ("Indonesia default & Inggris", string dari file terjemahan) — sekarang string masih di dalam kode; file terjemahan + pilihan bahasa belum dibuat.
+- [x] PRD X-5 diubah (2026-12-16): UI hanya bahasa Inggris profesional; file terjemahan dan pilihan bahasa tidak diperlukan.
 - [x] Host dibangun ulang (`dist/deskmate-host.exe`) dan jendelanya dilihat: tidak ada teks terpotong; ID tetap 104678989, password tetap tersimpan. Menu tray, dialog persetujuan, dan tema terang belum dilihat ulang; APK release belum dibangun ulang.
 - Komentar kode dan dokumen `docs/` tetap berbahasa Indonesia.
 

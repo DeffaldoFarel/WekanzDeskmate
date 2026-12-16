@@ -153,7 +153,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | X-2 | Satu repo, build Windows & Android dari repo yang sama | M | `cargo build --workspace` (host/core) dan `flutter build apk` (Fase 2) jalan dari root repo |
 | X-3 | Log terstruktur + level (debug/info/warn/error) | M | Log bisa diaktifkan tanpa build ulang |
 | X-4 | Crash/sesi gagal punya kode alasan yang jelas (bukan "error") | M | Minimal 10 kode: auth_failed, peer_offline, nat_failed, timeout, busy, rejected, version_mismatch, dll. |
-| X-5 | Bahasa UI: Indonesia (default) & Inggris | C | Semua string dari file terjemahan |
+| X-5 | Bahasa UI: Inggris profesional saja (keputusan pemilik, 2026-12-16; sebelumnya Indonesia & Inggris) | C | String boleh tetap di kode; file terjemahan hanya bila bahasa lain diminta kelak |
 | X-6 | Alamat server bisa dikonfigurasi (bukan hardcoded): env → config pengguna → default build → fallback | M | `DESKMATE_SERVER=...` meng-override; config.toml dipakai bila env kosong; build dengan `DESKMATE_DEFAULT_SERVER` mengubah default; alamat hanya ada di satu modul config |
 | X-7 | `server_pubkey` di-pin; handshake ditolak bila kunci server tidak cocok | M | Ganti pubkey server → klien menolak dengan error `server_key_mismatch`, bukan diam-diam menyambung |
 
