@@ -92,3 +92,10 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [ ] Catatan: sesi yang sedang berjalan tidak diputus saat perangkatnya dihapus (berlaku untuk koneksi baru).
 - [x] App Android menampilkan ID perangkatnya sendiri ("This device", tombol salin) lewat FFI `device_id`, jadi pemilik host bisa memasukkannya ke "Allowed devices" tanpa menunggu "Recently seen".
 - [ ] Belum diuji: tema terang, DPI selain 100%, klik mouse sungguhan (tes memakai pesan jendela yang sama dengan klik).
+
+# Build ulang rilis (2026-12-16)
+
+- `dist/deskmate-host.exe`: release, server 43.129.52.52 + pubkey ter-pin di-bake; memuat lencana H-10, jendela "Allowed devices".
+- `dist/WekanzDeskmate-0.1.0-release.apk`: release, ditandatangani v2 (apksigner OK; kunci debug, seperti build rilis sebelumnya), `.so` memuat server+pubkey, kartu "This device", pesan penolakan netral.
+- Diverifikasi end-to-end: APK release terpasang di HP fisik -> terhubung ke host baru lewat VPS (sessions.log: accepted), lencana "Remote control active" muncul di layar PC selama sesi.
+- Catatan: APK masih bertanda tangan kunci debug; untuk distribusi sungguhan perlu keystore rilis.
