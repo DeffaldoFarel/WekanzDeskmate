@@ -90,5 +90,5 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Berkas rusak: tidak ditimpa. Jendela menampilkan galatnya, semua perangkat ditolak (fail closed, sama seperti host), edit diblokir sampai "Clear list".
 - [x] Tombol "Allowed devices" di kartu Host (kiri, sejajar Quit).
 - [ ] Catatan: sesi yang sedang berjalan tidak diputus saat perangkatnya dihapus (berlaku untuk koneksi baru).
-- [ ] Catatan: app Android belum menampilkan ID perangkatnya sendiri; pemilik host mengambilnya dari "Recently seen" setelah perangkat mencoba connect.
+- [x] App Android menampilkan ID perangkatnya sendiri ("This device", tombol salin) lewat FFI `device_id`, jadi pemilik host bisa memasukkannya ke "Allowed devices" tanpa menunggu "Recently seen".
 - [ ] Belum diuji: tema terang, DPI selain 100%, klik mouse sungguhan (tes memakai pesan jendela yang sama dengan klik).

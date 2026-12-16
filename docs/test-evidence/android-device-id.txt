@@ -1,0 +1,4 @@
+Android: tampilkan ID perangkat sendiri (2026-12-16)
+- FFI baru deskmate-mobile api::device_id(identity_path) -> 9 digit, dari identity.key yang sama dengan koneksi.
+- Tes Rust: the_device_id_is_nine_digits_and_stable_across_calls. flutter analyze bersih, flutter test 22 lulus.
+- Di HP fisik (SM-S948B, debug APK): kartu "This device" menampilkan 801 212 673, sama dengan viewer ID di sessions.log host (801212673). Tombol salin tersedia.

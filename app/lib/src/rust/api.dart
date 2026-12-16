@@ -17,6 +17,11 @@ Future<MobileServerConfig> resolveServerConfig({String? localConfigToml}) =>
       localConfigToml: localConfigToml,
     );
 
+/// This phone's own 9-digit device ID (the one a host owner puts on the
+/// allowlist). Creates the identity file on first use, like `connect_viewer`.
+Future<String> deviceId({required String identityPath}) =>
+    RustLib.instance.api.crateApiDeviceId(identityPath: identityPath);
+
 /// Connect to `host_id` (9 digits) with the unattended password.
 ///
 /// `identity_path` is a file in the app's private storage; it is created on

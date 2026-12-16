@@ -193,6 +193,14 @@ impl MobileViewer {
     }
 }
 
+/// This phone's own 9-digit device ID (the one a host owner puts on the
+/// allowlist). Creates the identity file on first use, like `connect_viewer`.
+pub fn device_id(identity_path: String) -> Result<String, String> {
+    DeviceIdentity::load_or_create(Path::new(&identity_path))
+        .map(|i| i.device_id())
+        .map_err(|e| e.to_string())
+}
+
 /// Connect to `host_id` (9 digits) with the unattended password.
 ///
 /// `identity_path` is a file in the app's private storage; it is created on
@@ -302,6 +310,18 @@ mod tests {
 
     const FRAME_LEN: usize = 1024;
 
+    #[test]
+    fn the_device_id_is_nine_digits_and_stable_across_calls() {
+        let dir = std::env::temp_dir().join(format!("deskmate-mobile-id-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("identity.key").to_string_lossy().into_owned();
+        let first = device_id(path.clone()).unwrap();
+        assert_eq!(first.len(), 9);
+        assert!(first.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(device_id(path).unwrap(), first, "same file, same ID");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     struct TestCapture {
         seq: u32,
     }

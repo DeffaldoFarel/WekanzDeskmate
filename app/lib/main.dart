@@ -55,6 +55,9 @@ class _ConnectPageState extends State<ConnectPage> {
   String _dir = '';
   String? _localConfig;
   String _server = 'Loading configuration…';
+
+  /// This phone's own device ID (what the host owner allowlists).
+  String _myId = '';
   String _notice = '';
   // Pesan informasi (bukan kesalahan) tampil netral, bukan merah.
   bool _noticeInfo = false;
@@ -263,11 +266,18 @@ class _ConnectPageState extends State<ConnectPage> {
       final edge = int.tryParse(
         await edgeFile.exists() ? (await edgeFile.readAsString()).trim() : '',
       );
+      String myId = '';
+      try {
+        myId = await deviceId(identityPath: '$_dir/identity.key');
+      } catch (_) {
+        // Shown as unavailable; connecting still works.
+      }
       final cfg = await resolveServerConfig(localConfigToml: _localConfig);
       if (!mounted) return;
       setState(() {
         _server =
             '${cfg.host}  •  rendezvous ${cfg.rendezvousPort}  •  relay ${cfg.relayPort}';
+        _myId = myId;
         _history = loaded;
         if (RegExp(r'^\d{9}$').hasMatch(lastHost)) {
           _id.text = lastHost;
@@ -638,6 +648,36 @@ class _ConnectPageState extends State<ConnectPage> {
       padding: const EdgeInsets.all(16),
       children: [
         Text(_server, style: theme.textTheme.bodySmall),
+        if (_myId.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Card(
+            child: ListTile(
+              title: const Text('This device'),
+              subtitle: Text(
+                groupHostId(_myId),
+                style: theme.textTheme.titleMedium,
+              ),
+              trailing: IconButton(
+                tooltip: 'Copy device ID',
+                icon: const Icon(Icons.copy),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: _myId));
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Device ID copied')),
+                  );
+                },
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+            child: Text(
+              'Give this ID to the host owner to allow this phone.',
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
+        ],
         const SizedBox(height: 20),
         TextField(
           controller: _id,
