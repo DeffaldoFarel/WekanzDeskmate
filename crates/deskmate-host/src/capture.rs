@@ -119,7 +119,9 @@ mod windows_hybrid {
     use std::time::{Duration, Instant};
 
     use deskmate_core::capture::{CaptureError, Frame};
-    use deskmate_core::helper_link::{HelperClient, HelperHandle, HelperReply, spawn_helper};
+    use deskmate_core::helper_link::{
+        HelperClient, HelperError, HelperHandle, HelperReply, spawn_helper,
+    };
     use deskmate_core::input::{InjectedEvent, InputError, InputSink};
     use deskmate_core::protocol::msg::codec;
 
@@ -197,6 +199,23 @@ mod windows_hybrid {
         cached_size: (u16, u16),
         /// (max_edge, quality) the viewer asked for; replayed to the helper on connect.
         options: (u16, u8),
+    }
+
+    impl BridgeInner {
+        /// Book a failed helper request. A *refusal* is an answer: the helper
+        /// is alive and the connection stays usable. Only a broken connection
+        /// is dropped (and re-spawned after a pause). Dropping it on a refusal
+        /// froze the lock screen for 2 s each time one input was refused.
+        fn note_failure(&mut self, e: &HelperError) -> String {
+            let message = e.to_string();
+            if !matches!(e, HelperError::Refused(_)) {
+                self.client = None;
+                self.active = false;
+                self.failed_until = Some(Instant::now() + Duration::from_secs(2));
+                self.last_error = message.clone();
+            }
+            message
+        }
     }
 
     impl Drop for BridgeInner {
@@ -376,14 +395,7 @@ mod windows_hybrid {
                     inner.active = true;
                     Ok(reply)
                 }
-                Err(e) => {
-                    inner.client = None;
-                    inner.active = false;
-                    inner.failed_until = Some(Instant::now() + Duration::from_secs(2));
-                    let message = e.to_string();
-                    inner.last_error = message;
-                    Err(inner.last_error.clone())
-                }
+                Err(e) => Err(inner.note_failure(&e)),
             }
         }
 
@@ -400,14 +412,7 @@ mod windows_hybrid {
                     inner.active = true;
                     Ok(())
                 }
-                Err(e) => {
-                    inner.client = None;
-                    inner.active = false;
-                    inner.failed_until = Some(Instant::now() + Duration::from_secs(2));
-                    let message = e.to_string();
-                    inner.last_error = message;
-                    Err(inner.last_error.clone())
-                }
+                Err(e) => Err(inner.note_failure(&e)),
             }
         }
 
@@ -527,6 +532,17 @@ mod windows_hybrid {
         /// One capture attempt, from whichever source is current.
         fn pull(&mut self) -> Result<Frame, CaptureError> {
             if self.helper_active || self.bridge.is_active() {
+                // Back to the local capture as soon as the normal desktop is
+                // the input desktop again. This cannot wait for the helper to
+                // fail: on a static or a still-open desktop it never does.
+                if self.probe_due()
+                    && self.bridge.normal_desktop()
+                    && let Ok(frame) = self.local.next_frame()
+                {
+                    self.helper_active = false;
+                    self.bridge.set_active(false);
+                    return Ok(frame);
+                }
                 match self.bridge.frame() {
                     Ok(HelperReply::Frame { seq, jpeg }) => {
                         self.helper_active = true;
@@ -534,19 +550,6 @@ mod windows_hybrid {
                     }
                     Ok(HelperReply::Timeout) => {
                         self.helper_active = true;
-                        // A static lock screen times out, and so does a secure
-                        // desktop that is gone (the user unlocked): the helper
-                        // would say "nothing changed" forever and the viewer
-                        // would stay black. Now and then ask the local capture;
-                        // it only yields a frame on the normal desktop.
-                        if self.probe_due()
-                            && self.bridge.normal_desktop()
-                            && let Ok(frame) = self.local.next_frame()
-                        {
-                            self.helper_active = false;
-                            self.bridge.set_active(false);
-                            return Ok(frame);
-                        }
                         return Err(CaptureError::Timeout);
                     }
                     Err(e) => {
@@ -661,15 +664,11 @@ mod windows_hybrid {
             // own: after an unlock the capture flips back to the normal desktop
             // and input must follow it.
             if self.bridge.is_active() {
-                return match self.bridge.input(std::slice::from_ref(event)) {
-                    Ok(()) => Ok(()),
-                    Err(e) => {
-                        self.bridge.set_active(false);
-                        Err(InputError::Sink(format!(
-                            "secure-desktop input unavailable: {e}"
-                        )))
-                    }
-                };
+                // The capture side decides when the secure desktop is gone; a
+                // refused event says nothing about that.
+                return self.bridge.input(std::slice::from_ref(event)).map_err(|e| {
+                    InputError::Sink(format!("secure-desktop input unavailable: {e}"))
+                });
             }
             match self.local.send(event) {
                 Ok(()) => Ok(()),
@@ -780,6 +779,51 @@ mod windows_hybrid {
 
         fn click() -> InjectedEvent {
             InjectedEvent::MouseMoveAbs { x: 1, y: 1 }
+        }
+
+        /// A helper that answers every frame with TIMEOUT and refuses every
+        /// input, over the real socket protocol. Serves one connection.
+        fn refusing_helper() -> (String, std::thread::JoinHandle<()>) {
+            use std::io::{BufRead, BufReader, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            let join = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let reader = BufReader::new(stream.try_clone().unwrap());
+                for line in reader.lines() {
+                    let Ok(line) = line else { return };
+                    let reply: &[u8] = if line.starts_with("AUTH ") {
+                        b"OK\n"
+                    } else if line.contains("\"frame\"") {
+                        b"TIMEOUT\n"
+                    } else if line.contains("\"quit\"") {
+                        return;
+                    } else {
+                        b"ERR not now\n"
+                    };
+                    if stream.write_all(reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            (addr, join)
+        }
+
+        #[test]
+        fn a_refused_input_does_not_interrupt_the_lock_screen_picture() {
+            let (addr, join) = refusing_helper();
+            let bridge = HelperBridge::disabled((64, 48), "must not be respawned");
+            bridge.lock().client = Some(HelperClient::connect(&addr, &[0; 16]).unwrap());
+
+            assert!(matches!(bridge.frame(), Ok(HelperReply::Timeout)));
+            assert!(bridge.input(&[click()]).is_err(), "the refusal is reported");
+            assert!(bridge.is_active(), "still on the secure desktop");
+            assert!(
+                matches!(bridge.frame(), Ok(HelperReply::Timeout)),
+                "the next frame uses the same connection, without a pause"
+            );
+            bridge.shutdown();
+            join.join().unwrap();
         }
 
         #[test]
