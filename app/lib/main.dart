@@ -21,7 +21,8 @@ const _storage = MethodChannel('deskmate/storage');
 
 /// F2-4: satu state machine kecil supaya status sesi tidak pernah "setengah
 /// jalan" (mis. tombol masih "Connect" padahal viewer sudah hidup).
-enum SessionState { idle, connecting, connected }
+/// F2-8 menambah `reconnecting` untuk auto-reconnect setelah putus jaringan.
+enum SessionState { idle, connecting, connected, reconnecting }
 
 class DeskmateApp extends StatelessWidget {
   const DeskmateApp({super.key});
@@ -80,6 +81,9 @@ class _ConnectPageState extends State<ConnectPage> {
   // --- input mode (F2-7) ---
   bool _trackpad = false;
   bool _viewOnly = false;
+
+  // --- auto-reconnect (F2-8) ---
+  bool _manualDisconnect = false;
 
   void _onFrameDecoded(int decodeMs) {
     if (_firstFrameMs != null || _connectedAt == null) return;
@@ -275,6 +279,7 @@ class _ConnectPageState extends State<ConnectPage> {
     }
     setState(() {
       _state = SessionState.connecting;
+      _manualDisconnect = false;
       _notice = '';
       _frame = null;
       _firstFrameMs = null;
@@ -343,18 +348,84 @@ class _ConnectPageState extends State<ConnectPage> {
         });
       } catch (e) {
         if (!mounted) return;
+        if (_manualDisconnect) {
+          setState(() {
+            _viewer = null;
+            _state = SessionState.idle;
+          });
+          break;
+        }
+        // F2-8 (V-9): unexpected drop → auto-reconnect with backoff.
         setState(() {
           _viewer = null;
-          _state = SessionState.idle;
-          _notice = 'Sesi berakhir — ${_humanError(e)}';
+          _state = SessionState.reconnecting;
+          _notice = 'Koneksi putus — mencoba menyambung ulang…';
         });
-        _restoreSystemUi();
         break;
+      }
+    }
+    if (mounted && _state == SessionState.reconnecting && !_manualDisconnect) {
+      unawaited(_autoReconnect());
+    }
+  }
+
+  /// F2-8: three attempts with growing backoff (3 s, 10 s, 25 s). The last
+  /// window is long enough for the host to notice the dropped session and
+  /// stop answering `busy` (V-9).
+  static const _reconnectDelays = [3, 10, 25];
+
+  Future<void> _autoReconnect() async {
+    final id = _id.text.trim();
+    final password = _password.text;
+    for (var i = 0; i < _reconnectDelays.length; i++) {
+      final attempt = i + 1;
+      await Future<void>.delayed(Duration(seconds: _reconnectDelays[i]));
+      if (!mounted || _manualDisconnect) return;
+      setState(() => _notice = 'Menyambung ulang ($attempt/3)…');
+      try {
+        final viewer = await connectViewer(
+          identityPath: '$_dir/identity.key',
+          hostId: id,
+          password: password,
+          localConfigToml: _localConfig,
+        );
+        final size = await viewer.displaySize();
+        if (!mounted || _manualDisconnect) {
+          await viewer.close();
+          return;
+        }
+        setState(() {
+          _viewer = viewer;
+          _videoW = size.$1;
+          _videoH = size.$2;
+          _connectedAt = DateTime.now();
+          _sampleAt = DateTime.now();
+          _sampleFrames = 0;
+          _sampleBytes = 0;
+          _state = SessionState.connected;
+          _notice = '';
+          _viewOnly = false;
+
+        });
+        _enterSessionUi();
+        unawaited(_pump(viewer));
+        return;
+      } catch (e) {
+        if (!mounted) return;
+        if (attempt == 3) {
+          setState(() {
+            _state = SessionState.idle;
+            _notice = 'Gagal menyambung ulang — ${_humanError(e)}';
+          });
+          _restoreSystemUi();
+        }
       }
     }
   }
 
   Future<void> _disconnect() async {
+    _manualDisconnect = true;
+
     final viewer = _viewer;
     _viewer = null;
     if (viewer != null) {
@@ -389,6 +460,9 @@ class _ConnectPageState extends State<ConnectPage> {
     if (lower.contains('timeout') || lower.contains('timed out')) {
       return 'Server tidak menjawab (timeout). Periksa koneksi internet.';
     }
+    if (lower.contains('busy')) {
+      return 'Host sedang melayani sesi lain — tunggu sebentar lalu coba lagi.';
+    }
     if (lower.contains('refused') || lower.contains('connection reset')) {
       return 'Koneksi ditolak server. Coba lagi sebentar.';
     }
@@ -399,6 +473,7 @@ class _ConnectPageState extends State<ConnectPage> {
     SessionState.idle => 'siap',
     SessionState.connecting => 'menghubungkan…',
     SessionState.connected => 'terhubung',
+    SessionState.reconnecting => 'menyambung ulang…',
   };
 
   @override
@@ -486,7 +561,11 @@ class _ConnectPageState extends State<ConnectPage> {
         ),
         const SizedBox(height: 20),
         FilledButton.icon(
-          onPressed: _state == SessionState.connecting ? null : _connect,
+          onPressed:
+              _state == SessionState.connecting ||
+                  _state == SessionState.reconnecting
+              ? null
+              : _connect,
           icon: _state == SessionState.connecting
               ? const SizedBox.square(
                   dimension: 18,
@@ -494,7 +573,11 @@ class _ConnectPageState extends State<ConnectPage> {
                 )
               : const Icon(Icons.link),
           label: Text(
-            _state == SessionState.connecting ? 'Menghubungkan…' : 'Connect',
+            _state == SessionState.connecting
+                ? 'Menghubungkan…'
+                : _state == SessionState.reconnecting
+                ? 'Menyambung ulang…'
+                : 'Connect',
           ),
         ),
         if (_notice.isNotEmpty) ...[

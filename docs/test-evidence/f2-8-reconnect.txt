@@ -1,0 +1,54 @@
+# F2-8 — Disconnect & auto-reconnect: bukti uji (2026-12-16)
+
+Lingkungan: emulator Pixel_10_Pro_XL (1344x2992), host Windows 2560x1440,
+server VPS 43.129.52.52 (relay), APK debug + host release terbaru (termasuk
+keepalive TCP pada koneksi parkir host).
+
+## Disconnect manual (V-9) — host menutup sesi < 2 s
+
+Tombol disconnect di AppBar (x≈1272, y≈243) ditekan; berkas log sesi host
+dipantau tiap 250 ms:
+
+```
+before = jumlah baris log
+tap disconnect → baris baru muncul setelah 514 ms:
+ts=1797412414 viewer=111087371 client=0.1.0 result=accepted detail=password_only / bye 0
+```
+
+Host mencatat `BYE (code 0)` → `session … accepted (password_only / bye 0)`
+dalam **514 ms** (< 2 s). Sesi baru selalu mulai dengan `_viewOnly = false`.
+
+## Auto-reconnect setelah putus jaringan (V-9)
+
+App: `SessionState.reconnecting`, tiga percobaan dengan backoff **3 s → 10 s →
+25 s** (sebelumnya 1/2/4 s dan gagal karena host masih menjawab `busy` selama
+sesi lama belum dilepas relay), lalu `_manualDisconnect` mematikan
+auto-reconnect saat tombol disconnect ditekan.
+
+Uji: airplane mode ON 12 s lalu OFF (emulator):
+
+```
+drop_at    = 1797412285
+restore_at = 1797412297
+```
+
+- Host: sesi lama berakhir `Closed after 301 frames` pada 1797412313 (28 s
+  setelah drop — relay baru melihat soket mati).
+- Relay: `bridging session …` baru pada **1797412324**, 11 s setelah jaringan
+  kembali → app menyambung ulang otomatis (percobaan ke-2 dari 3).
+- Screenshot setelah reconnect: video desktop host tampil lagi, chip status
+  `host 104678989 • terhubung • 2560×1440 • frame pertama 35099 ms`
+  (chip kualitas `0.0 fps • 0.0 Mbps • 82 ms` saat frame baru mulai).
+
+Bila ketiga percobaan tetap gagal (mis. host masih `busy`), app kembali ke form
+dengan pesan: `Gagal menyambung ulang — Host sedang melayani sesi lain — tunggu
+sebentar lalu coba lagi.` (terlihat pada percobaan pertama dengan backoff lama
+1/2/4 s: gagal karena host baru melepas sesi pada detik ke-28).
+
+## Keepalive koneksi parkir host
+
+`Host::park_once` kini memanggil `enable_keepalive` (Windows: `WSAIoctl
+SIO_KEEPALIVE_VALS`, keepalive 15 s, interval 3 s) supaya soket TCP parkir yang
+idle tidak mati diam-diam di belakang NAT. Kompilasi `cargo clippy
+--workspace --all-targets -- -D warnings` bersih; verifikasi idle > 5 menit
+belum dijalankan pada sesi ini (akan terlihat saat F2-9 pemakaian nyata).

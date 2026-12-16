@@ -76,10 +76,10 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Bukti:** hook mouse host (hanya event injected) — mode trackpad: tap hanya `BD/BU` di posisi kursor, geser = rangkaian `M` relatif; view-only: tap + swipe = **0 byte** event, lalu normal lagi setelah dimatikan; 3 widget test trackpad lulus; `flutter analyze` bersih, 12 tes Flutter lulus, workspace Rust hijau. Detail di `docs/test-evidence/f2-7-modes.txt`.
 - **Catatan:** view-only ditegakkan di sisi viewer (app tidak mengirim input) **dan** di sisi host lewat pesan protokol baru `VIEW_ONLY` (`0x0404`, ADR-0004) — host mengabaikan `INPUT_MOUSE/KEY/TEXT` selama `enabled != 0`; toggle di app ikut mengirim `send_view_only`. Tes integrasi host `view_only_makes_the_host_ignore_input_until_cleared` lulus; `ALL_MSG_TYPES` 27 → 28, docs/protocol.md §3.4 + §5.9b diperbarui.
 
-## F2-8 — Disconnect & auto-reconnect (V-9) (belum)
+## F2-8 — Disconnect & auto-reconnect (V-9) ✅ (2026-12-16)
 
-- **Tujuan:** tombol disconnect menutup sesi di host < 2 s; putus jaringan → auto-reconnect (3 percobaan, backoff).
-- **Acceptance:** host mencatat `bye`/sesi ditutup < 2 s; reconnect berhasil.
+- **Selesai:** tombol disconnect mengirim `BYE` (host menutup sesi dalam **514 ms**); putus jaringan → state `reconnecting` dengan tiga percobaan backoff **3 s → 10 s → 25 s**, berhasil menyambung ulang tanpa intervensi (uji airplane mode 12 s: relay bridging lagi 11 s setelah jaringan kembali); bila gagal semua → form dengan pesan `Host sedang melayani sesi lain…` (kata `busy` kini diterjemahkan); `_manualDisconnect` mencegah auto-reconnect saat user menekan disconnect. Tambahan: keepalive TCP (`SIO_KEEPALIVE_VALS`, 15 s/3 s) pada soket parkir host (`Host::park_once`) supaya NAT tidak memutus idle 5 menit.
+- **Bukti:** log host `viewer … sent BYE (code 0)` 514 ms setelah tap; log relay `session … closed` → `bridging session …` setelah airplane off; screenshot `host 104678989 • terhubung`. Detail di `docs/test-evidence/f2-8-reconnect.txt`. `flutter analyze` bersih, 12 tes Flutter lulus, `cargo clippy -D warnings` bersih. Catatan: uji idle > 5 menit untuk keepalive belum dijalankan (menyusul di F2-9).
 
 ## F2-9 — Uji end-to-end Android → Windows via VPS (belum)
 

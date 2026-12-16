@@ -237,6 +237,7 @@ impl Host {
     fn park_once(&self) -> Result<Option<Parked>, String> {
         let mut stream = TcpStream::connect(self.config.relay).map_err(|e| e.to_string())?;
         let _ = stream.set_nodelay(true);
+        enable_keepalive(&stream);
 
         let register = Message::Register(Register::signed(
             &self.identity,
@@ -384,6 +385,43 @@ impl Host {
         }
     }
 }
+
+/// Probe an idle parked relay connection so a NAT mapping does not expire
+/// silently between viewers (the relay would keep a dead socket and the next
+/// viewer would time out).
+#[cfg(windows)]
+fn enable_keepalive(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{
+        SIO_KEEPALIVE_VALS, SOCKET, WSAIoctl, tcp_keepalive,
+    };
+
+    let ka = tcp_keepalive {
+        onoff: 1,
+        keepalivetime: 15_000,
+        keepaliveinterval: 3_000,
+    };
+    let mut bytes: u32 = 0;
+    // SAFETY: `ka` is a valid `tcp_keepalive` for the given length; WSAIoctl
+    // only reads it and writes the byte count into `bytes`; no pointer is
+    // retained after the call.
+    unsafe {
+        WSAIoctl(
+            SOCKET(stream.as_raw_socket() as usize),
+            SIO_KEEPALIVE_VALS,
+            Some(&ka as *const _ as *const core::ffi::c_void),
+            std::mem::size_of::<tcp_keepalive>() as u32,
+            None,
+            0,
+            &mut bytes,
+            None,
+            None,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_keepalive(_stream: &TcpStream) {}
 
 fn sleep_interruptible(flag: &AtomicBool, total: Duration) {
     let mut slept = Duration::ZERO;
