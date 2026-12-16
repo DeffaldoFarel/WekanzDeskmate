@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:material_ui/material_ui.dart';
 
 /// Trackpad-style touch surface (F2-7: V-7).
@@ -10,6 +12,7 @@ class TrackpadSurface extends StatefulWidget {
     super.key,
     required this.child,
     required this.hostWidth,
+    required this.hostHeight,
     required this.onMoveRel,
     required this.onButton,
     required this.onScroll,
@@ -17,9 +20,12 @@ class TrackpadSurface extends StatefulWidget {
 
   final Widget child;
 
-  /// Host display width; sets the gain so a drag across the surface crosses
-  /// the whole host desktop.
+  /// Size of the picture being shown. It is drawn as large as fits the surface
+  /// (letterboxed), and the gain is set so that a finger travels as far over
+  /// the picture as the pointer does: a drag across the picture crosses the
+  /// whole display, whatever its shape and however the phone is held.
   final int hostWidth;
+  final int hostHeight;
 
   /// Relative movement in host pixels.
   final void Function(int dx, int dy) onMoveRel;
@@ -36,6 +42,7 @@ class TrackpadSurface extends StatefulWidget {
 
 class TrackpadSurfaceState extends State<TrackpadSurface> {
   double _width = 1;
+  double _height = 1;
   double _fracX = 0;
   double _fracY = 0;
   double _scrollAcc = 0;
@@ -51,12 +58,16 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
   static const double _tapSlop = 14;
   static const Duration _tapMax = Duration(milliseconds: 350);
 
-  /// Pixels on the host per gesture pixel.
+  /// Pixels on the host per gesture pixel: one over the scale at which the
+  /// picture is drawn. (Measuring against the width of the surface made the
+  /// pointer three times slower on a portrait display with the phone held
+  /// sideways.)
   @visibleForTesting
-  double get gain => widget.hostWidth > 0 ? widget.hostWidth / _width : 1.0;
+  double get gain => widget.hostWidth > 0 && widget.hostHeight > 0
+      ? max(widget.hostWidth / _width, widget.hostHeight / _height)
+      : 1.0;
 
-  void _onScaleStart(ScaleStartDetails details) {
-  }
+  void _onScaleStart(ScaleStartDetails details) {}
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
     if (details.pointerCount >= 2) {
@@ -121,6 +132,7 @@ class TrackpadSurfaceState extends State<TrackpadSurface> {
     return LayoutBuilder(
       builder: (context, constraints) {
         _width = constraints.maxWidth > 0 ? constraints.maxWidth : 1;
+        _height = constraints.maxHeight > 0 ? constraints.maxHeight : 1;
         return Stack(
           children: [
             Positioned.fill(child: widget.child),

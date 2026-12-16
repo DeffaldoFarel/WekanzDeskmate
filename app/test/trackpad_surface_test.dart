@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:deskmate/src/trackpad_surface.dart';
 
 void main() {
+  gainTests();
   late List<(int, int)> moves;
   late List<bool> buttons;
   late List<int> scrolls;
@@ -21,6 +22,7 @@ void main() {
               height: 400,
               child: TrackpadSurface(
                 hostWidth: 800,
+                hostHeight: 400,
                 onMoveRel: (dx, dy) => moves.add((dx, dy)),
                 onButton: (down) => buttons.add(down),
                 onScroll: (v) => scrolls.add(v),
@@ -90,5 +92,43 @@ void main() {
     expect(scrolls, isNotEmpty);
     expect(scrolls.first % 120, 0);
     expect(scrolls.first, lessThan(0), reason: 'drag down scrolls up');
+  });
+}
+
+void gainTests() {
+  testWidgets('gain follows the picture, not the width of the surface', (
+    tester,
+  ) async {
+    Future<double> gainFor(int w, int h) async {
+      final key = GlobalKey<TrackpadSurfaceState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 400,
+                height: 200,
+                child: TrackpadSurface(
+                  key: key,
+                  hostWidth: w,
+                  hostHeight: h,
+                  onMoveRel: (_, _) {},
+                  onButton: (_) {},
+                  onScroll: (_) {},
+                  child: const ColoredBox(color: Colors.black),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      return key.currentState!.gain;
+    }
+
+    // Landscape picture in a wide surface: limited by the width.
+    expect(await gainFor(800, 200), closeTo(2.0, 1e-9));
+    // Portrait picture in the same surface: limited by the height, so the
+    // pointer is not slowed down by the unused width.
+    expect(await gainFor(360, 640), closeTo(3.2, 1e-9));
   });
 }

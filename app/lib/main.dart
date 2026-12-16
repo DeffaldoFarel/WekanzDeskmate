@@ -815,6 +815,7 @@ class _ConnectPageState extends State<ConnectPage> {
                   child: _trackpad
                       ? TrackpadSurface(
                           hostWidth: _videoW,
+                          hostHeight: _videoH,
                           onMoveRel: _sendMoveRel,
                           onButton: _sendButton,
                           onScroll: _sendScroll,

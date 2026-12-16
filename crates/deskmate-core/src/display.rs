@@ -46,7 +46,7 @@ impl Rect {
         let (x, y) = self.clamp(pixel);
         let norm = |offset: i32, size: i32| {
             let size = i64::from(size.max(1));
-            ((i64::from(offset) * 65536 + 32768) / size).clamp(0, 65535) as u16
+            ((i64::from(offset) * 2 + 1) * 32768 / size).clamp(0, 65535) as u16
         };
         (norm(x - self.x, self.w), norm(y - self.y, self.h))
     }
