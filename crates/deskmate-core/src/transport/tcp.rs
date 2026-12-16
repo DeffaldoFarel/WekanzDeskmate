@@ -98,10 +98,22 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<(Envelope, Vec<u8>)>
     if n == 0 {
         return Ok(None);
     }
+    read_frame_after_first(reader, first[0]).map(Some)
+}
 
+/// Read one frame whose first byte has already been consumed.
+///
+/// Splitting this out lets a caller bound only the wait for a frame to
+/// *start* (read-timeout on the first byte) and then finish the frame without
+/// that timeout: giving up mid-frame would lose the consumed bytes and
+/// desynchronise every later read on the stream.
+pub fn read_frame_after_first<R: Read>(
+    reader: &mut R,
+    first: u8,
+) -> Result<(Envelope, Vec<u8>), TransportError> {
     // 2. The rest of the header (23 bytes) must arrive.
     let mut header = [0u8; ENVELOPE_LEN];
-    header[0] = first[0];
+    header[0] = first;
     read_exact_or_truncated(reader, &mut header[1..])?;
 
     // 3. Header-only checks first: magic / version / payload cap. No payload
@@ -121,7 +133,7 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Option<(Envelope, Vec<u8>)>
     frame.extend_from_slice(&header);
     frame.extend_from_slice(&payload);
     let (envelope, payload) = decode(&frame).map_err(TransportError::Codec)?;
-    Ok(Some((envelope, payload.to_vec())))
+    Ok((envelope, payload.to_vec()))
 }
 
 /// Read once, mapping a zero-length read on a non-empty buffer to EOF (0).

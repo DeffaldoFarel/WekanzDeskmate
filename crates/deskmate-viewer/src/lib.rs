@@ -10,15 +10,15 @@
 //!
 //! # Timeouts
 //!
-//! Every socket read sets `SO_RCVTIMEO` to the caller's budget. A read that
-//! times out before a single byte arrives surfaces as `WouldBlock`/`TimedOut`
-//! and is reported as "nothing this round" (`Ok(None)`). A timeout in the
-//! middle of a frame would desynchronise the stream; on a TCP connection that
-//! only happens if a peer stalls mid-frame for longer than the budget, so the
-//! budgets here are kept sane (≥ 50 ms for polling, seconds for handshake).
+//! The caller's budget bounds only the wait for a frame to *start*: the first
+//! byte is read with `SO_RCVTIMEO`, so an idle socket surfaces as
+//! `WouldBlock`/`TimedOut` → "nothing this round" (`Ok(None)`). Once that
+//! first byte is in, the rest of the frame is read blocking — abandoning a
+//! frame halfway would drop the bytes already consumed and desynchronise the
+//! stream (`codec: bad envelope magic`).
 
 use std::collections::VecDeque;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,7 +33,7 @@ use deskmate_core::protocol::msg::{
     VideoConfig, auth_mode, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
-use deskmate_core::transport::tcp::{read_frame, write_frame};
+use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
 use deskmate_core::video::{AssembledFrame, FeedbackTracker, Reassembler};
 
 /// Crate version, from the package metadata.
@@ -214,20 +214,34 @@ enum Frame {
 }
 
 fn read_frame_timeout(stream: &mut TcpStream, timeout: Duration) -> Result<Frame, ViewerError> {
+    // The budget bounds only the wait for a frame to START. Once the first
+    // byte is in, the rest of the frame is read without a timeout: giving up
+    // mid-frame would drop the bytes already consumed and leave the next read
+    // starting inside a payload (symptom: "codec: bad envelope magic").
     stream
         .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
         .map_err(io_error)?;
-    match read_frame(stream) {
-        Ok(Some((envelope, payload))) => Ok(Frame::Some(envelope, payload)),
-        Ok(None) => Ok(Frame::Closed),
-        Err(TransportError::Io { kind, detail }) => {
-            if kind == std::io::ErrorKind::WouldBlock || kind == std::io::ErrorKind::TimedOut {
-                Ok(Frame::Timeout)
-            } else {
-                Err(ViewerError::Io(detail))
+    let mut first = [0u8; 1];
+    let n = loop {
+        match stream.read(&mut first) {
+            Ok(n) => break n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                return Ok(Frame::Timeout);
             }
+            Err(e) => return Err(ViewerError::Io(e.to_string())),
         }
-        Err(other) => Err(viewer_error_from_transport(other)),
+    };
+    if n == 0 {
+        return Ok(Frame::Closed);
+    }
+    stream.set_read_timeout(None).map_err(io_error)?;
+    match read_frame_after_first(stream, first[0]) {
+        Ok((envelope, payload)) => Ok(Frame::Some(envelope, payload)),
+        Err(e) => Err(viewer_error_from_transport(e)),
     }
 }
 
@@ -747,6 +761,43 @@ impl ViewerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame that consumes more than the caller's budget must be read to its
+    /// end, not abandoned half-way: abandoning it dropped the bytes already
+    /// consumed and the next read started inside a payload ("bad envelope
+    /// magic"). Regression for the session dying after a few slow frames.
+    #[test]
+    fn a_slow_frame_is_not_abandoned_mid_frame() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let sender = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let payload = vec![0xABu8; 64];
+            let envelope = Envelope::new(0x0202, 7, 1, payload.len() as u32);
+            let mut frame = envelope.encode().to_vec();
+            frame.extend_from_slice(&payload);
+            // Part of the frame, a stall well past the caller's 20 ms budget,
+            // then the rest.
+            s.write_all(&frame[..10]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+            s.write_all(&frame[10..]).unwrap();
+            s.flush().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        let mut client = TcpStream::connect(addr).unwrap();
+        match read_frame_timeout(&mut client, Duration::from_millis(20)).unwrap() {
+            Frame::Some(env, payload) => {
+                assert_eq!(env.msg_type, 0x0202);
+                assert_eq!(payload.len(), 64);
+            }
+            Frame::Timeout => panic!("frame was abandoned mid-frame"),
+            Frame::Closed => panic!("stream closed unexpectedly"),
+        }
+        sender.join().unwrap();
+    }
 
     #[test]
     fn refusal_descriptions_are_human_readable() {
