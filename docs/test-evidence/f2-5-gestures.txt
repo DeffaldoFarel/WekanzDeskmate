@@ -1,0 +1,74 @@
+# F2-5 — Gestur sentuh → mouse + landscape/fullscreen: bukti uji (2026-12-16)
+
+Lingkungan: emulator Pixel_10_Pro_XL (1344x2992), host Windows 2560x1440,
+server VPS 43.129.52.52 (relay). Sesi dibuka lewat app debug (APK baru, `.so`
+`deskmate-mobile` terbaru), host `--headless` dengan password uji.
+
+## Pemetaan koordinat (tap → pointer host)
+
+Tiga tap di emulator pada sumbu x yang sama (672) dan y berbeda, posisi kursor
+Windows dibaca lewat `[System.Windows.Forms.Cursor]::Position`:
+
+| Tap emulator (x,y) | Kursor host (x,y) |
+|---|---|
+| 672, 1300 | 1280, 35 |
+| 672, 1580 | 1280, 568 |
+| 672, 1800 | 1280, 987 |
+
+Regresi linear: 1,904 px host per px layar → pita video di emulator
+y = 1282..2038 (= 756 px = 1440/1,904) dan x penuh 1344 px = 2560/1,904.
+Jadi normalisasi `nx, ny` (0..65535) mengikuti kotak video `BoxFit.contain`
+dan menembus ke seluruh layar host (2560x1440) dengan benar.
+
+## Klik (tap)
+
+Low-level mouse hook (WH_MOUSE_LL) di PC mencatat event ber-flag injected:
+
+```
+msg=0x201 x=400 y=301 flags=0x1   (WM_LBUTTONDOWN)
+msg=0x202 x=400 y=301 flags=0x1   (WM_LBUTTONUP)
+```
+
+Tap emulator di (210, 1440) → titik host (400, 301) → down + up di titik yang
+sama.
+
+## Geser (drag)
+
+`adb shell input swipe 210 1440 600 1650 800` menghasilkan:
+
+```
+msg=0x201 x=410 y=307 flags=0x1    (tombol kiri ditekan di awal geser)
+msg=0x202 x=1144 y=701 flags=0x1   (dilepas di akhir geser)
+```
+
+Tombol kiri ditahan selama gerakan lalu dilepas di titik akhir.
+
+## Pinch = zoom lokal (bukan zoom host)
+
+Widget test `app/test/remote_surface_test.dart` (3 tes lulus):
+- `tap sends a left click at the touched point` — tap → satu move (32768,32768) + [true,false]
+- `drag presses, moves and releases` — drag → move pertama > tengah, tombol [true,false]
+- `pinch zooms locally and sends no mouse events` — dua jari → `zoom > 1`, **tidak ada** move/button yang dikirim ke host
+
+Catatan implementasi: `ScaleGestureRecognizer` memenangkan arena gestur atas
+`TapGestureRecognizer`, jadi tap dideteksi di `onScaleEnd` (pointer 1 tanpa
+gerakan = klik); tombol baru ditekan saat jari benar-benar bergeser supaya
+awal pinch tidak pernah menjadi klik liar.
+
+## Landscape + fullscreen (V-12)
+
+- Saat sesi aktif, orientasi dibuka ke portrait + landscape dan
+  `SystemUiMode.immersiveSticky` aktif; saat disconnect/sesi berakhir dipulihkan
+  ke portrait + `edgeToEdge`.
+- Rotasi emulator ke landscape (`settings put system user_rotation 1`) →
+  screenshot 2992x1344, status/navigation bar Android hilang, video desktop
+  tampil besar di tengah; chip: `21.7 fps • 29.3 Mbps • 966 ms` dan
+  `host 104678989 • terhubung • 2560×1440 • frame pertama 605 ms`.
+
+## Catatan
+
+- Android menampilkan lembar "Viewing full screen" sekali saat pertama masuk
+  immersive; untuk uji ini di-dismiss (setelan `immersive_mode_confirmations`).
+- Sesi panjang 4999 frame sempat terputus saat APK di-reinstall (app ditutup) —
+  normal. Setelah sesi panjang, koneksi parkir host yang idle dibahas terpisah
+  (butuh keepalive).

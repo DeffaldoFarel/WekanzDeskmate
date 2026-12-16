@@ -715,6 +715,17 @@ impl ViewerSession {
     /// Move the mouse to normalised coordinates (0..=65535 on each axis) and,
     /// with `click`, press and release the left button.
     pub fn send_click(&mut self, nx: u16, ny: u16, click: bool) -> Result<(), ViewerError> {
+        self.send_move(nx, ny)?;
+        if click {
+            self.send_button(true)?;
+            self.send_button(false)?;
+        }
+        Ok(())
+    }
+
+    /// Move the mouse to normalised coordinates (0..=65535) without pressing
+    /// any button — the drag half of a touch gesture.
+    pub fn send_move(&mut self, nx: u16, ny: u16) -> Result<(), ViewerError> {
         let mv = Message::InputMouse(InputMouse {
             kind: mouse_kind::MOVE_ABS,
             buttons: 0,
@@ -724,23 +735,22 @@ impl ViewerSession {
         self.send_sealed(
             msg_type::INPUT_MOUSE,
             &mv.encode_payload().map_err(protocol)?,
-        )?;
-        if click {
-            // BUTTON carries the button state *after* the event: 1 = down, 0 = up.
-            for buttons in [1u8, 0u8] {
-                let ev = Message::InputMouse(InputMouse {
-                    kind: mouse_kind::BUTTON,
-                    buttons,
-                    x: 0,
-                    y: 0,
-                });
-                self.send_sealed(
-                    msg_type::INPUT_MOUSE,
-                    &ev.encode_payload().map_err(protocol)?,
-                )?;
-            }
-        }
-        Ok(())
+        )
+    }
+
+    /// Press (`down`) or release the left mouse button. `BUTTON` carries the
+    /// button state *after* the event: 1 = down, 0 = up.
+    pub fn send_button(&mut self, down: bool) -> Result<(), ViewerError> {
+        let ev = Message::InputMouse(InputMouse {
+            kind: mouse_kind::BUTTON,
+            buttons: u8::from(down),
+            x: 0,
+            y: 0,
+        });
+        self.send_sealed(
+            msg_type::INPUT_MOUSE,
+            &ev.encode_payload().map_err(protocol)?,
+        )
     }
 
     /// Send `BYE` and half-close the stream (the host reads the BYE and closes).

@@ -59,11 +59,11 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Bukti:** screenshot emulator: chip `2.0 fps • 3.1 Mbps • 37 ms` dan `host 104678989 • terhubung • 2560×1440 • frame pertama 8320 ms`, video desktop host tampil via relay VPS. `flutter analyze` bersih, 2 widget test lulus (termasuk validasi ID). Detail di `docs/test-evidence/f2-4-session-ui.txt`.
 - **Temuan tersisa (untuk F2-8):** koneksi TCP parkir host yang idle ±5 menit di belakang NAT mati diam-diam → bridging berikutnya timeout walau host hidup. Perlu TCP keepalive / park heartbeat di host.
 
-## F2-5 — Gestur sentuh → mouse (V-3, V-12) (belum)
+## F2-5 — Gestur sentuh → mouse (V-3, V-12) ✅ (2026-12-16)
 
-- **Tujuan:** tap = klik kiri, geser = mouse move (drag), pinch = zoom display (bukan zoom host); landscape & fullscreen (sembunyikan toolbar, immersive).
-- **Rencana:** `GestureDetector`/`Listener`; koordinat layar dinormalisasi ke 65535 (protocol `INPUT_MOUSE`); `SystemChrome.setPreferredOrientations` + `setEnabledSystemUIMode(immersiveSticky)`.
-- **Acceptance:** ketiga aksi terverifikasi di host (klik, move, zoom lokal).
+- **Selesai:** `app/lib/src/remote_surface.dart` — `RemoteSurface` (LayoutBuilder + `BoxFit.contain` rect) memetakan sentuhan ke koordinat normal 0..65535; tap = klik kiri, geser satu jari = tekan → move → lepas, pinch dua jari = zoom tampilan lokal 1×–4× (chip `N.N×`, tanpa event mouse ke host). Chip overlay dibungkus `IgnorePointer`. `SessionState.connected` membuka orientasi landscape dan `immersiveSticky`; disconnect/sesi berakhir memulihkan portrait + `edgeToEdge`. API Rust baru: `ViewerSession::send_move`, `send_button` (dan `MobileViewer::send_move/send_button` + binding FRB).
+- **Bukti:** kursor host bergerak sesuai regresi linear koordinat (tap 672,1580 → kursor 1280,568; pita video emulator y 1282..2038 = 1440 px host); mouse hook mencatat `WM_LBUTTONDOWN/UP` di (400,301) untuk tap dan down (410,307) → up (1144,701) untuk swipe; 3 widget test gestur lulus; screenshot landscape 2992×1344 immersive dengan chip `21.7 fps • 29.3 Mbps • 966 ms`. Detail di `docs/test-evidence/f2-5-gestures.txt`.
+- **Catatan:** ScaleGestureRecognizer menang atas TapGestureRecognizer → tap dideteksi di `onScaleEnd` (tanpa gerakan) dan tombol baru ditekan setelah jari bergeser, supaya pinch tidak menjadi klik.
 
 ## F2-6 — Keyboard & tombol khusus (V-4, V-5, V-6) (belum)
 

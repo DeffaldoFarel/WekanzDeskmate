@@ -45,12 +45,18 @@ abstract class MobileViewer implements RustOpaqueInterface {
   /// Wait up to `wait_ms` for the next whole frame (`None` on timeout).
   Future<MobileFrame?> nextFrame({required int waitMs});
 
+  /// Press (`true`) or release (`false`) the left mouse button.
+  Future<void> sendButton({required bool down});
+
   /// Move to normalised coordinates (0..=65535) and optionally left-click.
   Future<void> sendClick({
     required int nx,
     required int ny,
     required bool click,
   });
+
+  /// Move to normalised coordinates (0..=65535) without a click — drag.
+  Future<void> sendMove({required int nx, required int ny});
 
   /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
   Future<void> sendText({required String text, required bool enter});

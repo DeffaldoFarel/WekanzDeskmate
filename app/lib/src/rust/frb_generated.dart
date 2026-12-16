@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -35651430;
+  int get rustContentHash => -1866063513;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -90,11 +90,22 @@ abstract class RustLibApi extends BaseApi {
     required int waitMs,
   });
 
+  Future<void> crateApiMobileViewerSendButton({
+    required MobileViewer that,
+    required bool down,
+  });
+
   Future<void> crateApiMobileViewerSendClick({
     required MobileViewer that,
     required int nx,
     required int ny,
     required bool click,
+  });
+
+  Future<void> crateApiMobileViewerSendMove({
+    required MobileViewer that,
+    required int nx,
+    required int ny,
   });
 
   Future<void> crateApiMobileViewerSendText({
@@ -241,6 +252,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSendButton({
+    required MobileViewer that,
+    required bool down,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_bool(down, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendButtonConstMeta,
+        argValues: [that, down],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendButtonConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_button",
+        argNames: ["that", "down"],
+      );
+
+  @override
   Future<void> crateApiMobileViewerSendClick({
     required MobileViewer that,
     required int nx,
@@ -261,7 +310,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -283,6 +332,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSendMove({
+    required MobileViewer that,
+    required int nx,
+    required int ny,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_u_16(nx, serializer);
+          sse_encode_u_16(ny, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendMoveConstMeta,
+        argValues: [that, nx, ny],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendMoveConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_move",
+        argNames: ["that", "nx", "ny"],
+      );
+
+  @override
   Future<void> crateApiMobileViewerSendText({
     required MobileViewer that,
     required String text,
@@ -301,7 +390,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 7,
             port: port_,
           );
         },
@@ -335,7 +424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 8,
             port: port_,
           );
         },
@@ -366,7 +455,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 9,
             port: port_,
           );
         },
@@ -402,7 +491,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 10,
             port: port_,
           );
         },
@@ -435,7 +524,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -1136,6 +1225,10 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
   Future<MobileFrame?> nextFrame({required int waitMs}) => RustLib.instance.api
       .crateApiMobileViewerNextFrame(that: this, waitMs: waitMs);
 
+  /// Press (`true`) or release (`false`) the left mouse button.
+  Future<void> sendButton({required bool down}) => RustLib.instance.api
+      .crateApiMobileViewerSendButton(that: this, down: down);
+
   /// Move to normalised coordinates (0..=65535) and optionally left-click.
   Future<void> sendClick({
     required int nx,
@@ -1147,6 +1240,12 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
     ny: ny,
     click: click,
   );
+
+  /// Move to normalised coordinates (0..=65535) without a click — drag.
+  Future<void> sendMove({required int nx, required int ny}) => RustLib
+      .instance
+      .api
+      .crateApiMobileViewerSendMove(that: this, nx: nx, ny: ny);
 
   /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
   Future<void> sendText({required String text, required bool enter}) => RustLib

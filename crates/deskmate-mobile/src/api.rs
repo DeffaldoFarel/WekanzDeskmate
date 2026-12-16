@@ -136,6 +136,16 @@ impl MobileViewer {
         self.session.send_click(nx, ny, click).map_err(viewer_error)
     }
 
+    /// Move to normalised coordinates (0..=65535) without a click — drag.
+    pub fn send_move(&mut self, nx: u16, ny: u16) -> Result<(), String> {
+        self.session.send_move(nx, ny).map_err(viewer_error)
+    }
+
+    /// Press (`true`) or release (`false`) the left mouse button.
+    pub fn send_button(&mut self, down: bool) -> Result<(), String> {
+        self.session.send_button(down).map_err(viewer_error)
+    }
+
     /// Send `BYE` and half-close the session.
     pub fn close(&mut self) -> Result<(), String> {
         self.session.close(0, "bye").map_err(viewer_error)
@@ -374,6 +384,9 @@ mod tests {
 
         viewer.send_text("halo".to_owned(), false).unwrap();
         viewer.send_click(1000, 2000, true).unwrap();
+        viewer.send_move(32768, 16384).unwrap();
+        viewer.send_button(true).unwrap();
+        viewer.send_button(false).unwrap();
 
         let stats = viewer.stats();
         assert!(stats.frames >= 1);

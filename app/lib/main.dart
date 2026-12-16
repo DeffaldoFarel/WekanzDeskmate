@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/remote_surface.dart';
 import 'src/remote_video.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
@@ -85,9 +86,46 @@ class _ConnectPageState extends State<ConnectPage> {
     final viewer = _viewer;
     _viewer = null;
     if (viewer != null) unawaited(viewer.close());
+    _restoreSystemUi();
     _id.dispose();
     _password.dispose();
     super.dispose();
+  }
+
+  /// F2-5 (V-12): the session may be watched in landscape and without the
+  /// system bars; both are restored as soon as the session ends.
+  void _enterSessionUi() {
+    unawaited(
+      SystemChrome.setPreferredOrientations([
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+  }
+
+  void _restoreSystemUi() {
+    unawaited(
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]),
+    );
+    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
+  }
+
+  void _sendMove(int nx, int ny) {
+    final viewer = _viewer;
+    if (viewer == null) return;
+    unawaited(
+      viewer.sendMove(nx: nx, ny: ny).catchError((Object _) {}),
+    );
+  }
+
+  void _sendButton(bool down) {
+    final viewer = _viewer;
+    if (viewer == null) return;
+    unawaited(
+      viewer.sendButton(down: down).catchError((Object _) {}),
+    );
   }
 
   Future<void> _load() async {
@@ -172,6 +210,7 @@ class _ConnectPageState extends State<ConnectPage> {
         _state = SessionState.connected;
         _notice = '';
       });
+      _enterSessionUi();
       unawaited(_pump(viewer));
     } catch (e) {
       if (!mounted) return;
@@ -212,6 +251,7 @@ class _ConnectPageState extends State<ConnectPage> {
           _state = SessionState.idle;
           _notice = 'Sesi berakhir — ${_humanError(e)}';
         });
+        _restoreSystemUi();
         break;
       }
     }
@@ -226,6 +266,7 @@ class _ConnectPageState extends State<ConnectPage> {
       } catch (_) {}
     }
     if (!mounted) return;
+    _restoreSystemUi();
     setState(() {
       _state = SessionState.idle;
       _notice = 'Sesi ditutup.';
@@ -359,21 +400,22 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: Center(
+                  child: RemoteSurface(
+                    hostWidth: _videoW,
+                    hostHeight: _videoH,
+                    onMove: _sendMove,
+                    onButton: _sendButton,
                     child: _frame == null
-                        ? const Text(
-                            'menunggu frame…',
-                            style: TextStyle(color: Colors.white70),
-                          )
-                        : AspectRatio(
-                            aspectRatio: _videoW > 0 && _videoH > 0
-                                ? _videoW / _videoH
-                                : 16 / 9,
-                            child: RemoteVideo(
-                              jpeg: _frame,
-                              onDecoded: (_, decodeMs) =>
-                                  _onFrameDecoded(decodeMs),
+                        ? const Center(
+                            child: Text(
+                              'menunggu frame…',
+                              style: TextStyle(color: Colors.white70),
                             ),
+                          )
+                        : RemoteVideo(
+                            jpeg: _frame,
+                            onDecoded: (_, decodeMs) =>
+                                _onFrameDecoded(decodeMs),
                           ),
                   ),
                 ),
@@ -381,6 +423,31 @@ class _ConnectPageState extends State<ConnectPage> {
                   Positioned(
                     left: 8,
                     top: 8,
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: Colors.black54,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          child: Text(
+                            '${_fps.toStringAsFixed(1)} fps • '
+                            '${_mbps.toStringAsFixed(1)} Mbps • '
+                            '${_rttMs?.toString() ?? '-'} ms',
+                            style: chipStyle,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  left: 8,
+                  bottom: 8,
+                  child: IgnorePointer(
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: Colors.black54,
@@ -392,32 +459,11 @@ class _ConnectPageState extends State<ConnectPage> {
                           vertical: 4,
                         ),
                         child: Text(
-                          '${_fps.toStringAsFixed(1)} fps • '
-                          '${_mbps.toStringAsFixed(1)} Mbps • '
-                          '${_rttMs?.toString() ?? '-'} ms',
+                          'host ${_id.text.trim()} • $_stateLabel'
+                          '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
+                          '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}',
                           style: chipStyle,
                         ),
-                      ),
-                    ),
-                  ),
-                Positioned(
-                  left: 8,
-                  bottom: 8,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: Colors.black54,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      child: Text(
-                        'host ${_id.text.trim()} • $_stateLabel'
-                        '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
-                        '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}',
-                        style: chipStyle,
                       ),
                     ),
                   ),
