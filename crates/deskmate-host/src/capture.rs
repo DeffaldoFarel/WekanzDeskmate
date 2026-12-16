@@ -195,6 +195,8 @@ mod windows_hybrid {
         failed_until: Option<Instant>,
         last_error: String,
         cached_size: (u16, u16),
+        /// (max_edge, quality) the viewer asked for; replayed to the helper on connect.
+        options: (u16, u8),
     }
 
     impl Drop for BridgeInner {
@@ -216,6 +218,8 @@ mod windows_hybrid {
         fn is_active(&self) -> bool;
         fn set_active(&self, active: bool);
         fn size(&self) -> (u16, u16);
+        /// How the secure desktop should encode its frames (0 = leave as is).
+        fn set_options(&self, _max_edge: u16, _quality: u8) {}
     }
 
     impl SecureDesktop for HelperBridge {
@@ -233,6 +237,9 @@ mod windows_hybrid {
         }
         fn size(&self) -> (u16, u16) {
             HelperBridge::size(self)
+        }
+        fn set_options(&self, max_edge: u16, quality: u8) {
+            HelperBridge::set_options(self, max_edge, quality)
         }
     }
 
@@ -262,6 +269,7 @@ mod windows_hybrid {
                         failed_until: None,
                         last_error: String::new(),
                         cached_size,
+                        options: (0, 0),
                     })),
                 },
                 Err(e) => Self::disabled(cached_size, &format!("current_exe: {e}")),
@@ -280,6 +288,7 @@ mod windows_hybrid {
                     failed_until: Some(Instant::now() + Duration::from_secs(86_400)),
                     last_error: reason.to_owned(),
                     cached_size,
+                    options: (0, 0),
                 })),
             }
         }
@@ -314,7 +323,13 @@ mod windows_hybrid {
             inner.addr = Some(addr.clone());
             inner.handle = Some(handle);
             match HelperClient::connect(&addr, &token) {
-                Ok(client) => {
+                Ok(mut client) => {
+                    let (max_edge, quality) = inner.options;
+                    if (max_edge, quality) != (0, 0)
+                        && let Err(e) = client.set_options(max_edge, quality)
+                    {
+                        log::debug!("lock helper options not applied: {e}");
+                    }
                     inner.client = Some(client);
                     inner.failed_until = None;
                     inner.last_error.clear();
@@ -398,6 +413,26 @@ mod windows_hybrid {
             self.lock().active = active;
         }
 
+        /// Remember how the viewer wants frames encoded and pass it on to the
+        /// helper now (if it is up) and whenever it is started later.
+        pub fn set_options(&self, max_edge: u16, quality: u8) {
+            let mut inner = self.lock();
+            if max_edge != 0 || quality != 0 {
+                let q = if quality == 0 {
+                    inner.options.1
+                } else {
+                    quality
+                };
+                inner.options = (max_edge, q);
+            }
+            let (max_edge, quality) = inner.options;
+            if let Some(client) = inner.client.as_mut()
+                && let Err(e) = client.set_options(max_edge, quality)
+            {
+                log::debug!("lock helper options not applied: {e}");
+            }
+        }
+
         /// Last known secure-desktop size (display size until a frame
         /// gives the real one).
         pub fn size(&self) -> (u16, u16) {
@@ -424,6 +459,11 @@ mod windows_hybrid {
         bridge: Box<dyn SecureDesktop>,
         helper_active: bool,
         last_probe: Option<Instant>,
+        /// One counter for every frame we hand out, whichever source made it, so
+        /// the viewer sees a single increasing sequence across lock and unlock.
+        seq: u32,
+        max_edge: u16,
+        quality: u8,
     }
 
     impl HybridCapture {
@@ -436,6 +476,9 @@ mod windows_hybrid {
                 bridge: Box::new(bridge),
                 helper_active: false,
                 last_probe: None,
+                seq: 0,
+                max_edge: 0,
+                quality: 0,
             }
         }
 
@@ -452,6 +495,12 @@ mod windows_hybrid {
             true
         }
 
+        fn stamp(&mut self, mut frame: Frame) -> Frame {
+            self.seq = self.seq.wrapping_add(1);
+            frame.frame_seq = self.seq;
+            frame
+        }
+
         fn helper_frame(&self, seq: u32, jpeg: Vec<u8>) -> Frame {
             let size = self.bridge.size();
             Frame {
@@ -466,8 +515,9 @@ mod windows_hybrid {
         }
     }
 
-    impl FrameSource for HybridCapture {
-        fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+    impl HybridCapture {
+        /// One capture attempt, from whichever source is current.
+        fn pull(&mut self) -> Result<Frame, CaptureError> {
             if self.helper_active || self.bridge.is_active() {
                 match self.bridge.frame() {
                     Ok(HelperReply::Frame { seq, jpeg }) => {
@@ -524,6 +574,21 @@ mod windows_hybrid {
                 },
             }
         }
+    }
+
+    impl FrameSource for HybridCapture {
+        fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+            let was_on_helper = self.helper_active;
+            let result = self.pull();
+            if self.helper_active != was_on_helper {
+                if self.helper_active {
+                    log::info!("capture: PC is locked, streaming the lock screen from the helper");
+                } else {
+                    log::info!("capture: back on the normal desktop");
+                }
+            }
+            result.map(|f| self.stamp(f))
+        }
 
         fn size(&self) -> (u16, u16) {
             if self.helper_active || self.bridge.is_active() {
@@ -537,10 +602,14 @@ mod windows_hybrid {
 
         fn set_quality(&mut self, quality: u8) {
             self.local.set_quality(quality);
+            self.quality = quality;
+            self.bridge.set_options(self.max_edge, quality);
         }
 
         fn set_max_edge(&mut self, max_edge: u16) {
             self.local.set_max_edge(max_edge);
+            self.max_edge = max_edge;
+            self.bridge.set_options(max_edge, self.quality);
         }
     }
 
@@ -608,6 +677,7 @@ mod windows_hybrid {
             active: Arc<AtomicBool>,
             has_frame: Arc<AtomicBool>,
             input_calls: Arc<AtomicUsize>,
+            options: Arc<std::sync::Mutex<(u16, u8)>>,
         }
 
         impl SecureDesktop for FakeSecure {
@@ -636,6 +706,9 @@ mod windows_hybrid {
             }
             fn size(&self) -> (u16, u16) {
                 (64, 48)
+            }
+            fn set_options(&self, max_edge: u16, quality: u8) {
+                *self.options.lock().unwrap() = (max_edge, quality);
             }
         }
 
@@ -681,6 +754,22 @@ mod windows_hybrid {
         }
 
         #[test]
+        fn the_viewers_resolution_and_quality_reach_the_lock_screen_too() {
+            let secure = FakeSecure::default();
+            let mut cap = HybridCapture::new(
+                Box::new(FakeLocal {
+                    unlocked: Arc::new(AtomicBool::new(false)),
+                }),
+                secure.clone(),
+            );
+            cap.set_max_edge(1280);
+            cap.set_quality(60);
+            assert_eq!(*secure.options.lock().unwrap(), (1280, 60));
+            cap.set_quality(40);
+            assert_eq!(*secure.options.lock().unwrap(), (1280, 40));
+        }
+
+        #[test]
         fn the_viewer_gets_the_normal_desktop_back_after_an_unlock() {
             let secure = FakeSecure::default();
             let unlocked = Arc::new(AtomicBool::new(false));
@@ -693,7 +782,8 @@ mod windows_hybrid {
 
             // Locked: the helper delivers the lock screen, then goes quiet.
             secure.has_frame.store(true, SeqCst);
-            assert_eq!(cap.next_frame().unwrap().data, vec![0xFF, 0xD8]);
+            let lock_frame = cap.next_frame().unwrap();
+            assert_eq!(lock_frame.data, vec![0xFF, 0xD8]);
             for _ in 0..3 {
                 assert!(
                     matches!(cap.next_frame(), Err(CaptureError::Timeout)),
@@ -717,6 +807,12 @@ mod windows_hybrid {
                 }
             };
             assert_eq!(frame.data, vec![1, 2, 3], "the normal desktop is back");
+            assert!(
+                frame.frame_seq > lock_frame.frame_seq,
+                "one increasing sequence across the lock and the unlock ({} then {})",
+                lock_frame.frame_seq,
+                frame.frame_seq
+            );
             assert!(!secure.is_active(), "the helper is no longer the source");
         }
 

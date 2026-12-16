@@ -62,6 +62,11 @@ impl LockCapture {
         ScreenCapture::size(&self.capture)
     }
 
+    /// Scale frames so the longest edge is `max_edge` (0 = native size).
+    pub fn set_max_edge(&mut self, max_edge: u16) {
+        self.capture.set_max_edge(max_edge);
+    }
+
     /// Change the JPEG quality for the following frames.
     pub fn set_quality(&mut self, quality: u8) {
         self.capture.set_quality(quality);

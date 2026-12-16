@@ -80,6 +80,9 @@ pub struct DxgiCapture {
     /// Monotonic origin for `Frame::ts_us`.
     started: Instant,
     frame_seq: u32,
+    /// Set by `reinit`: the next acquisition must encode the desktop even if DXGI
+    /// reports "nothing changed" (a fresh duplication of a static desktop).
+    force_next: bool,
     /// How long `AcquireNextFrame` waits for a change.
     wait_ms: u32,
 }
@@ -238,6 +241,7 @@ impl DxgiCapture {
             started: Instant::now(),
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
+            force_next: false,
         })
     }
 
@@ -320,6 +324,7 @@ impl DxgiCapture {
         );
         self.out_size = scaled_size(self.surface_out, self.target_edge);
         self.session = Some(session);
+        self.force_next = true;
         Ok(())
     }
 
@@ -408,7 +413,8 @@ impl DxgiCapture {
         resource: Option<IDXGIResource>,
     ) -> Result<Frame, CaptureError> {
         let first = self.frame_seq == 0;
-        let desktop_changed = info.LastPresentTime != 0 || info.AccumulatedFrames != 0 || first;
+        let desktop_changed =
+            info.LastPresentTime != 0 || info.AccumulatedFrames != 0 || first || self.force_next;
 
         // Pointer state (cursor shape + position) rides on any acquisition:
         // DXGI reports a cursor-only move as a frame with no new desktop image.
@@ -438,7 +444,7 @@ impl DxgiCapture {
 
         if desktop_changed {
             let Some(resource) = resource else {
-                return if first {
+                return if first || self.force_next {
                     Err(CaptureError::Timeout)
                 } else {
                     Err(CaptureError::Internal(
@@ -463,6 +469,7 @@ impl DxgiCapture {
                 .map_err(|e| win_err("staging -> ID3D11Resource", e))?;
             // SAFETY: valid source and destination resources, both live, same size/format.
             unsafe { session.context.CopyResource(&dst, &src) };
+            self.force_next = false;
         }
 
         // Pack the staging texture (the fresh desktop, or the one already

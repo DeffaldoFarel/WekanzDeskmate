@@ -13,8 +13,8 @@ use std::sync::atomic::AtomicIsize;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, FindWindowW, GWLP_WNDPROC, GetParent, SetWindowLongPtrW, SetWindowTextW,
-    WM_CHAR, WM_MOUSEWHEEL, WNDPROC,
+    CallWindowProcW, GWLP_WNDPROC, GetParent, SetWindowLongPtrW, SetWindowTextW, WM_CHAR,
+    WM_MOUSEWHEEL, WNDPROC,
 };
 
 use crate::allowlist::{Allowlist, EditError, normalize_input};
@@ -709,10 +709,7 @@ pub(super) fn open(owner: HWND) {
         return;
     };
     let class_name = wide(DEVICES_CLASS);
-    // SAFETY: live class string; a missing window is fine.
-    if let Ok(existing) = unsafe { FindWindowW(pcwstr(&class_name), PCWSTR::null()) }
-        && !existing.0.is_null()
-    {
+    if let Ok(existing) = super::find_own_window(DEVICES_CLASS) {
         // SAFETY: live window handle.
         unsafe {
             let _ = ShowWindow(existing, SW_SHOW);
@@ -1169,12 +1166,7 @@ unsafe extern "system" fn dev_wndproc(
 // ------------------------------------------------------------- test hooks
 
 fn find_devices_window() -> Option<HWND> {
-    let class = wide(DEVICES_CLASS);
-    // SAFETY: live class string; a missing window is fine.
-    match unsafe { FindWindowW(pcwstr(&class), PCWSTR::null()) } {
-        Ok(h) if !h.0.is_null() => Some(h),
-        _ => None,
-    }
+    super::find_own_window(DEVICES_CLASS).ok()
 }
 
 /// Is the "Allowed devices" window open?

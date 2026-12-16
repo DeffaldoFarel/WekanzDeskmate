@@ -46,14 +46,7 @@ fn badge_origin(work: R, w: i32, scale: f32) -> (i32, i32) {
 }
 
 fn find_badge() -> Option<HWND> {
-    let class = wide(OVERLAY_CLASS);
-    // SAFETY: live class string; a missing window is fine.
-    match unsafe {
-        windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
-    } {
-        Ok(h) if !h.0.is_null() => Some(h),
-        _ => None,
-    }
+    super::find_own_window(OVERLAY_CLASS).ok()
 }
 
 /// Show the badge while `busy`, hide (destroy) it otherwise. Cheap when

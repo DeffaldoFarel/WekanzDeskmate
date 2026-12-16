@@ -164,6 +164,22 @@ impl HelperClient {
         )))
     }
 
+    /// Tell the helper how to encode what it captures (`max_edge` 0 = native,
+    /// `quality` 0 = unchanged). Without this the lock screen is streamed at the
+    /// full native size and the relay link backs up.
+    pub fn set_options(&mut self, max_edge: u16, quality: u8) -> Result<(), HelperError> {
+        self.write_line(&format!(
+            "{{\"type\":\"opts\",\"max_edge\":{max_edge},\"quality\":{quality}}}"
+        ))?;
+        let line = self.read_line()?;
+        if line == "OK" {
+            return Ok(());
+        }
+        Err(HelperError::Protocol(format!(
+            "unexpected opts reply: {line:?}"
+        )))
+    }
+
     /// Forward a batch of input events to the secure desktop.
     pub fn input(&mut self, events: &[InjectedEvent]) -> Result<(), HelperError> {
         let mut out = String::from("{\"type\":\"input\",\"events\":[");
@@ -288,17 +304,43 @@ pub fn serve(listener: TcpListener, token: [u8; 16], stop: Arc<AtomicBool>) {
 /// only rebuilt when it fails.
 struct LockFrameSource {
     capture: Option<LockCapture>,
+    max_edge: u16,
+    quality: u8,
 }
 
 impl LockFrameSource {
+    fn set_options(&mut self, max_edge: u16, quality: u8) {
+        self.max_edge = max_edge;
+        if (25..=85).contains(&quality) {
+            self.quality = quality;
+        }
+        self.apply_options();
+    }
+
+    fn apply_options(&mut self) {
+        if let Some(cap) = self.capture.as_mut() {
+            cap.set_max_edge(self.max_edge);
+            if self.quality != 0 {
+                cap.set_quality(self.quality);
+            }
+        }
+    }
+
     fn new() -> LockFrameSource {
-        LockFrameSource { capture: None }
+        LockFrameSource {
+            capture: None,
+            max_edge: 0,
+            quality: 0,
+        }
     }
 
     fn next_frame(&mut self) -> Result<HelperReply, HelperError> {
         if self.capture.is_none() {
             match LockCapture::open() {
-                Ok(cap) => self.capture = Some(cap),
+                Ok(cap) => {
+                    self.capture = Some(cap);
+                    self.apply_options();
+                }
                 Err(e) => return Err(HelperError::Refused(e.to_string())),
             }
         }
@@ -361,6 +403,11 @@ fn serve_client(
             let _ = stream.write_all(b"OK\n");
             stop.store(true, Ordering::Relaxed);
             return Ok(());
+        }
+        if let Some((max_edge, quality)) = parse_opts_line(line) {
+            frames.set_options(max_edge, quality);
+            let _ = stream.write_all(b"OK\n");
+            continue;
         }
         if line == "{\"type\":\"frame\"}" {
             match frames.next_frame() {
@@ -893,6 +940,23 @@ pub fn event_json(e: &InjectedEvent) -> String {
 
 /// Parse an `{"type":"input","events":[...]}` line back into events.
 /// Returns `None` when the line is not a well-formed input command.
+/// `{"type":"opts","max_edge":N,"quality":Q}` -> (N, Q).
+pub fn parse_opts_line(line: &str) -> Option<(u16, u8)> {
+    let rest = line.strip_prefix("{\"type\":\"opts\",")?;
+    let num = |key: &str| -> Option<u32> {
+        let at = rest.find(&format!("\"{key}\":"))? + key.len() + 3;
+        let digits: String = rest[at..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits.parse().ok()
+    };
+    Some((
+        u16::try_from(num("max_edge")?).ok()?,
+        u8::try_from(num("quality")?).ok()?,
+    ))
+}
+
 pub fn parse_input_line(line: &str) -> Option<Vec<InjectedEvent>> {
     let inner = line.strip_prefix("{\"type\":\"input\",\"events\":[")?;
     let inner = inner.strip_suffix("]}")?;
@@ -1124,6 +1188,34 @@ mod tests {
         let err = HelperClient::connect(&addr, &[0xCD; 16]).unwrap_err();
         assert_eq!(err, HelperError::BadToken);
         stop.store(true, Ordering::Relaxed);
+        let _ = join.join();
+    }
+
+    #[test]
+    fn an_opts_line_parses_and_rejects_garbage() {
+        assert_eq!(
+            parse_opts_line("{\"type\":\"opts\",\"max_edge\":1280,\"quality\":60}"),
+            Some((1280, 60))
+        );
+        assert_eq!(parse_opts_line("{\"type\":\"frame\"}"), None);
+        assert_eq!(
+            parse_opts_line("{\"type\":\"opts\",\"max_edge\":99999,\"quality\":60}"),
+            None,
+            "an edge that does not fit u16 is refused"
+        );
+    }
+
+    #[test]
+    fn the_helper_acknowledges_encoding_options_over_the_wire() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let token: [u8; 16] = [0xAB; 16];
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = Arc::clone(&stop);
+        let join = std::thread::spawn(move || serve(listener, token, stop2));
+        let mut client = HelperClient::connect(&addr, &token).unwrap();
+        client.set_options(1280, 60).unwrap();
+        client.quit();
         let _ = join.join();
     }
 

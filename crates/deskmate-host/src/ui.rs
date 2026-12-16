@@ -360,6 +360,33 @@ mod win_ui {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// The window of class `class` that belongs to *this* process. A plain
+    /// `FindWindowW` would also find another running host's window: the badge
+    /// of a second host would stop ours from showing, and test hooks would
+    /// poke someone else's window.
+    fn find_own_window(class: &str) -> Result<HWND, ()> {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+        let class = wide(class);
+        let mut after = HWND::default();
+        loop {
+            // SAFETY: live class string; `after` is null or a handle FindWindowExW gave us.
+            let found = unsafe { FindWindowExW(None, Some(after), pcwstr(&class), PCWSTR::null()) };
+            let Ok(h) = found else { return Err(()) };
+            if h.0.is_null() {
+                return Err(());
+            }
+            let mut pid = 0u32;
+            // SAFETY: live window handle; `pid` is a live local.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            // SAFETY: no arguments.
+            if pid == unsafe { GetCurrentProcessId() } {
+                return Ok(h);
+            }
+            after = h;
+        }
+    }
+
     fn pcwstr(buf: &[u16]) -> PCWSTR {
         PCWSTR(buf.as_ptr())
     }
@@ -2225,11 +2252,7 @@ mod win_ui {
     /// had been picked from the menu. Returns false when no window exists.
     /// (The hook the tests use.)
     pub fn send_tray_command(command: TrayCommand) -> bool {
-        let class = wide(MAIN_CLASS);
-        // SAFETY: live class string; a missing window is fine.
-        let hwnd = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
-        };
+        let hwnd = find_own_window(MAIN_CLASS);
         match hwnd {
             Ok(h) if !h.0.is_null() => {
                 // SAFETY: live window handle; posting a message touches no memory.
@@ -2244,11 +2267,7 @@ mod win_ui {
     /// Ask the host window to open the "Allowed devices" window, as its
     /// button does. Returns false when there is no host window. (Test hook.)
     pub fn open_devices_window() -> bool {
-        let class = wide(MAIN_CLASS);
-        // SAFETY: live class string; a missing window is fine.
-        let hwnd = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
-        };
+        let hwnd = find_own_window(MAIN_CLASS);
         match hwnd {
             Ok(h) if !h.0.is_null() => {
                 // SAFETY: live window handle; posting a message touches no memory.
@@ -3058,11 +3077,7 @@ mod win_ui {
     /// Answer the open consent dialog as if its button had been clicked.
     /// Returns false when no dialog is open. (Also the hook the tests use.)
     pub fn answer_consent(accept: bool) -> bool {
-        let class = wide(CONSENT_CLASS);
-        // SAFETY: live class string; a missing window is fine.
-        let hwnd = unsafe {
-            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
-        };
+        let hwnd = find_own_window(CONSENT_CLASS);
         match hwnd {
             Ok(h) if !h.0.is_null() => {
                 let id = if accept {

@@ -33,7 +33,7 @@ fn main() {
     if !args.is_empty() {
         attach_parent_console();
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    init_logger(args.is_empty());
     match run(&args) {
         Ok(()) => {}
         Err(e) => {
@@ -432,4 +432,20 @@ fn display_size() -> (u16, u16) {
 #[cfg(not(windows))]
 fn display_size() -> (u16, u16) {
     (1920, 1080)
+}
+
+/// Log to stderr, or — for the windowed host, which owns no console — to
+/// `host.log` next to the identity (truncated at each start, so it cannot
+/// grow without bound). The log never holds passwords or screen content.
+fn init_logger(windowed: bool) {
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if windowed
+        && let Ok(identity) = identity_path()
+        && let Some(dir) = identity.parent()
+        && let Ok(file) = std::fs::File::create(dir.join("host.log"))
+    {
+        builder.target(env_logger::Target::Pipe(Box::new(file)));
+    }
+    builder.init();
 }
