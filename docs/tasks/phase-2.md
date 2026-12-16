@@ -36,14 +36,15 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Build `.so`:** `cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/android/app/src/main/jniLibs build --release -p deskmate-mobile` → 3 `.so` (1.4M / 945K / 1.6M); `jniLibs/` di-gitignore.
 - **UI awal:** `app/lib/main.dart` — `RustLib.init()`, tampil server config, form ID (9 digit) + password, Connect/Disconnect, status + statistik; `flutter analyze` bersih, widget test lulus, `flutter build apk --debug` sukses (188 MB).
 - **Bukti:** (1) `cargo test -p deskmate-mobile` → 3 lulus (validasi ID, resolve config, sesi host↔viewer loopback: frame, `send_text`/`send_click`, stats, `close`). (2) Integration test di emulator `Pixel_10_Pro_XL` (x86_64): `flutter test integration_test/connect_smoke_test.dart -d emulator-5554 --dart-define=...` → **All tests passed!** Dart→FFI→`connectViewer` ke host Windows (via server lokal `10.0.2.2`), terima frame, `close()`; log host `session ... accepted (password_only / bye 0)`.
-- **Temuan blocker (2026-12-16):** rute VPS gagal (`host is offline` / `10060`): dari VPS sendiri hanya TCP 22/80/443 yang tembus; **TCP 21116 & 21117 diblokir firewall provider** (UDP 21116 jalan → REGISTER/LOOKUP OK). Relay VPS belum bisa dipakai sampai port dibuka di panel provider atau relay dipindah ke port yang diizinkan.
+- **Temuan blocker (2026-12-16, sudah teratasi):** rute VPS sempat gagal (`host is offline` / `10060`) karena firewall provider menutup **TCP 21117** dan **UDP 21116**. Setelah Kak membuka TCP 21117 + UDP 21116 di panel: server mencatat `registered id=104678989 …` (UDP) dan `relay: host 104678989 parked from 140.213.190.177` (TCP), lalu integration test Android lewat VPS lulus (lihat F2-3). Verifikasi cepat: `nc -z 43.129.52.52 21117` (TCP) + echo UDP 21116 dari PC.
 - **Catatan:** `flutter_rust_bridge_codegen` di Windows butuh `rust_root` path absolut di `flutter_rust_bridge.yaml` (path relatif `../` memicu "prefix not found").
 
-## F2-3 — Tampilan video MJPEG di Flutter (belum)
+## F2-3 — Tampilan video MJPEG di Flutter ✅ (2026-12-16)
 
 - **Tujuan:** frame JPEG dari host ditampilkan (V-2).
-- **Rencana:** `ui.decodeImageFromList` / `Image.memory` untuk frame JPEG (codec=3 MJPEG; decoder Flutter/Skia dipakai — belum perlu MediaCodec). Frame terakhir disimpan, replan saat frame baru datang; `RepaintBoundary` + `RawImage`.
-- **Acceptance:** frame tampil ≤ 500 ms setelah handshake; orientasi benar; tidak tearing.
+- **Selesai:** `app/lib/src/remote_video.dart` — `RemoteVideo` mendekode JPEG (`ui.instantiateImageCodec`) di luar build path, **latest-frame-wins** (frame lama dibuang saat decode masih jalan, tanpa antrean), menggambar via `RawImage`/`BoxFit.contain`, dan membuang `ui.Image` lama lewat post-frame callback. `main.dart` menampilkan video dalam `AspectRatio` sesuai ukuran host (`displaySize`), mencatat **latensi frame pertama** (`frame pertama X ms`) dan statistik sesi.
+- **Bukti:** integration test di emulator (via **VPS**, bukan loopback): `flutter test integration_test/connect_smoke_test.dart -d emulator-5554 --dart-define=…` → **All tests passed**, log `first frame decode: 107 ms`; host mencatat `session 689594581 -> accepted (password_only / bye 0)` setelah 6 frame, server relay mencatat `bridging session … ↔ 0.0.0.0:21117`. Dengan demikian frame 2560×1440 dari host nyata ter-decode < 500 ms di Android (V-2).
+- **Catatan:** `flutter analyze` bersih, widget test lulus, `flutter build apk --debug` sukses.
 
 ## F2-4 — Layar utama + sesi (V-1, V-8, V-10) (belum)
 

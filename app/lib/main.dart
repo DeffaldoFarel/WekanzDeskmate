@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/remote_video.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -46,6 +47,20 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _busy = false;
   MobileViewer? _viewer;
   String _stats = '';
+
+  // --- video (F2-3) ---
+  Uint8List? _frame;
+  int _videoW = 0;
+  int _videoH = 0;
+  DateTime? _connectedAt;
+  int? _firstFrameMs;
+
+  void _onFrameDecoded(int decodeMs) {
+    if (_firstFrameMs != null || _connectedAt == null) return;
+    _firstFrameMs = DateTime.now().difference(_connectedAt!).inMilliseconds;
+    if (!mounted) return;
+    setState(() {});
+  }
 
   @override
   void initState() {
@@ -104,6 +119,11 @@ class _ConnectPageState extends State<ConnectPage> {
       if (!mounted) return;
       setState(() {
         _viewer = viewer;
+        _videoW = size.$1;
+        _videoH = size.$2;
+        _frame = null;
+        _connectedAt = DateTime.now();
+        _firstFrameMs = null;
         _status = 'terhubung — host ${size.$1}×${size.$2} px';
         _busy = false;
       });
@@ -121,13 +141,17 @@ class _ConnectPageState extends State<ConnectPage> {
     while (_viewer == viewer) {
       try {
         await viewer.tick();
-        await viewer.nextFrame(waitMs: 50);
+        final frame = await viewer.nextFrame(waitMs: 50);
         final s = await viewer.stats();
         if (!mounted || _viewer != viewer) return;
         setState(() {
+          if (frame != null) {
+            _frame = frame.data;
+          }
           _stats =
-              'frame ${s.frames} • bitrate ${(s.bytes * 8 / 1024 / 1024).toStringAsFixed(1)} MB total • '
-              'rtt ${s.rttLastMs?.toStringAsFixed(0) ?? '-'} ms';
+              'frame ${s.frames} • ${(s.bytes * 8 / 1024 / 1024).toStringAsFixed(1)} MB total • '
+              'rtt ${s.rttLastMs?.toStringAsFixed(0) ?? '-'} ms'
+              '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}';
         });
       } catch (e) {
         if (!mounted) return;
@@ -185,6 +209,22 @@ class _ConnectPageState extends State<ConnectPage> {
             const SizedBox(height: 16),
             Text(_status),
             if (connected) ...[
+              const SizedBox(height: 8),
+              Expanded(
+                child: Center(
+                  child: _frame == null
+                      ? const Text('menunggu frame…')
+                      : AspectRatio(
+                          aspectRatio: _videoW > 0 && _videoH > 0
+                              ? _videoW / _videoH
+                              : 16 / 9,
+                          child: RemoteVideo(
+                            jpeg: _frame,
+                            onDecoded: (_, decodeMs) => _onFrameDecoded(decodeMs),
+                          ),
+                        ),
+                ),
+              ),
               const SizedBox(height: 8),
               Text(_stats, style: const TextStyle(fontSize: 12)),
             ],
