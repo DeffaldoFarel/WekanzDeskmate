@@ -19,7 +19,7 @@ use deskmate_host::prompts::TrayCommand;
 use deskmate_host::session::FrameSource;
 use deskmate_host::ui::{
     answer_consent, devices_add, devices_close, devices_remove, devices_window_open,
-    open_devices_window, run_window_ui, send_tray_command, tray_indicator,
+    open_devices_window, overlay_visible, run_window_ui, send_tray_command, tray_indicator,
 };
 use deskmate_host::{
     Allowlist, AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionEntry,
@@ -88,13 +88,25 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
     // H-10: idle host -> green "ready" tray; a running session -> red
     // "controlled" tray within a timer tick; back to ready when it ends.
     assert_eq!(tray_indicator(), Some(Indicator::Ready));
+    assert!(!overlay_visible(), "no badge while idle");
     let busy = host.busy_handle();
     busy.store(true, std::sync::atomic::Ordering::SeqCst);
     wait_for(|| tray_indicator() == Some(Indicator::Controlled));
     assert_eq!(tray_indicator(), Some(Indicator::Controlled));
+    // ...and the on-screen badge is up too (and was not before).
+    wait_for(overlay_visible);
+    assert!(
+        overlay_visible(),
+        "the control badge must show while controlled"
+    );
     busy.store(false, std::sync::atomic::Ordering::SeqCst);
     wait_for(|| tray_indicator() == Some(Indicator::Ready));
     assert_eq!(tray_indicator(), Some(Indicator::Ready));
+    wait_for(|| !overlay_visible());
+    assert!(
+        !overlay_visible(),
+        "the badge goes away when the session ends"
+    );
 
     // H-7: the "Allowed devices" window edits allowed_ids.txt, one click at a time.
     assert!(!devices_window_open());

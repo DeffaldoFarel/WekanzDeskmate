@@ -12,3 +12,8 @@ Bukti (otomatis):
   cargo test --workspace         hijau
   cargo clippy ... -D warnings   bersih
   cargo fmt --all -- --check     bersih
+
+Tambahan 2026-12-16 — overlay di layar
+- overlay.rs: lencana "Remote control active" (merah, atas-tengah work area, topmost, NOACTIVATE, TRANSPARENT = klik menembus), dibuat saat busy dan dihancurkan saat idle.
+- Tes: 2 unit (posisi tengah-atas di skala 100/125/150/200%, offset monitor kedua); ui_smoke: tanpa lencana saat idle -> muncul saat busy -> hilang saat selesai.
+- Dilihat langsung: tangkapan layar 2560x1440, lencana merah di tengah atas.

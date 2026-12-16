@@ -34,7 +34,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] `indicator.rs` (lintas-platform): state `Ready`/`Controlled`, tooltip, ikon 32×32.
 - [x] Tray: ikon hijau → merah (inti putih) + tooltip saat `is_busy()`; `NIM_MODIFY` tiap tick 500 ms.
 - [x] Test: unit (6) + smoke UI nyata Ready → Controlled → Ready.
-- [ ] Belum: overlay di layar (PRD H-10 menyebut "overlay kecil/tray icon"; tray dipilih).
+- [x] Overlay di layar: lencana merah "Remote control active" di tengah atas layar utama selama sesi (selalu di atas, tidak mengambil fokus, klik menembus). `ui/win_ui/overlay.rs`; muncul/hilang dalam satu tick 500 ms mengikuti `is_busy()`.
 
 # H-7 — Whitelist ID remote
 

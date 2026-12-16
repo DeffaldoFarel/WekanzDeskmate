@@ -18,7 +18,8 @@ pub use win_ui::WindowConsent;
 #[cfg(windows)]
 pub use win_ui::{
     answer_consent, devices_add, devices_close, devices_remove, devices_window_open,
-    open_devices_window, run_window_ui, send_tray_command, signal_existing_window, tray_indicator,
+    open_devices_window, overlay_visible, run_window_ui, send_tray_command, signal_existing_window,
+    tray_indicator,
 };
 
 #[cfg(not(windows))]
@@ -60,7 +61,9 @@ mod stub {
 #[cfg(windows)]
 mod win_ui {
     mod devices;
+    mod overlay;
     pub use devices::{devices_add, devices_close, devices_remove, devices_window_open};
+    pub use overlay::overlay_visible;
 
     use std::cell::RefCell;
     use std::ffi::c_void;
@@ -2739,6 +2742,7 @@ mod win_ui {
                         }
                         if let Some(h) = HOST.get() {
                             sync_tray(hwnd, Indicator::from_busy(h.is_busy()));
+                            overlay::sync(h.is_busy());
                         }
                     }
                 }
