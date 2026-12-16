@@ -17,8 +17,14 @@ use deskmate_core::input::RecordingSink;
 use deskmate_host::indicator::Indicator;
 use deskmate_host::prompts::TrayCommand;
 use deskmate_host::session::FrameSource;
-use deskmate_host::ui::{answer_consent, run_window_ui, send_tray_command, tray_indicator};
-use deskmate_host::{AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionLog};
+use deskmate_host::ui::{
+    answer_consent, devices_add, devices_close, devices_remove, devices_window_open,
+    open_devices_window, run_window_ui, send_tray_command, tray_indicator,
+};
+use deskmate_host::{
+    Allowlist, AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionEntry,
+    SessionLog,
+};
 
 struct NullCapture;
 
@@ -54,7 +60,12 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
     let store = PasswordStore::new(dir.join("password.bin"));
     let log = SessionLog::new(dir.join("sessions.log"));
     let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
-    let config = HostConfig::new(addr, addr);
+    let allowlist_path = dir.join("allowed_ids.txt");
+    let mut config = HostConfig::new(addr, addr);
+    config.allowlist_path = Some(allowlist_path.clone());
+    // A device that connected before: the editor offers it as a suggestion.
+    log.append(&SessionEntry::now("555555555", "accepted", "password_only"))
+        .unwrap();
     let capture: CaptureFactory = Arc::new(|| Box::new(NullCapture));
     let input: InputFactory = Arc::new(|| Box::new(RecordingSink::new()));
 
@@ -84,6 +95,37 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
     busy.store(false, std::sync::atomic::Ordering::SeqCst);
     wait_for(|| tray_indicator() == Some(Indicator::Ready));
     assert_eq!(tray_indicator(), Some(Indicator::Ready));
+
+    // H-7: the "Allowed devices" window edits allowed_ids.txt, one click at a time.
+    assert!(!devices_window_open());
+    assert!(open_devices_window());
+    wait_for(devices_window_open);
+    assert!(
+        devices_window_open(),
+        "the Allowed devices window must open"
+    );
+    let listed = || Allowlist::load(&allowlist_path).ids();
+    assert!(devices_add("111 111 111"));
+    wait_for(|| listed() == ["111111111"]);
+    assert_eq!(listed(), ["111111111"], "a typed, spaced ID is added");
+    assert!(devices_add("not an id"));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(listed(), ["111111111"], "an invalid ID changes nothing");
+    assert!(devices_add("222222222"));
+    wait_for(|| listed().len() == 2);
+    assert_eq!(listed(), ["111111111", "222222222"]);
+    assert!(devices_remove("111111111"));
+    wait_for(|| listed() == ["222222222"]);
+    assert_eq!(listed(), ["222222222"]);
+    assert!(devices_remove("222222222"));
+    wait_for(|| !allowlist_path.exists());
+    assert!(
+        !allowlist_path.exists(),
+        "an emptied list goes back to open: the file is removed"
+    );
+    assert!(devices_close());
+    wait_for(|| !devices_window_open());
+    assert!(!devices_window_open(), "Done closes the window");
 
     // U-2: the tray menu's "Stop session" raises the host's Stop flag (H-8)...
     use std::sync::atomic::Ordering::SeqCst;

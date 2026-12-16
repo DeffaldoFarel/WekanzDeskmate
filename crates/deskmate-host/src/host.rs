@@ -155,6 +155,16 @@ impl Host {
         self.identity.device_id()
     }
 
+    /// Where the allowlist file lives (none for hosts without one).
+    pub fn allowlist_path(&self) -> Option<std::path::PathBuf> {
+        self.config.allowlist_path.clone()
+    }
+
+    /// Viewer IDs from the logbook, newest first (for the allowlist editor).
+    pub fn recent_viewer_ids(&self, limit: usize) -> Vec<String> {
+        crate::logbook::recent_viewers(&self.log.read_all().unwrap_or_default(), limit)
+    }
+
     /// The 9-digit device ID as ASCII bytes.
     pub fn host_id(&self) -> [u8; 9] {
         self.host_id

@@ -44,7 +44,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Pemeriksaan di `session.rs` memakai ID dari kunci terbukti, sebelum verifikasi password.
 - [x] `SessionOutcome::NotAllowed` (log `rejected`), viewer menerima `AUTH_FAILED{rejected}`.
 - [x] 5 unit + 4 test integrasi.
-- [ ] Belum: UI untuk mengedit daftar (saat ini edit `allowed_ids.txt` manual).
+- [x] UI untuk mengedit daftar: tombol "Allowed devices" di kartu Host (lihat bagian H-7c di bawah).
 - [x] `HELLO.viewer_id` tidak lagi dipercaya: setelah kunci Noise terbukti, ID pakai turunan `viewer_pubkey` untuk semua hasil sesi, log, dan dialog persetujuan (ID klaim hanya dipakai untuk hasil sebelum bukti kunci: versi, sibuk, SPAKE).
 
 # U-2 — Dialog consent + menu tray
@@ -79,3 +79,16 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [ ] Belum: PRD X-5 ("Indonesia default & Inggris", string dari file terjemahan) — sekarang string masih di dalam kode; file terjemahan + pilihan bahasa belum dibuat.
 - [x] Host dibangun ulang (`dist/deskmate-host.exe`) dan jendelanya dilihat: tidak ada teks terpotong; ID tetap 104678989, password tetap tersimpan. Menu tray, dialog persetujuan, dan tema terang belum dilihat ulang; APK release belum dibangun ulang.
 - Komentar kode dan dokumen `docs/` tetap berbahasa Indonesia.
+
+# H-7c — Jendela "Allowed devices" (edit allowlist dari UI)
+
+**Status: selesai (2026-12-16).** Bukti: `docs/test-evidence/h-7c-allowed-devices.txt`.
+
+- [x] `allowlist.rs`: `ids/with_added/with_removed/render/save/load_for_edit`, `normalize_input` (`123 456-789` → `123456789`); daftar kosong = terbuka (berkas dihapus), tulis lewat berkas sementara + rename.
+- [x] `logbook.rs`: `recent_viewers` — ID dari `sessions.log`, terbaru dulu, tanpa duplikat; jadi saran "Recently seen".
+- [x] `ui/win_ui/devices.rs`: jendela modeless (milik jendela host): daftar + tombol Remove, kolom input (Enter = Add, Esc = tutup), saran "Recently seen" + Add, scroll mouse-wheel, tombol Done. Setiap perubahan langsung ditulis; sesi baru membaca ulang berkas, jadi berlaku untuk koneksi berikutnya.
+- [x] Berkas rusak: tidak ditimpa. Jendela menampilkan galatnya, semua perangkat ditolak (fail closed, sama seperti host), edit diblokir sampai "Clear list".
+- [x] Tombol "Allowed devices" di kartu Host (kiri, sejajar Quit).
+- [ ] Catatan: sesi yang sedang berjalan tidak diputus saat perangkatnya dihapus (berlaku untuk koneksi baru).
+- [ ] Catatan: app Android belum menampilkan ID perangkatnya sendiri; pemilik host mengambilnya dari "Recently seen" setelah perangkat mencoba connect.
+- [ ] Belum diuji: tema terang, DPI selain 100%, klik mouse sungguhan (tes memakai pesan jendela yang sama dengan klik).

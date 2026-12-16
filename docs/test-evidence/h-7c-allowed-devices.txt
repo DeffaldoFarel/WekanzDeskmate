@@ -1,0 +1,23 @@
+H-7c — jendela "Allowed devices" (2026-12-16)
+
+Tes otomatis:
+  allowlist (unit)   tambah ID pertama membatasi, hapus yang terakhir membuka; input
+                     "123 456-789" dinormalisasi; ID salah/duplikat ditolak; render -> parse
+                     sama; save/load round-trip; daftar kosong menghapus berkas; berkas
+                     rusak = galat untuk editor (menyebut nomor baris)
+  logbook (unit)     recent_viewers: terbaru dulu, unik, abaikan "unknown"/baris rusak
+  devices (unit, 7)  Editor menulis berkas seketika; pesan galat; saran tanpa ID yang
+                     sudah terdaftar & maks 3; berkas rusak memblokir edit sampai Clear;
+                     scroll tidak keluar daftar; layout muat & tidak bertumpuk di
+                     100/125/150/200%; klik jatuh ke tombol yang benar
+  ui_smoke           jendela asli: buka -> tambah "111 111 111" (berkas terisi) -> "not an id"
+                     (tak berubah) -> tambah 222222222 -> hapus keduanya (berkas hilang) -> Done
+  cargo test --workspace hijau; clippy -D warnings bersih; fmt bersih
+
+Dilihat langsung (tangkapan layar, tema gelap, 100% DPI): jendela dengan 3 perangkat
+terdaftar, pesan galat merah "Enter a 9-digit device ID.", "Recently seen" 3 baris; dan
+jendela host dengan tombol "Allowed devices" di sebelah Quit.
+
+Temuan saat uji: mengosongkan kolom input memicu EN_CHANGE sinkron ke jendela yang sama
+saat state sedang dipinjam -> panic "RefCell already borrowed". Diperbaiki: state dilepas
+sebelum menyentuh EDIT.

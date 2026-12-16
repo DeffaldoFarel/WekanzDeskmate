@@ -17,7 +17,8 @@
 pub use win_ui::WindowConsent;
 #[cfg(windows)]
 pub use win_ui::{
-    answer_consent, run_window_ui, send_tray_command, signal_existing_window, tray_indicator,
+    answer_consent, devices_add, devices_close, devices_remove, devices_window_open,
+    open_devices_window, run_window_ui, send_tray_command, signal_existing_window, tray_indicator,
 };
 
 #[cfg(not(windows))]
@@ -58,6 +59,9 @@ mod stub {
 
 #[cfg(windows)]
 mod win_ui {
+    mod devices;
+    pub use devices::{devices_add, devices_close, devices_remove, devices_window_open};
+
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::fs;
@@ -158,6 +162,8 @@ mod win_ui {
 
     // password edit control id.
     const ID_PW_EDIT: usize = 103;
+    /// Opens the "Allowed devices" window (posted by the button and by tests).
+    const ID_OPEN_DEVICES: usize = 310;
     /// Consent dialog ids.
     const ID_CONSENT_ACCEPT: usize = 201;
     const ID_CONSENT_DENY: usize = 202;
@@ -289,6 +295,7 @@ mod win_ui {
         Save,
         Stop,
         Autostart,
+        Devices,
         Quit,
         Min,
         Max,
@@ -570,6 +577,7 @@ mod win_ui {
         host_hint: R,
         host_footer_y: i32,
         btn_quit: R,
+        btn_devices: R,
         statusbar: R,
         total_h: i32,
     }
@@ -829,6 +837,7 @@ mod win_ui {
 
             // Card: Host.
             let quit_w = self.measure(F_LABEL, "Quit") + p(20.0);
+            let devices_w = self.measure(F_LABEL, "Allowed devices") + p(20.0);
             let top = y;
             let mut cy = top + p(12.0);
             l.host_title = R {
@@ -864,6 +873,12 @@ mod win_ui {
                 x: inner_x + inner_w - quit_w,
                 y: cy,
                 w: quit_w,
+                h: p(28.0),
+            };
+            l.btn_devices = R {
+                x: inner_x,
+                y: cy,
+                w: devices_w,
                 h: p(28.0),
             };
             cy += p(28.0) + p(12.0);
@@ -904,6 +919,9 @@ mod win_ui {
             }
             if l.btn_stop.contains(x, y) && self.busy() {
                 return Elem::Stop;
+            }
+            if l.btn_devices.contains(x, y) {
+                return Elem::Devices;
             }
             if l.btn_quit.contains(x, y) {
                 return Elem::Quit;
@@ -1465,6 +1483,15 @@ mod win_ui {
                     h: t,
                 },
                 pal.card_ring,
+            );
+            self.draw_button(
+                mem,
+                l.btn_devices,
+                "Allowed devices",
+                BtnKind::Outline,
+                self.hover == Elem::Devices,
+                self.pressed == Elem::Devices,
+                false,
             );
             self.draw_button(
                 mem,
@@ -2211,6 +2238,26 @@ mod win_ui {
         }
     }
 
+    /// Ask the host window to open the "Allowed devices" window, as its
+    /// button does. Returns false when there is no host window. (Test hook.)
+    pub fn open_devices_window() -> bool {
+        let class = wide(MAIN_CLASS);
+        // SAFETY: live class string; a missing window is fine.
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
+        };
+        match hwnd {
+            Ok(h) if !h.0.is_null() => {
+                // SAFETY: live window handle; posting a message touches no memory.
+                let _ = unsafe {
+                    PostMessageW(Some(h), WM_COMMAND, WPARAM(ID_OPEN_DEVICES), LPARAM(0))
+                };
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn activate_elem(hwnd: HWND, elem: Elem) {
         match elem {
             Elem::Copy => {
@@ -2233,6 +2280,7 @@ mod win_ui {
                 }
             }
             Elem::Autostart => toggle_autostart(hwnd),
+            Elem::Devices => devices::open(hwnd),
             Elem::Quit => request_quit(hwnd),
             Elem::Min => {
                 // SAFETY: live window handle.
@@ -2607,6 +2655,10 @@ mod win_ui {
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
                 if let Some(command) = TrayCommand::from_id(id) {
                     run_tray_command(hwnd, command);
+                    return LRESULT(0);
+                }
+                if id == ID_OPEN_DEVICES {
+                    devices::open(hwnd);
                     return LRESULT(0);
                 }
                 if id == ID_PW_EDIT {

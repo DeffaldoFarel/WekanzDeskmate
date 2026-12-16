@@ -139,6 +139,28 @@ impl SessionLog {
     }
 }
 
+/// The viewer IDs seen in a logbook's text, newest first, without repeats
+/// (at most `limit`). Lets the host owner pick a device that just tried to
+/// connect instead of typing its ID. Lines it cannot read are skipped.
+pub fn recent_viewers(text: &str, limit: usize) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for line in text.lines().rev() {
+        let Some(id) = line
+            .split_whitespace()
+            .find_map(|part| part.strip_prefix("viewer="))
+        else {
+            continue;
+        };
+        if deskmate_core::device_id::is_valid_device_id(id) && !seen.iter().any(|s| s == id) {
+            seen.push(id.to_owned());
+            if seen.len() == limit {
+                break;
+            }
+        }
+    }
+    seen
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +233,21 @@ mod tests {
         let text = log.read_all().unwrap();
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("detail=password mismatch"));
+    }
+
+    #[test]
+    fn recent_viewers_are_newest_first_unique_and_valid() {
+        let text = "ts=1 viewer=111111111 client=0.1.0 result=accepted detail=x\n\
+                    ts=2 viewer=unknown client= result=closed detail=x\n\
+                    ts=3 viewer=222222222 client=0.1.0 result=rejected detail=x\n\
+                    garbage line\n\
+                    ts=4 viewer=111111111 client=0.1.0 result=accepted detail=x\n\
+                    ts=5 viewer=333333333 client=0.1.0 result=accepted detail=x\n";
+        assert_eq!(
+            recent_viewers(text, 10),
+            ["333333333", "111111111", "222222222"]
+        );
+        assert_eq!(recent_viewers(text, 2), ["333333333", "111111111"]);
+        assert!(recent_viewers("", 5).is_empty());
     }
 }
