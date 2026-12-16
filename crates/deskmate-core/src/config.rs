@@ -217,16 +217,23 @@ pub fn resolve(src: &Sources<'_>) -> Result<ServerConfig, ConfigError> {
 /// The only place in the crate that touches `std::env` / the filesystem for
 /// configuration. A missing or unreadable config file is not an error.
 pub fn resolve_from_process() -> Result<ServerConfig, ConfigError> {
+    let file = default_config_path().and_then(|path| std::fs::read_to_string(path).ok());
+    resolve_with_local_config(file.as_deref())
+}
+
+/// Resolve settings with config text from local storage chosen by the caller
+/// (for example, Android's app-private files directory). Runtime env and
+/// build defaults keep the same priority as in [`resolve_from_process`].
+pub fn resolve_with_local_config(file: Option<&str>) -> Result<ServerConfig, ConfigError> {
     let env_server = std::env::var(ENV_SERVER).ok();
     let env_server_pubkey = std::env::var(ENV_SERVER_PUBKEY).ok();
     let env_relay_port = std::env::var(ENV_RELAY_PORT).ok();
-    let file = default_config_path().and_then(|path| std::fs::read_to_string(path).ok());
 
     resolve(&Sources {
         env_server: env_server.as_deref(),
         env_server_pubkey: env_server_pubkey.as_deref(),
         env_relay_port: env_relay_port.as_deref(),
-        file: file.as_deref(),
+        file,
         build_server: BUILD_DEFAULT_SERVER,
         build_server_pubkey: BUILD_DEFAULT_SERVER_PUBKEY,
         build_relay_port: BUILD_DEFAULT_RELAY_PORT,

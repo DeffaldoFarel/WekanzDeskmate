@@ -1,121 +1,195 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'src/rust/api.dart';
+import 'src/rust/frb_generated.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await RustLib.init();
+  runApp(const DeskmateApp());
 }
 
-class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+const _storage = MethodChannel('deskmate/storage');
 
-  // This widget is the root of your application.
+class DeskmateApp extends StatelessWidget {
+  const DeskmateApp({super.key});
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
-      theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
-      ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      title: 'Wekanz Deskmate',
+      theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.teal)),
+      home: const ConnectPage(),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
-
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+class ConnectPage extends StatefulWidget {
+  const ConnectPage({super.key});
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<ConnectPage> createState() => _ConnectPageState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _ConnectPageState extends State<ConnectPage> {
+  final _id = TextEditingController();
+  final _password = TextEditingController();
 
-  void _incrementCounter() {
+  String _dir = '';
+  String? _localConfig;
+  String _server = 'memuat konfigurasi…';
+  String _status = '';
+  bool _busy = false;
+  MobileViewer? _viewer;
+  String _stats = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _id.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final dir = await _storage.invokeMethod<String>('filesDir');
+      if (dir == null) {
+        throw StateError('filesDir tidak tersedia');
+      }
+      _dir = dir;
+      final file = File('$_dir/config.toml');
+      if (await file.exists()) {
+        _localConfig = await file.readAsString();
+      }
+      final cfg = await resolveServerConfig(localConfigToml: _localConfig);
+      if (!mounted) return;
+      setState(() {
+        _server =
+            '${cfg.host}  •  rendezvous ${cfg.rendezvousPort}  •  relay ${cfg.relayPort}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _server = 'konfigurasi gagal: $e');
+    }
+  }
+
+  Future<void> _connect() async {
+    final id = _id.text.trim();
+    if (!RegExp(r'^\d{9}$').hasMatch(id)) {
+      setState(() => _status = 'ID host harus 9 digit angka');
+      return;
+    }
     setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+      _busy = true;
+      _status = 'menghubungkan…';
     });
+    try {
+      final viewer = await connectViewer(
+        identityPath: '$_dir/identity.key',
+        hostId: id,
+        password: _password.text,
+        localConfigToml: _localConfig,
+      );
+      final size = await viewer.displaySize();
+      if (!mounted) return;
+      setState(() {
+        _viewer = viewer;
+        _status = 'terhubung — host ${size.$1}×${size.$2} px';
+        _busy = false;
+      });
+      _pump(viewer);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _status = 'gagal: $e';
+        _busy = false;
+      });
+    }
+  }
+
+  Future<void> _pump(MobileViewer viewer) async {
+    while (_viewer == viewer) {
+      try {
+        await viewer.tick();
+        await viewer.nextFrame(waitMs: 50);
+        final s = await viewer.stats();
+        if (!mounted || _viewer != viewer) return;
+        setState(() {
+          _stats =
+              'frame ${s.frames} • bitrate ${(s.bytes * 8 / 1024 / 1024).toStringAsFixed(1)} MB total • '
+              'rtt ${s.rttLastMs?.toStringAsFixed(0) ?? '-'} ms';
+        });
+      } catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _status = 'sesi berakhir: $e';
+          _viewer = null;
+        });
+        break;
+      }
+    }
+  }
+
+  Future<void> _disconnect() async {
+    final viewer = _viewer;
+    _viewer = null;
+    if (viewer != null) {
+      try {
+        await viewer.close();
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() => _status = 'disconnect');
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
+    final connected = _viewer != null;
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
+      appBar: AppBar(title: const Text('Wekanz Deskmate')),
+      body: Padding(
+        padding: const EdgeInsets.all(16),
         child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            Text(_server, style: const TextStyle(fontSize: 12)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _id,
+              enabled: !connected,
+              keyboardType: TextInputType.number,
+              maxLength: 9,
+              decoration: const InputDecoration(labelText: 'ID host (9 digit)'),
             ),
+            TextField(
+              controller: _password,
+              enabled: !connected,
+              obscureText: true,
+              decoration: const InputDecoration(labelText: 'Password'),
+            ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _busy ? null : (connected ? _disconnect : _connect),
+              child: Text(connected ? 'Disconnect' : 'Connect'),
+            ),
+            const SizedBox(height: 16),
+            Text(_status),
+            if (connected) ...[
+              const SizedBox(height: 8),
+              Text(_stats, style: const TextStyle(fontSize: 12)),
+            ],
           ],
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
       ),
     );
   }

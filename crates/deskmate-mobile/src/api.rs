@@ -1,0 +1,386 @@
+//! `flutter_rust_bridge` API surface (F2-2).
+//!
+//! Thin wrapper over `deskmate-viewer` + `deskmate-core::config`: Dart never
+//! touches the wire protocol. All server-address resolution and pubkey pinning
+//! stays inside the core `config` module (AGENTS rule 5/6).
+
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use flutter_rust_bridge::frb;
+
+use deskmate_core::config as core_config;
+use deskmate_core::identity::DeviceIdentity;
+use deskmate_core::transport::connect::{ConnectConfig, Link, connect};
+use deskmate_core::transport::punch::PunchConfig;
+use deskmate_viewer::{ViewerError, ViewerSession};
+
+/// Version reported to the host for logs only.
+pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Server endpoint resolved by the core config ladder, for display in the UI.
+pub struct MobileServerConfig {
+    /// Hostname or IP (never includes a scheme).
+    pub host: String,
+    /// Rendezvous (UDP) port.
+    pub rendezvous_port: u16,
+    /// Relay (TCP) port.
+    pub relay_port: u16,
+    /// Pinned server Ed25519 public key, 64 lowercase hex chars.
+    pub server_pubkey_hex: String,
+}
+
+/// Resolve the server endpoint: runtime env → local config text → build
+/// default → fallback. `local_config_toml` is the contents of the app's
+/// private `config.toml`, or `None` when the file does not exist yet.
+pub fn resolve_server_config(
+    local_config_toml: Option<String>,
+) -> Result<MobileServerConfig, String> {
+    let cfg = core_config::resolve_with_local_config(local_config_toml.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(MobileServerConfig {
+        host: cfg.host,
+        rendezvous_port: cfg.rendezvous_port,
+        relay_port: cfg.relay_port,
+        server_pubkey_hex: hex(&cfg.server_pubkey),
+    })
+}
+
+/// One assembled video frame (JPEG, codec=3 MJPEG).
+pub struct MobileFrame {
+    /// The whole encoded frame.
+    pub data: Vec<u8>,
+    /// Frame width in pixels.
+    pub width: u16,
+    /// Frame height in pixels.
+    pub height: u16,
+    /// Host frame sequence number.
+    pub frame_seq: u32,
+}
+
+/// Session quality counters for the debug overlay.
+pub struct MobileStats {
+    /// Whole frames received.
+    pub frames: u64,
+    /// Encoded bytes received.
+    pub bytes: u64,
+    /// `VIDEO_FRAME` fragments received.
+    pub fragments: u64,
+    /// Fragments dropped by reassembly.
+    pub dropped: u64,
+    /// Last round-trip time in milliseconds, when a PING has been answered.
+    pub rtt_last_ms: Option<f64>,
+    /// 95th percentile RTT in milliseconds.
+    pub rtt_p95_ms: Option<f64>,
+    /// Host display width.
+    pub width: u16,
+    /// Host display height.
+    pub height: u16,
+}
+
+/// An open, authenticated viewer session.
+#[frb(opaque)]
+pub struct MobileViewer {
+    session: ViewerSession,
+}
+
+impl MobileViewer {
+    /// Host display size in pixels.
+    pub fn display_size(&self) -> (u16, u16) {
+        self.session.display()
+    }
+
+    /// Current counters + RTT.
+    pub fn stats(&self) -> MobileStats {
+        let s = self.session.stats();
+        let (width, height) = self.session.display();
+        MobileStats {
+            frames: s.frames,
+            bytes: s.bytes,
+            fragments: s.fragments,
+            dropped: s.dropped,
+            rtt_last_ms: self.session.rtt_last_ms(),
+            rtt_p95_ms: self.session.rtt_p95_ms(),
+            width,
+            height,
+        }
+    }
+
+    /// Keepalive work: PING + VIDEO_FEEDBACK cadence. Call about once a second.
+    pub fn tick(&mut self) -> Result<(), String> {
+        self.session.tick(Instant::now()).map_err(viewer_error)
+    }
+
+    /// Wait up to `wait_ms` for the next whole frame (`None` on timeout).
+    pub fn next_frame(&mut self, wait_ms: u32) -> Result<Option<MobileFrame>, String> {
+        let wait = Duration::from_millis(u64::from(wait_ms));
+        match self.session.next_frame(wait).map_err(viewer_error)? {
+            Some(frame) => Ok(Some(MobileFrame {
+                data: frame.data,
+                width: frame.meta.width,
+                height: frame.meta.height,
+                frame_seq: frame.meta.frame_seq,
+            })),
+            None => Ok(None),
+        }
+    }
+
+    /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
+    pub fn send_text(&mut self, text: String, enter: bool) -> Result<(), String> {
+        self.session.send_text(&text, enter).map_err(viewer_error)
+    }
+
+    /// Move to normalised coordinates (0..=65535) and optionally left-click.
+    pub fn send_click(&mut self, nx: u16, ny: u16, click: bool) -> Result<(), String> {
+        self.session.send_click(nx, ny, click).map_err(viewer_error)
+    }
+
+    /// Send `BYE` and half-close the session.
+    pub fn close(&mut self) -> Result<(), String> {
+        self.session.close(0, "bye").map_err(viewer_error)
+    }
+}
+
+/// Connect to `host_id` (9 digits) with the unattended password.
+///
+/// `identity_path` is a file in the app's private storage; it is created on
+/// first use. The server endpoint and pinned pubkey come from the core config
+/// ladder; `local_config_toml` is the app's optional `config.toml` text.
+pub fn connect_viewer(
+    identity_path: String,
+    host_id: String,
+    password: String,
+    local_config_toml: Option<String>,
+) -> Result<MobileViewer, String> {
+    let cfg = core_config::resolve_with_local_config(local_config_toml.as_deref())
+        .map_err(|e| e.to_string())?;
+    let host_id = parse_host_id(&host_id)?;
+    let identity =
+        DeviceIdentity::load_or_create(Path::new(&identity_path)).map_err(|e| e.to_string())?;
+
+    let rendezvous = resolve_addr(&cfg.host, cfg.rendezvous_port)?;
+    let relay = resolve_addr(&cfg.host, cfg.relay_port)?;
+
+    let connect_config = ConnectConfig {
+        rendezvous,
+        relay,
+        punch: PunchConfig::fast(),
+        force_relay: true,
+        server_pubkey: cfg.server_pubkey,
+    };
+    let session_id: u64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1)
+        | 1;
+
+    let link = connect(host_id, session_id, &connect_config).map_err(|e| e.to_string())?;
+    let (stream, host_pubkey) = match link {
+        Link::Relay {
+            stream,
+            host_pubkey,
+            ..
+        } => (stream, host_pubkey),
+        Link::Direct { .. } => {
+            return Err("host is not reachable over the relay path".to_owned());
+        }
+    };
+
+    let session = ViewerSession::open(
+        stream,
+        &identity,
+        host_id,
+        &password,
+        Some(host_pubkey),
+        CLIENT_VERSION,
+    )
+    .map_err(viewer_error)?;
+
+    Ok(MobileViewer { session })
+}
+
+fn viewer_error(e: ViewerError) -> String {
+    e.describe()
+}
+
+fn parse_host_id(text: &str) -> Result<[u8; 9], String> {
+    let trimmed = text.trim();
+    if trimmed.len() != 9 || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("host ID must be exactly 9 digits".to_owned());
+    }
+    let mut out = [0u8; 9];
+    out.copy_from_slice(trimmed.as_bytes());
+    Ok(out)
+}
+
+fn resolve_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| format!("cannot resolve {host}:{port}: {e}"))?
+        .collect();
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or_else(|| addrs.first())
+        .copied()
+        .ok_or_else(|| format!("no address for {host}:{port}"))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use deskmate_core::auth::RateLimiter;
+    use deskmate_core::capture::{CaptureError, Frame};
+    use deskmate_core::input::RecordingSink;
+    use deskmate_core::protocol::msg::codec;
+    use deskmate_host::session::{AlwaysAccept, FrameSource, SessionDeps, run_session};
+
+    const FRAME_LEN: usize = 1024;
+
+    struct TestCapture {
+        seq: u32,
+    }
+
+    impl FrameSource for TestCapture {
+        fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+            self.seq += 1;
+            Ok(Frame {
+                data: vec![0xAB; FRAME_LEN],
+                width: 64,
+                height: 48,
+                ts_us: u64::from(self.seq) * 100_000,
+                codec: codec::JPEG,
+                keyframe: true,
+                frame_seq: self.seq,
+            })
+        }
+
+        fn size(&self) -> (u16, u16) {
+            (64, 48)
+        }
+    }
+
+    fn id_of(identity: &DeviceIdentity) -> [u8; 9] {
+        let mut id = [0u8; 9];
+        id.copy_from_slice(identity.device_id().as_bytes());
+        id
+    }
+
+    fn start_host(
+        password: &str,
+    ) -> (SocketAddr, [u8; 9], thread::JoinHandle<()>, Arc<AtomicBool>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let identity = Arc::new(DeviceIdentity::generate().unwrap());
+        let host_id = id_of(&identity);
+        let password = password.to_owned();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let join = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let limiter = Arc::new(Mutex::new(RateLimiter::new()));
+            let mut deps = SessionDeps {
+                identity: &identity,
+                host_id,
+                password: Some(password),
+                require_consent: false,
+                rate_limiter: limiter,
+                consent: &AlwaysAccept,
+                capture: Box::new(TestCapture { seq: 0 }),
+                input: Some(Box::new(RecordingSink::new())),
+                display: (64, 48),
+                fps: 10,
+                quality: 70,
+                busy: false,
+                idle_timeout: Duration::from_secs(10),
+                handshake_timeout: Duration::from_secs(5),
+            };
+            let _ = run_session(stream, &mut deps, &stop_thread);
+        });
+        (addr, host_id, join, stop)
+    }
+
+    #[test]
+    fn host_id_must_be_nine_ascii_digits() {
+        assert_eq!(parse_host_id(" 104678989 ").unwrap(), *b"104678989");
+        assert!(parse_host_id("10467898").is_err());
+        assert!(parse_host_id("1046789890").is_err());
+        assert!(parse_host_id("10467898x").is_err());
+        assert!(parse_host_id("").is_err());
+    }
+
+    #[test]
+    fn server_config_comes_from_the_local_toml() {
+        // Runtime env outranks the local file by design (config ladder); skip
+        // in a shell that exports DESKMATE_* instead of testing env precedence.
+        if std::env::var_os("DESKMATE_SERVER").is_some()
+            || std::env::var_os("DESKMATE_SERVER_PUBKEY").is_some()
+        {
+            return;
+        }
+        let key_hex = "a".repeat(64);
+        let toml = format!(
+            "[server]\nhost = \"203.0.113.7\"\nserver_pubkey = \"{key_hex}\"\nrelay_port = 21117\n"
+        );
+        let cfg = resolve_server_config(Some(toml)).unwrap();
+        assert_eq!(cfg.server_pubkey_hex, key_hex);
+        assert_eq!(cfg.relay_port, 21117);
+        assert!(cfg.rendezvous_port > 0);
+    }
+
+    #[test]
+    fn viewer_api_receives_a_frame_sends_input_and_closes() {
+        let (addr, host_id, join, _stop) = start_host("kopi-tubruk-2019");
+        let identity = DeviceIdentity::generate().unwrap();
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let session = ViewerSession::open(
+            stream,
+            &identity,
+            host_id,
+            "kopi-tubruk-2019",
+            None,
+            CLIENT_VERSION,
+        )
+        .unwrap();
+        let mut viewer = MobileViewer { session };
+
+        assert_eq!(viewer.display_size(), (64, 48));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = None;
+        while got.is_none() && Instant::now() < deadline {
+            viewer.tick().unwrap();
+            got = viewer.next_frame(100).unwrap();
+        }
+        let frame = got.expect("no frame within 5 s");
+        assert_eq!(frame.width, 64);
+        assert_eq!(frame.height, 48);
+        assert_eq!(frame.data.len(), FRAME_LEN);
+        assert!(frame.frame_seq >= 1);
+
+        viewer.send_text("halo".to_owned(), false).unwrap();
+        viewer.send_click(1000, 2000, true).unwrap();
+
+        let stats = viewer.stats();
+        assert!(stats.frames >= 1);
+        assert_eq!(stats.width, 64);
+        assert_eq!(stats.height, 48);
+
+        viewer.close().unwrap();
+        join.join().unwrap();
+    }
+}

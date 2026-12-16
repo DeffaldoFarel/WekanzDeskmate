@@ -1,0 +1,22 @@
+[package]
+name = "deskmate-mobile"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+deskmate-core = { path = "../deskmate-core" }
+deskmate-viewer = { path = "../deskmate-viewer" }
+# Keep the Dart runtime and the code generator at exactly the same version.
+flutter_rust_bridge = "=2.13.0"
+
+[dev-dependencies]
+deskmate-host = { path = "../deskmate-host" }
+deskmate-server = { path = "../deskmate-server" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(frb_expand)"] }

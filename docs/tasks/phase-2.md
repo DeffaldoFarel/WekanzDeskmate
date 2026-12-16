@@ -27,12 +27,17 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Selesai:** `app/` dibuat via `flutter create --org id.wekanz --project-name deskmate --platforms android app`; `applicationId`/`namespace` = `id.wekanz.deskmate`; `minSdk = 26`; label aplikasi `Wekanz Deskmate`; izin `android.permission.INTERNET` di manifest utama; deskripsi pubspec diisi. `flutter build apk --debug` sukses (`app-debug.apk`, 151 MB). Belum ada HP tersambung adb saat scaffold.
 - **Acceptance:** `flutter build apk --debug` sukses ✅; `adb install` di HP menyusul.
 
-## F2-2 — Jembatan Rust: `flutter_rust_bridge` v2 (belum)
+## F2-2 — Jembatan Rust: `flutter_rust_bridge` v2 ✅ (2026-12-16)
 
-- **Tujuan:** Dart bisa memakyai `ViewerSession`/`ConnectConfig` dari `deskmate-viewer` + `deskmate-core` tanpa menulis ulang protokol di Dart.
-- **Rencana:** crate baru `crates/deskmate-mobile` (cdylib) yang membungkus `deskmate-viewer` (open session, next frame, send_text/send_click/pointer/key, tick, close) + `flutter_rust_bridge` codegen; build Android `cargo ndk -t arm64-v8a -t armeabi-v7a build --release` → copy `.so` ke `app/android/app/src/main/jniLibs/`.
-- **Aturan repo tetap:** alamat server & pubkey hanya di modul `config` (`crates/deskmate-core/src/config.rs`); string `deskmate.wekanz.id` tidak muncul di file lain (kecuali docs/README). Untuk Android: default compile-time `DESKMATE_DEFAULT_SERVER` / `DESKMATE_DEFAULT_SERVER_PUBKEY` diset saat build Rust.
-- **Acceptance:** Dart memanggil `connect(host_id, password)` → membuka sesi sungguhan ke host lewat VPS; unit test bridge di host PC (tanpa HP) lulus.
+- **Tujuan:** Dart bisa memakai `ViewerSession`/`ConnectConfig` dari `deskmate-viewer` + `deskmate-core` tanpa menulis ulang protokol di Dart.
+- **Selesai:** crate `crates/deskmate-mobile` (cdylib+rlib) — `src/api.rs` (wrapper FRB: `resolveServerConfig`, `connectViewer`, `MobileViewer` dengan `tick`/`nextFrame`/`sendText`/`sendClick`/`close`/`stats`/`displaySize`; tipe `MobileFrame`, `MobileStats`, `MobileServerConfig`), `src/frb_generated.rs` dari `flutter_rust_bridge_codegen 2.13.0` (`app/flutter_rust_bridge.yaml`, `dart_output: lib/src/rust`, `type_64bit_int: true`); Dart hasil ada di `app/lib/src/rust/`.
+- **Config (aturan 5 tetap):** `deskmate_core::config::resolve_with_local_config(Option<&str>)` baru agar Android bisa memberi teks `config.toml` dari folder app-private; env/build-default tidak berubah.
+- **Storage Android:** MethodChannel `deskmate/storage` → `filesDir` (MainActivity.kt), dipakai Dart untuk path `identity.key` + `config.toml` opsional.
+- **Build `.so`:** `cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/android/app/src/main/jniLibs build --release -p deskmate-mobile` → 3 `.so` (1.4M / 945K / 1.6M); `jniLibs/` di-gitignore.
+- **UI awal:** `app/lib/main.dart` — `RustLib.init()`, tampil server config, form ID (9 digit) + password, Connect/Disconnect, status + statistik; `flutter analyze` bersih, widget test lulus, `flutter build apk --debug` sukses (188 MB).
+- **Bukti:** (1) `cargo test -p deskmate-mobile` → 3 lulus (validasi ID, resolve config, sesi host↔viewer loopback: frame, `send_text`/`send_click`, stats, `close`). (2) Integration test di emulator `Pixel_10_Pro_XL` (x86_64): `flutter test integration_test/connect_smoke_test.dart -d emulator-5554 --dart-define=...` → **All tests passed!** Dart→FFI→`connectViewer` ke host Windows (via server lokal `10.0.2.2`), terima frame, `close()`; log host `session ... accepted (password_only / bye 0)`.
+- **Temuan blocker (2026-12-16):** rute VPS gagal (`host is offline` / `10060`): dari VPS sendiri hanya TCP 22/80/443 yang tembus; **TCP 21116 & 21117 diblokir firewall provider** (UDP 21116 jalan → REGISTER/LOOKUP OK). Relay VPS belum bisa dipakai sampai port dibuka di panel provider atau relay dipindah ke port yang diizinkan.
+- **Catatan:** `flutter_rust_bridge_codegen` di Windows butuh `rust_root` path absolut di `flutter_rust_bridge.yaml` (path relatif `../` memicu "prefix not found").
 
 ## F2-3 — Tampilan video MJPEG di Flutter (belum)
 
