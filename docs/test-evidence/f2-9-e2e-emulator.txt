@@ -1,0 +1,39 @@
+# F2-9 — Uji end-to-end Android → Windows via VPS (emulator) 2026-12-16
+
+**Catatan lingkup:** belum ada HP Android fisik terpasang; sesuai keputusan Kak,
+bukti akhir fase diambil di emulator Android resmi (AVD `Pixel_10_Pro_XL`,
+x86_64, 1344×2992, API dengan `adb`). Semua jalur uji memakai **VPS
+43.129.52.52** (rendezvous UDP 21116, relay TCP 21117) — bukan loopback.
+
+## Ringkasan item V (PRD §7.2)
+
+| Item | Hasil | Bukti |
+|---|---|---|
+| V-2 video remote | ✅ | sesi menampilkan desktop host 2560×1440 (Adobe Stock + Blender), chip kualitas `… fps • … Mbps • 43–57 ms`, `frame pertama 1052 ms` (sesi hangat) s/d `10288 ms` (sesi dingin) |
+| V-3 sentuh | ✅ | tap di video menggerakkan kursor host ke titik yang dipetakan: `cursor_before=-850,801 → cursor_after_tap=1287,589` (F2-5: down/up di titik sama, regresi koordinat 1,904 px layar→host) |
+| V-4 keyboard teks | ✅ | F2-6: `halo dunia` masuk persis ke TextBox host; `VK_PACKET` per karakter |
+| V-5 modifier | ✅ | F2-6: Alt+Tab dan Ctrl+C lewat chip sticky (hook host: `LMenu 0xA4`, `LCTRL 0xA2`) |
+| V-6 tombol khusus | ✅ | F2-6: Esc `0x1B`, Tab `0x09` |
+| V-7 trackpad | ✅ | F2-7: tap = `BD/BU` di posisi kursor tanpa lompatan; geser = deretan `M` relatif |
+| V-9 disconnect + reconnect | ✅ | F2-8: BYE tercatat 514 ms; airplane mode 12 s → bridging lagi 11 s setelah jaringan kembali |
+| V-10 ID terakhir | ✅ | field ID terisi otomatis `104678989` saat app dibuka ulang (`last_host.txt`) |
+| V-11 view-only | ✅ | F2-7 + ADR-0004: host mengabaikan `INPUT_*` saat `VIEW_ONLY enabled=1` (tes integrasi host + 0 byte event injected di hook) |
+| V-12 landscape & fullscreen | ✅ | screenshot 2992×1344: status/nav bar Android hilang (immersiveSticky), video desktop tampil besar; chip `0.0 fps • 0.0 Mbps • 43 ms` dan `host 104678989 • terhubung • 2560×1440 • frame pertama 1052 ms` |
+
+## Sesi pada run ini
+
+- Viewer emulator (identitas `610116813`), host `104678989`, lewat relay VPS.
+- Sesi 1: host log `session with 610116813 ended: ViewerBye(0) after 166 frames`.
+- Sesi 2 (setelah reconnect manual): `… after 395 frames`, disconnect terakhir
+  tercatat `bye 0` pada 1797415591 (log host) — tombol disconnect AppBar.
+- Relay VPS mencatat `bridging session …` untuk tiap sesi; tidak ada payload
+  rahasia di log server (hanya metadata sesi seperti sebelumnya).
+
+## Keterbatasan / tindak lanjut
+
+- Belum diuji di HP Android fisik; semantik sentuh multi-jari diuji lewat
+  widget test + `adb input` (tap/swipe) di emulator.
+- Latensi frame pertama setelah host baru start bervariasi (1–40 s, warm-up
+  capture DXGI); sesi hangat ~1 s.
+- Keepalive soket parkir host (15 s/3 s) belum diuji melewati jendela idle
+  > 5 menit pada run ini.

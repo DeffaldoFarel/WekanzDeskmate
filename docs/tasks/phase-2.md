@@ -81,7 +81,9 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Selesai:** tombol disconnect mengirim `BYE` (host menutup sesi dalam **514 ms**); putus jaringan → state `reconnecting` dengan tiga percobaan backoff **3 s → 10 s → 25 s**, berhasil menyambung ulang tanpa intervensi (uji airplane mode 12 s: relay bridging lagi 11 s setelah jaringan kembali); bila gagal semua → form dengan pesan `Host sedang melayani sesi lain…` (kata `busy` kini diterjemahkan); `_manualDisconnect` mencegah auto-reconnect saat user menekan disconnect. Tambahan: keepalive TCP (`SIO_KEEPALIVE_VALS`, 15 s/3 s) pada soket parkir host (`Host::park_once`) supaya NAT tidak memutus idle 5 menit.
 - **Bukti:** log host `viewer … sent BYE (code 0)` 514 ms setelah tap; log relay `session … closed` → `bridging session …` setelah airplane off; screenshot `host 104678989 • terhubung`. Detail di `docs/test-evidence/f2-8-reconnect.txt`. `flutter analyze` bersih, 12 tes Flutter lulus, `cargo clippy -D warnings` bersih. Catatan: uji idle > 5 menit untuk keepalive belum dijalankan (menyusul di F2-9).
 
-## F2-9 — Uji end-to-end Android → Windows via VPS (belum)
+## F2-9 — Uji end-to-end Android → Windows via VPS (emulator) ✅ (2026-12-16)
 
-- **Tujuan:** HP Android sungguhan mengontrol PC Windows lewat `deskmate-server` di VPS (WAN), semua item V-2..V-12 terverifikasi.
-- **Acceptance:** semua item V di atas lulus pada perangkat nyata; bukti dicatat di `docs/test-evidence/f2-*.txt`; log server bersih dari payload.
+- **Tujuan:** HP/emulator Android mengontrol PC Windows lewat `deskmate-server` di VPS, item V-2..V-12 terverifikasi.
+- **Selesai:** dijalankan di emulator `Pixel_10_Pro_XL` (x86_64, 1344×2992), host Windows 2560×1440, lewat relay VPS; identitas viewer emulator `610116813`. Sesi 166 dan 395 frame, BYE tercatat di log host (tombol disconnect AppBar), relay VPS `bridging session …`. Ringkasan V-2..V-12 dan bukti per item ada di `docs/test-evidence/f2-9-e2e-emulator.txt`.
+- **Keterbatasan:** belum ada HP fisik terpasang — bukti diambil di emulator resmi sesuai keputusan Kak; latensi frame pertama setelah host dingin 1–40 s (warm-up capture), sesi hangat ~1 s; keepalive idle > 5 menit belum diuji di run ini.
+- **Status fase:** seluruh item F2-0..F2-9 ✅ (bukti di `docs/test-evidence/f2-*.txt`), kecuali catatan emulator di atas.
