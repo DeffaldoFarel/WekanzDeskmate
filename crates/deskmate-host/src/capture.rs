@@ -42,33 +42,86 @@ mod windows_source {
 
     /// DXGI Desktop Duplication behind the [`FrameSource`] trait.
     pub struct DxgiSource {
-        capture: DxgiCapture,
+        /// `None` while suspended, or when the display could not be opened yet.
+        capture: Option<DxgiCapture>,
+        /// Viewer options, replayed on every (re-)open (0 = not set).
+        max_edge: u16,
+        quality: u8,
+        last_size: (u16, u16),
     }
 
     impl DxgiSource {
         /// Open the primary display.
         pub fn open() -> Result<DxgiSource, CaptureError> {
-            Ok(DxgiSource {
-                capture: DxgiCapture::new_default(0)?,
-            })
+            let mut source = DxgiSource::closed();
+            source.opened()?;
+            Ok(source)
+        }
+
+        /// Like [`DxgiSource::open`], but a failure is not final: every
+        /// `next_frame` tries again. A session may well start on a locked PC,
+        /// where the normal desktop can only be captured after the unlock.
+        pub fn open_or_retry() -> DxgiSource {
+            let mut source = DxgiSource::closed();
+            if let Err(e) = source.opened() {
+                log::warn!("normal desktop not capturable yet: {e}");
+            }
+            source
+        }
+
+        fn closed() -> DxgiSource {
+            DxgiSource {
+                capture: None,
+                max_edge: 0,
+                quality: 0,
+                last_size: (0, 0),
+            }
+        }
+
+        fn opened(&mut self) -> Result<&mut DxgiCapture, CaptureError> {
+            if self.capture.is_none() {
+                let mut capture = DxgiCapture::new_default(0)?;
+                capture.set_max_edge(self.max_edge);
+                if self.quality != 0 {
+                    capture.set_quality(self.quality);
+                }
+                self.last_size = ScreenCapture::size(&capture);
+                self.capture = Some(capture);
+            }
+            self.capture
+                .as_mut()
+                .ok_or_else(|| CaptureError::Unavailable("capture is not open".to_owned()))
         }
     }
 
     impl FrameSource for DxgiSource {
         fn next_frame(&mut self) -> Result<Frame, CaptureError> {
-            ScreenCapture::next_frame(&mut self.capture)
+            ScreenCapture::next_frame(self.opened()?)
         }
 
         fn size(&self) -> (u16, u16) {
-            ScreenCapture::size(&self.capture)
+            self.capture
+                .as_ref()
+                .map_or(self.last_size, ScreenCapture::size)
         }
 
         fn set_quality(&mut self, quality: u8) {
-            self.capture.set_quality(quality);
+            self.quality = quality;
+            if let Some(capture) = self.capture.as_mut() {
+                capture.set_quality(quality);
+            }
         }
 
         fn set_max_edge(&mut self, max_edge: u16) {
-            self.capture.set_max_edge(max_edge);
+            self.max_edge = max_edge;
+            if let Some(capture) = self.capture.as_mut() {
+                capture.set_max_edge(max_edge);
+            }
+        }
+
+        fn suspend(&mut self) {
+            self.last_size = self.size();
+            self.capture = None;
         }
     }
 }
@@ -477,6 +530,8 @@ mod windows_hybrid {
         seq: u32,
         max_edge: u16,
         quality: u8,
+        /// Why the last probe of the normal desktop failed (logged on change).
+        probe_error: String,
     }
 
     impl HybridCapture {
@@ -492,6 +547,7 @@ mod windows_hybrid {
                 seq: 0,
                 max_edge: 0,
                 quality: 0,
+                probe_error: String::new(),
             }
         }
 
@@ -535,13 +591,25 @@ mod windows_hybrid {
                 // Back to the local capture as soon as the normal desktop is
                 // the input desktop again. This cannot wait for the helper to
                 // fail: on a static or a still-open desktop it never does.
-                if self.probe_due()
-                    && self.bridge.normal_desktop()
-                    && let Ok(frame) = self.local.next_frame()
-                {
-                    self.helper_active = false;
-                    self.bridge.set_active(false);
-                    return Ok(frame);
+                if self.probe_due() && self.bridge.normal_desktop() {
+                    match self.local.next_frame() {
+                        Ok(frame) => {
+                            self.helper_active = false;
+                            self.bridge.set_active(false);
+                            return Ok(frame);
+                        }
+                        // A duplication opened around the lock can stay silent
+                        // for good. Drop it: the next probe opens a fresh one,
+                        // which always reports the whole picture first.
+                        Err(e) => {
+                            let reason = e.to_string();
+                            if self.probe_error != reason {
+                                log::warn!("normal desktop not capturable yet: {reason}");
+                                self.probe_error = reason;
+                            }
+                            self.local.suspend();
+                        }
+                    }
                 }
                 match self.bridge.frame() {
                     Ok(HelperReply::Frame { seq, jpeg }) => {
@@ -593,7 +661,11 @@ mod windows_hybrid {
             let was_on_helper = self.helper_active;
             let result = self.pull();
             if self.helper_active != was_on_helper {
+                self.probe_error.clear();
                 if self.helper_active {
+                    // Whatever this duplication still holds belongs to before
+                    // the lock; start from a fresh one afterwards.
+                    self.local.suspend();
                     log::info!("capture: PC is locked, streaming the lock screen from the helper");
                 } else {
                     log::info!("capture: back on the normal desktop");
@@ -603,7 +675,8 @@ mod windows_hybrid {
         }
 
         fn size(&self) -> (u16, u16) {
-            if self.helper_active || self.bridge.is_active() {
+            // (0, 0): a session that started on a locked PC, nothing opened yet.
+            if self.helper_active || self.bridge.is_active() || self.local.size() == (0, 0) {
                 let size = self.bridge.size();
                 if size.0 > 0 && size.1 > 0 {
                     return size;
@@ -888,6 +961,86 @@ mod windows_hybrid {
                 frame.frame_seq
             );
             assert!(!secure.is_active(), "the helper is no longer the source");
+        }
+
+        /// A normal desktop whose capture, once used during the lock, never
+        /// reports anything again until it is opened anew.
+        struct SilentLocal {
+            silent: bool,
+            locked: Arc<AtomicBool>,
+        }
+
+        impl FrameSource for SilentLocal {
+            fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+                if self.locked.load(SeqCst) {
+                    self.silent = true;
+                    return Err(CaptureError::AccessLost("locked".to_owned()));
+                }
+                if self.silent {
+                    return Err(CaptureError::Timeout);
+                }
+                Ok(Frame {
+                    data: vec![9],
+                    width: 64,
+                    height: 48,
+                    ts_us: 0,
+                    codec: codec::JPEG,
+                    keyframe: true,
+                    frame_seq: 1,
+                })
+            }
+            fn size(&self) -> (u16, u16) {
+                (64, 48)
+            }
+            fn suspend(&mut self) {
+                self.silent = false;
+            }
+        }
+
+        #[test]
+        fn a_capture_that_went_silent_during_the_lock_is_opened_anew() {
+            let secure = FakeSecure::default();
+            secure.has_frame.store(true, SeqCst);
+            let locked = Arc::new(AtomicBool::new(true));
+            let mut cap = HybridCapture::new(
+                Box::new(SilentLocal {
+                    silent: false,
+                    locked: Arc::clone(&locked),
+                }),
+                secure.clone(),
+            );
+            cap.next_frame().unwrap();
+            assert!(secure.is_active());
+            // One probe in the middle of the unlock: the input desktop is the
+            // normal one already, its capture is not there yet.
+            secure.normal.store(true, SeqCst);
+            std::thread::sleep(PROBE_EVERY + Duration::from_millis(20));
+            let _ = cap.next_frame();
+            locked.store(false, SeqCst);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while secure.is_active() {
+                assert!(Instant::now() < deadline, "stuck on the helper");
+                let _ = cap.next_frame();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The real capture: after a suspend even a static desktop yields a
+        /// frame right away, with the viewer's resolution still applied.
+        #[test]
+        fn a_suspended_dxgi_source_comes_back_with_a_frame() {
+            let mut source = crate::capture::DxgiSource::open_or_retry();
+            source.set_max_edge(640);
+            if let Err(e) = source.next_frame() {
+                eprintln!("skipping: {e}");
+                return;
+            }
+            for _ in 0..3 {
+                source.suspend();
+                assert_eq!(source.size().0.max(source.size().1), 640);
+                let frame = source.next_frame().expect("a full first frame");
+                assert_eq!(frame.width.max(frame.height), 640);
+            }
         }
 
         #[test]

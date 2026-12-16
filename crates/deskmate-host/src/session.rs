@@ -63,6 +63,9 @@ pub trait FrameSource {
     fn set_quality(&mut self, _quality: u8) {}
     /// Limit the streamed resolution to a longest edge in pixels (0 = native).
     fn set_max_edge(&mut self, _max_edge: u16) {}
+    /// Let go of the screen; the next `next_frame` starts afresh and reports the
+    /// whole picture. Called when another source takes over (lock screen).
+    fn suspend(&mut self) {}
 }
 
 /// The human at the host answering a `CONSENT_REQUEST` (H-4).

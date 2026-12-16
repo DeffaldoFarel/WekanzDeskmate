@@ -1111,12 +1111,25 @@ fn hex16(b: &[u8; 16]) -> String {
     s
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+/// Table based on purpose: every lock-screen frame passes through here.
 fn hex_bytes(b: &[u8]) -> String {
     let mut s = String::with_capacity(b.len() * 2);
     for x in b {
-        s.push_str(&format!("{x:02x}"));
+        s.push(char::from(HEX[usize::from(x >> 4)]));
+        s.push(char::from(HEX[usize::from(x & 15)]));
     }
     s
+}
+
+fn hex_nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        b'A'..=b'F' => Some(c - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn unhex(s: &str) -> Result<Vec<u8>, String> {
@@ -1125,10 +1138,11 @@ fn unhex(s: &str) -> Result<Vec<u8>, String> {
         return Err("odd hex length".to_owned());
     }
     let mut out = Vec::with_capacity(s.len() / 2);
-    for i in (0..s.len()).step_by(2) {
-        let byte =
-            u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "invalid hex pair".to_owned())?;
-        out.push(byte);
+    for &[hi, lo] in s.as_bytes().as_chunks::<2>().0 {
+        match (hex_nibble(hi), hex_nibble(lo)) {
+            (Some(hi), Some(lo)) => out.push((hi << 4) | lo),
+            _ => return Err("invalid hex pair".to_owned()),
+        }
     }
     Ok(out)
 }
@@ -1226,5 +1240,8 @@ mod tests {
             vec![0xDE, 0xAD, 0xBE, 0xEF]
         );
         assert!(unhex("abc").is_err());
+        assert!(unhex("0g").is_err());
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(unhex(&hex_bytes(&all)).unwrap(), all);
     }
 }

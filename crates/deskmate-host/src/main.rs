@@ -16,7 +16,9 @@ use std::sync::atomic::Ordering;
 use deskmate_core::auth::PasswordStore;
 use deskmate_core::identity::DeviceIdentity;
 
-use deskmate_host::capture::{DxgiSource, FailedSource};
+use deskmate_host::capture::DxgiSource;
+#[cfg(not(windows))]
+use deskmate_host::capture::FailedSource;
 #[cfg(windows)]
 use deskmate_host::capture::{HelperBridge, HybridCapture, HybridInput};
 use deskmate_host::ui::{WindowConsent, run_window_ui};
@@ -299,15 +301,8 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
     let (capture, input): (CaptureFactory, InputFactory) = {
         let bridge_capture = bridge.clone();
         let capture: CaptureFactory = Arc::new(move || {
-            let local: Box<dyn deskmate_host::FrameSource + Send> = match DxgiSource::open() {
-                Ok(source) => Box::new(source),
-                Err(e) => {
-                    log::error!("cannot open DXGI capture: {e}");
-                    Box::new(FailedSource {
-                        error: e.to_string(),
-                    })
-                }
-            };
+            let local: Box<dyn deskmate_host::FrameSource + Send> =
+                Box::new(DxgiSource::open_or_retry());
             Box::new(HybridCapture::new(local, bridge_capture.clone()))
         });
         let bridge_input = bridge.clone();
