@@ -67,3 +67,15 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] 9 test Dart; `flutter analyze` bersih.
 - [x] Dicoba di HP fisik: migrasi, connect, history.txt tertulis (ketuk/X belum).
 - [ ] Belum: APK release baru (`dist/` masih build lama).
+
+# UI language — professional English
+
+**Status: selesai (2026-12-16).** Keputusan pemilik: seluruh teks yang tampil ke pengguna memakai bahasa Inggris profesional.
+
+- [x] Host Windows (`ui.rs`, `prompts.rs`, `indicator.rs`, pesan `main.rs`): jendela, dialog persetujuan, menu/tooltip tray.
+- [x] App Android (`main.dart`, `host_history.dart`, `remote_video.dart`): layar connect, status, pesan galat, tooltip.
+- [x] Pesan galat viewer (`describe`, `ViewerError`) dan CLI viewer/server diinggriskan (sebelumnya campur Indonesia, melanggar konvensi `Display` = Inggris).
+- [x] Tes yang menegaskan teks ikut diperbarui; `cargo test/clippy/fmt` dan `flutter analyze/test` bersih.
+- [ ] Belum: PRD X-5 ("Indonesia default & Inggris", string dari file terjemahan) — sekarang string masih di dalam kode; file terjemahan + pilihan bahasa belum dibuat.
+- [ ] Belum: jendela host/tray belum dilihat ulang secara visual (lebar teks diukur otomatis oleh layout); `dist/deskmate-host.exe` dan APK release belum dibangun ulang.
+- Komentar kode dan dokumen `docs/` tetap berbahasa Indonesia.

@@ -29,8 +29,8 @@ impl Indicator {
     /// units, which these stay well under.
     pub fn tooltip(self, id: &str) -> String {
         match self {
-            Self::Ready => format!("Wekanz Deskmate — ID {id} · Siaga"),
-            Self::Controlled => format!("Wekanz Deskmate — ID {id} · SEDANG DIKENDALIKAN"),
+            Self::Ready => format!("Wekanz Deskmate — ID {id} · Ready"),
+            Self::Controlled => format!("Wekanz Deskmate — ID {id} · UNDER REMOTE CONTROL"),
         }
     }
 
@@ -84,8 +84,8 @@ mod tests {
     fn the_tooltip_names_the_id_and_the_state() {
         let ready = Indicator::Ready.tooltip("123456789");
         let busy = Indicator::Controlled.tooltip("123456789");
-        assert!(ready.contains("123456789") && ready.contains("Siaga"));
-        assert!(busy.contains("123456789") && busy.contains("SEDANG DIKENDALIKAN"));
+        assert!(ready.contains("123456789") && ready.contains("Ready"));
+        assert!(busy.contains("123456789") && busy.contains("UNDER REMOTE CONTROL"));
         assert_ne!(ready, busy);
         // Windows truncates `szTip` at 127 UTF-16 units.
         assert!(busy.encode_utf16().count() < 127);

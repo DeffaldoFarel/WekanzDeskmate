@@ -85,7 +85,7 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
     wait_for(|| tray_indicator() == Some(Indicator::Ready));
     assert_eq!(tray_indicator(), Some(Indicator::Ready));
 
-    // U-2: the tray menu's "Stop sesi" raises the host's Stop flag (H-8)...
+    // U-2: the tray menu's "Stop session" raises the host's Stop flag (H-8)...
     use std::sync::atomic::Ordering::SeqCst;
     assert!(!host.stop_handle().load(SeqCst));
     assert!(send_tray_command(TrayCommand::Stop));
@@ -95,7 +95,7 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
         "Stop sesi must set the stop flag"
     );
 
-    // ...and "Keluar" quits the host: the window is destroyed and the loop ends.
+    // ...and "Quit" quits the host: the window is destroyed and the loop ends.
     assert!(send_tray_command(TrayCommand::Quit));
     wait_for(|| host.quit_handle().load(SeqCst));
     assert!(

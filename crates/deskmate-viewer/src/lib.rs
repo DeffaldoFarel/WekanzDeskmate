@@ -102,16 +102,16 @@ impl ViewerError {
                 attempts_left,
                 lockout_s,
             } => describe_refusal(*code, *attempts_left, *lockout_s),
-            ViewerError::Rejected => "consent ditolak di host (rejected)".to_owned(),
-            ViewerError::VersionMismatch => "versi protokol tidak cocok".to_owned(),
+            ViewerError::Rejected => "the host denied the request (rejected)".to_owned(),
+            ViewerError::VersionMismatch => "protocol version mismatch".to_owned(),
             ViewerError::Closed { code, reason } => {
-                format!("host menutup sesi (code {code}): {reason}")
+                format!("the host closed the session (code {code}): {reason}")
             }
-            ViewerError::Timeout => "host tidak menjawab (timeout)".to_owned(),
-            ViewerError::Io(e) => format!("kesalahan jaringan: {e}"),
-            ViewerError::Protocol(e) => format!("protokol tidak terduga: {e}"),
+            ViewerError::Timeout => "the host did not respond (timeout)".to_owned(),
+            ViewerError::Io(e) => format!("network error: {e}"),
+            ViewerError::Protocol(e) => format!("unexpected protocol message: {e}"),
             ViewerError::WrongHost { expected, got } => {
-                format!("identitas host tidak cocok: diharapkan {expected}, dapat {got}")
+                format!("host identity mismatch: expected {expected}, got {got}")
             }
         }
     }
@@ -139,18 +139,20 @@ fn describe_refusal(code: u8, attempts_left: u8, lockout_s: u16) -> String {
     match code {
         c if c == ErrorCode::AuthFailed.as_u8() => {
             if attempts_left == 0 {
-                "auth_failed — password salah, tidak ada percobaan tersisa".to_owned()
+                "auth_failed — wrong password, no attempts left".to_owned()
             } else {
-                format!("auth_failed — password salah, sisa {attempts_left} percobaan")
+                format!("auth_failed — wrong password, {attempts_left} attempts left")
             }
         }
-        c if c == ErrorCode::Busy.as_u8() => "busy — host sedang melayani sesi lain".to_owned(),
+        c if c == ErrorCode::Busy.as_u8() => "busy — the host is in another session".to_owned(),
         c if c == ErrorCode::RateLimited.as_u8() => {
-            format!("rate_limited — coba lagi dalam {lockout_s} detik")
+            format!("rate_limited — try again in {lockout_s} s")
         }
-        c if c == ErrorCode::Rejected.as_u8() => "rejected — ditolak di host".to_owned(),
+        c if c == ErrorCode::Rejected.as_u8() => "rejected — denied by the host".to_owned(),
         c if c == ErrorCode::VersionMismatch.as_u8() => "version_mismatch".to_owned(),
-        other => format!("ditolak (code {other}, sisa {attempts_left}, lockout {lockout_s} s)"),
+        other => {
+            format!("refused (code {other}, {attempts_left} attempts left, lockout {lockout_s} s)")
+        }
     }
 }
 
@@ -339,7 +341,7 @@ impl ViewerSession {
             Frame::Closed => {
                 return Err(ViewerError::Closed {
                     code: 0,
-                    reason: "host menutup koneksi sebelum menjawab HELLO".to_owned(),
+                    reason: "the host closed the connection before answering HELLO".to_owned(),
                 });
             }
         };
@@ -355,7 +357,7 @@ impl ViewerSession {
                     Message::Error(ErrorMsg { code, detail }) => {
                         ViewerError::Protocol(format!("host mengirim ERROR {code}: {detail}"))
                     }
-                    _ => ViewerError::Protocol("ERROR tidak bisa dibaca".to_owned()),
+                    _ => ViewerError::Protocol("unreadable ERROR message".to_owned()),
                 });
             }
             msg_type::AUTH_FAILED => {
@@ -366,7 +368,7 @@ impl ViewerSession {
                         .map_err(protocol)?
                     {
                         Message::AuthFailed(failed) => from_auth_failed(failed),
-                        _ => ViewerError::Protocol("AUTH_FAILED tidak bisa dibaca".to_owned()),
+                        _ => ViewerError::Protocol("unreadable AUTH_FAILED message".to_owned()),
                     },
                 );
             }
@@ -386,7 +388,7 @@ impl ViewerSession {
             {
                 Message::AuthChallenge(c) => (c.session_id, c),
                 Message::AuthFailed(failed) => return Err(from_auth_failed(failed)),
-                _ => return Err(ViewerError::Protocol("payload m2 tidak dikenal".to_owned())),
+                _ => return Err(ViewerError::Protocol("unknown payload for m2".to_owned())),
             };
 
         // ---- AUTH_RESPONSE (Noise message 3) -----------------------------
@@ -422,7 +424,7 @@ impl ViewerSession {
                 Frame::Closed => {
                     return Err(ViewerError::Closed {
                         code: 0,
-                        reason: "host menutup koneksi sebelum AUTH_OK".to_owned(),
+                        reason: "the host closed the connection before AUTH_OK".to_owned(),
                     });
                 }
             };
@@ -457,7 +459,7 @@ impl ViewerSession {
         // ---- AUTH_OK checks ----------------------------------------------
         if !tags_match(&auth_ok.key_confirm_host, &expected_host_tag) {
             return Err(ViewerError::Protocol(
-                "konfirmasi kunci host salah (password/SPAKE2 tidak sinkron)".to_owned(),
+                "host key confirmation failed (password/SPAKE2 mismatch)".to_owned(),
             ));
         }
         if auth_ok.host_id != host_id {
@@ -485,7 +487,7 @@ impl ViewerSession {
             && challenge.auth_mode != auth_mode::PASSWORD_CONSENT
         {
             return Err(ViewerError::Protocol(
-                "auth_mode tidak didukung viewer v1".to_owned(),
+                "auth_mode is not supported by viewer v1".to_owned(),
             ));
         }
 
@@ -571,7 +573,7 @@ impl ViewerSession {
             self.transport.decrypt(&payload).map_err(protocol)?
         } else {
             return Err(ViewerError::Protocol(
-                "pesan sesi tanpa enkripsi".to_owned(),
+                "unencrypted session message".to_owned(),
             ));
         };
         let message = Message::decode_payload(envelope.msg_type, &plain).map_err(protocol)?;

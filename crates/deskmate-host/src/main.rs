@@ -269,7 +269,7 @@ fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
     if windowed && !claim_single_instance() {
         // A second launch brings the running window to the front (U-1).
         if !deskmate_host::ui::signal_existing_window() {
-            eprintln!("Wekanz Deskmate host sudah berjalan — cek ikonnya di system tray.");
+            eprintln!("Wekanz Deskmate host is already running — check the system tray icon.");
         }
         return Ok(());
     }

@@ -54,7 +54,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   String _dir = '';
   String? _localConfig;
-  String _server = 'memuat konfigurasi…';
+  String _server = 'Loading configuration…';
   String _notice = '';
   // Pesan informasi (bukan kesalahan) tampil netral, bukan merah.
   bool _noticeInfo = false;
@@ -240,7 +240,7 @@ class _ConnectPageState extends State<ConnectPage> {
     try {
       final dir = await _storage.invokeMethod<String>('filesDir');
       if (dir == null) {
-        throw StateError('filesDir tidak tersedia');
+        throw StateError('filesDir is unavailable');
       }
       _dir = dir;
       final configFile = File('$_dir/config.toml');
@@ -278,7 +278,7 @@ class _ConnectPageState extends State<ConnectPage> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _server = 'konfigurasi gagal: $e');
+      setState(() => _server = 'Configuration failed: $e');
     }
   }
 
@@ -307,14 +307,14 @@ class _ConnectPageState extends State<ConnectPage> {
     if (!RegExp(r'^\d{9}$').hasMatch(id)) {
       setState(() {
         _noticeInfo = false;
-        _notice = 'ID host harus 9 digit angka.';
+        _notice = 'Host ID must be exactly 9 digits.';
       });
       return;
     }
     if (_password.text.isEmpty) {
       setState(() {
         _noticeInfo = false;
-        _notice = 'Password host belum diisi.';
+        _notice = 'Enter the host password.';
       });
       return;
     }
@@ -409,7 +409,7 @@ class _ConnectPageState extends State<ConnectPage> {
           _viewer = null;
           _state = SessionState.reconnecting;
           _noticeInfo = true;
-          _notice = 'Koneksi putus — mencoba menyambung ulang…';
+          _notice = 'Connection lost — reconnecting…';
         });
         break;
       }
@@ -433,7 +433,7 @@ class _ConnectPageState extends State<ConnectPage> {
       if (!mounted || _manualDisconnect) return;
       setState(() {
         _noticeInfo = true;
-        _notice = 'Menyambung ulang ($attempt/3)…';
+        _notice = 'Reconnecting ($attempt/3)…';
       });
       try {
         final viewer = await connectViewer(
@@ -469,7 +469,7 @@ class _ConnectPageState extends State<ConnectPage> {
           setState(() {
             _state = SessionState.idle;
             _noticeInfo = false;
-            _notice = 'Gagal menyambung ulang — ${_humanError(e)}';
+            _notice = 'Reconnect failed — ${_humanError(e)}';
           });
           _restoreSystemUi();
         }
@@ -520,7 +520,7 @@ class _ConnectPageState extends State<ConnectPage> {
     setState(() {
       _state = SessionState.idle;
       _noticeInfo = true;
-      _notice = 'Sesi ditutup.';
+      _notice = 'Session closed.';
       _frame = null;
       _fps = 0;
       _mbps = 0;
@@ -532,31 +532,31 @@ class _ConnectPageState extends State<ConnectPage> {
   String _humanError(Object e) {
     final text = e.toString();
     final lower = text.toLowerCase();
-    if (lower.contains('offline') || lower.contains('tidak terdaftar')) {
-      return 'Host tidak online — nyalakan PC dan pastikan Wekanz Deskmate berjalan.';
+    if (lower.contains('offline')) {
+      return 'The host is offline. Make sure the PC is on and Wekanz Deskmate is running.';
     }
     if (lower.contains('password') ||
         lower.contains('auth') ||
         lower.contains('denied')) {
-      return 'Password ditolak host. Periksa lagi password di aplikasi host.';
+      return 'The host rejected the password. Check it in the host app.';
     }
     if (lower.contains('timeout') || lower.contains('timed out')) {
-      return 'Server tidak menjawab (timeout). Periksa koneksi internet.';
+      return 'The server did not respond (timeout). Check your internet connection.';
     }
     if (lower.contains('busy')) {
-      return 'Host sedang melayani sesi lain — tunggu sebentar lalu coba lagi.';
+      return 'The host is in another session. Wait a moment and try again.';
     }
     if (lower.contains('refused') || lower.contains('connection reset')) {
-      return 'Koneksi ditolak server. Coba lagi sebentar.';
+      return 'The server refused the connection. Try again shortly.';
     }
-    return 'Gagal terhubung: $text';
+    return 'Could not connect: $text';
   }
 
   String get _stateLabel => switch (_state) {
-    SessionState.idle => 'siap',
-    SessionState.connecting => 'menghubungkan…',
-    SessionState.connected => 'terhubung',
-    SessionState.reconnecting => 'menyambung ulang…',
+    SessionState.idle => 'ready',
+    SessionState.connecting => 'connecting…',
+    SessionState.connected => 'connected',
+    SessionState.reconnecting => 'reconnecting…',
   };
 
   @override
@@ -568,14 +568,12 @@ class _ConnectPageState extends State<ConnectPage> {
         actions: [
           if (_state == SessionState.connected) ...[
             IconButton(
-              tooltip: _trackpad ? 'Mode sentuh langsung' : 'Mode trackpad',
+              tooltip: _trackpad ? 'Direct touch mode' : 'Mode trackpad',
               icon: Icon(_trackpad ? Icons.touch_app : Icons.mouse),
               onPressed: () => setState(() => _trackpad = !_trackpad),
             ),
             IconButton(
-              tooltip: _viewOnly
-                  ? 'Matikan mode lihat saja'
-                  : 'Mode lihat saja',
+              tooltip: _viewOnly ? 'Turn off view-only mode' : 'View-only mode',
               icon: Icon(_viewOnly ? Icons.visibility_off : Icons.visibility),
               onPressed: () {
                 final next = !_viewOnly;
@@ -594,25 +592,28 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
             IconButton(
               tooltip: _showKeyBar
-                  ? 'Sembunyikan tombol keyboard'
-                  : 'Tampilkan tombol keyboard',
+                  ? 'Hide keyboard buttons'
+                  : 'Show keyboard buttons',
               icon: Icon(_showKeyBar ? Icons.keyboard_hide : Icons.keyboard),
               onPressed: () => setState(() => _showKeyBar = !_showKeyBar),
             ),
             IconButton(
               tooltip: _showQuality
-                  ? 'Sembunyikan kualitas'
-                  : 'Tampilkan kualitas',
+                  ? 'Hide quality stats'
+                  : 'Show quality stats',
               icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
               onPressed: () => setState(() => _showQuality = !_showQuality),
             ),
             PopupMenuButton<int>(
-              tooltip: 'Resolusi stream',
+              tooltip: 'Stream resolution',
               icon: const Icon(Icons.aspect_ratio),
               initialValue: _maxEdge,
               onSelected: _setResolution,
               itemBuilder: (context) => const [
-                PopupMenuItem(value: 0, child: Text('Asli (resolusi layar)')),
+                PopupMenuItem(
+                  value: 0,
+                  child: Text('Native (screen resolution)'),
+                ),
                 PopupMenuItem(value: 1920, child: Text('1920 × 1080')),
                 PopupMenuItem(value: 1280, child: Text('1280 × 720')),
                 PopupMenuItem(value: 854, child: Text('854 × 480')),
@@ -643,8 +644,8 @@ class _ConnectPageState extends State<ConnectPage> {
           keyboardType: TextInputType.number,
           maxLength: 9,
           decoration: const InputDecoration(
-            labelText: 'ID host (9 digit)',
-            helperText: 'Tertera di aplikasi host Windows',
+            labelText: 'Host ID (9 digits)',
+            helperText: 'Shown in the Windows host app',
             border: OutlineInputBorder(),
           ),
         ),
@@ -673,9 +674,9 @@ class _ConnectPageState extends State<ConnectPage> {
               : const Icon(Icons.link),
           label: Text(
             _state == SessionState.connecting
-                ? 'Menghubungkan…'
+                ? 'Connecting…'
                 : _state == SessionState.reconnecting
-                ? 'Menyambung ulang…'
+                ? 'Reconnecting…'
                 : 'Connect',
           ),
         ),
@@ -712,7 +713,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final video = _frame == null
         ? const Center(
             child: Text(
-              'menunggu frame…',
+              'waiting for first frame…',
               style: TextStyle(color: Colors.white70),
             ),
           )
@@ -806,8 +807,8 @@ class _ConnectPageState extends State<ConnectPage> {
                           'host ${_id.text.trim()} • $_stateLabel'
                           '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
                           '${_trackpad ? ' • trackpad' : ''}'
-                          '${_viewOnly ? ' • lihat saja' : ''}'
-                          '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}',
+                          '${_viewOnly ? ' • view-only' : ''}'
+                          '${_firstFrameMs == null ? '' : ' • first frame $_firstFrameMs ms'}',
                           style: chipStyle,
                         ),
                       ),
@@ -872,7 +873,7 @@ class _ConnectPageState extends State<ConnectPage> {
                 modifier('Win', KeyMods.win),
                 const Spacer(),
                 IconButton(
-                  tooltip: 'Tampilkan keyboard',
+                  tooltip: 'Show keyboard',
                   icon: const Icon(Icons.keyboard),
                   onPressed: () => _kbdFocus.requestFocus(),
                 ),

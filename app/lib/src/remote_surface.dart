@@ -68,12 +68,7 @@ class RemoteSurfaceState extends State<RemoteSurface> {
       w = size.width;
       h = w / aspect;
     }
-    return Rect.fromLTWH(
-      (size.width - w) / 2,
-      (size.height - h) / 2,
-      w,
-      h,
-    );
+    return Rect.fromLTWH((size.width - w) / 2, (size.height - h) / 2, w, h);
   }
 
   /// Surface point → normalised host coordinates (null outside the video).
@@ -81,8 +76,7 @@ class RemoteSurfaceState extends State<RemoteSurface> {
     final rect = _videoRect(_size);
     final center = Offset(_size.width / 2, _size.height / 2);
     // Undo the view transform: what the user touches is scaled + shifted.
-    final untransformed =
-        center + (surfacePoint - _offset - center) / _zoom;
+    final untransformed = center + (surfacePoint - _offset - center) / _zoom;
     final fx = ((untransformed.dx - rect.left) / rect.width).clamp(0.0, 1.0);
     final fy = ((untransformed.dy - rect.top) / rect.height).clamp(0.0, 1.0);
     return ((fx * 65535).round(), (fy * 65535).round());
@@ -92,10 +86,7 @@ class RemoteSurfaceState extends State<RemoteSurface> {
     if (zoom <= _minZoom) return Offset.zero;
     final maxX = _size.width * (zoom - 1) / 2;
     final maxY = _size.height * (zoom - 1) / 2;
-    return Offset(
-      offset.dx.clamp(-maxX, maxX),
-      offset.dy.clamp(-maxY, maxY),
-    );
+    return Offset(offset.dx.clamp(-maxX, maxX), offset.dy.clamp(-maxY, maxY));
   }
 
   void _onScaleStart(ScaleStartDetails details) {

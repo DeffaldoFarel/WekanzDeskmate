@@ -694,10 +694,10 @@ mod win_ui {
             // --- Column starts under the titlebar.
             let mut y = tb_h + p(24.0);
 
-            // Stat: "ID perangkat" + the 40px number + Salin.
+            // Stat: "Device ID" + the 40px number + Salin.
             let copy_w = self
-                .measure(F_LABEL, "Tersalin")
-                .max(self.measure(F_LABEL, "Salin"))
+                .measure(F_LABEL, "Copied")
+                .max(self.measure(F_LABEL, "Copy"))
                 + p(20.0);
             l.stat_label = R {
                 x: col_x,
@@ -721,9 +721,9 @@ mod win_ui {
             y += p(44.0) + p(16.0);
 
             // Card: Password.
-            let save_w = self.measure(F_LABEL, "Simpan") + p(20.0);
-            let badge_saved = self.measure(F_LABEL, "Tersimpan") + p(16.0);
-            let badge_unset = self.measure(F_LABEL, "Belum diatur") + p(16.0);
+            let save_w = self.measure(F_LABEL, "Save") + p(20.0);
+            let badge_saved = self.measure(F_LABEL, "Saved") + p(16.0);
+            let badge_unset = self.measure(F_LABEL, "Not set") + p(16.0);
             let pw_badge_w = badge_saved.max(badge_unset);
             let top = y;
             let mut cy = top + p(12.0);
@@ -784,9 +784,9 @@ mod win_ui {
             y = cy + p(16.0);
 
             // Card: Sesi.
-            let stop_w = self.measure(F_LABEL, "Stop Sesi") + p(20.0);
-            let badge_aktif = self.measure(F_LABEL, "Aktif") + p(16.0);
-            let badge_siaga = self.measure(F_LABEL, "Siaga") + p(16.0);
+            let stop_w = self.measure(F_LABEL, "Stop session") + p(20.0);
+            let badge_aktif = self.measure(F_LABEL, "Active") + p(16.0);
+            let badge_siaga = self.measure(F_LABEL, "Ready") + p(16.0);
             let sesi_badge_w = badge_aktif.max(badge_siaga);
             let top = y;
             let mut cy = top + p(12.0);
@@ -828,7 +828,7 @@ mod win_ui {
             y = cy + p(16.0);
 
             // Card: Host.
-            let quit_w = self.measure(F_LABEL, "Keluar") + p(20.0);
+            let quit_w = self.measure(F_LABEL, "Quit") + p(20.0);
             let top = y;
             let mut cy = top + p(12.0);
             l.host_title = R {
@@ -1100,7 +1100,7 @@ mod win_ui {
                 F_SMALL,
                 pal.fg,
                 l.chk_label,
-                "Mulai dengan Windows",
+                "Start with Windows",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
         }
@@ -1292,7 +1292,7 @@ mod win_ui {
                 F_BODY,
                 pal.muted_fg,
                 l.stat_label,
-                "ID perangkat",
+                "Device ID",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             copy_state(self, mem, &l, pal);
@@ -1309,16 +1309,16 @@ mod win_ui {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             if has_pw {
-                self.draw_badge(mem, l.pw_badge, "Tersimpan", BadgeKind::Secondary);
+                self.draw_badge(mem, l.pw_badge, "Saved", BadgeKind::Secondary);
             } else {
-                self.draw_badge(mem, l.pw_badge, "Belum diatur", BadgeKind::Destructive);
+                self.draw_badge(mem, l.pw_badge, "Not set", BadgeKind::Destructive);
             }
             self.text(
                 mem,
                 F_SMALL,
                 pal.muted_fg,
                 l.pw_desc,
-                "Dipakai saat menyambung dari Android.",
+                "Used when connecting from Android.",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             // Input: border turns destructive when the last save was empty;
@@ -1362,20 +1362,20 @@ mod win_ui {
             self.draw_button(
                 mem,
                 l.btn_save,
-                "Simpan",
+                "Save",
                 BtnKind::Default,
                 self.hover == Elem::Save,
                 self.pressed == Elem::Save,
                 false,
             );
             let (hint, hint_color) = if self.pw_error {
-                ("Password tidak boleh kosong.", pal.destructive)
+                ("The password cannot be empty.", pal.destructive)
             } else if self.save_error {
-                ("Password gagal disimpan.", pal.destructive)
+                ("Could not save the password.", pal.destructive)
             } else if has_pw {
-                ("Password tersimpan.", pal.muted_fg)
+                ("Password saved.", pal.muted_fg)
             } else {
-                ("Isi password agar Android bisa tersambung.", pal.muted_fg)
+                ("Set a password so Android can connect.", pal.muted_fg)
             };
             self.text(
                 mem,
@@ -1394,18 +1394,18 @@ mod win_ui {
                 F_HEAD,
                 pal.fg,
                 l.sesi_title,
-                "Sesi",
+                "Session",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             if busy {
-                self.draw_badge(mem, l.sesi_badge, "Aktif", BadgeKind::Default);
+                self.draw_badge(mem, l.sesi_badge, "Active", BadgeKind::Default);
             } else {
-                self.draw_badge(mem, l.sesi_badge, "Siaga", BadgeKind::Secondary);
+                self.draw_badge(mem, l.sesi_badge, "Ready", BadgeKind::Secondary);
             }
             let (sesi_text, sesi_color) = if busy {
-                ("Sebuah perangkat sedang mengendalikan PC ini.", pal.fg)
+                ("A device is controlling this PC.", pal.fg)
             } else {
-                ("Menunggu koneksi dari Android.", pal.fg)
+                ("Waiting for a connection from Android.", pal.fg)
             };
             let _ = sesi_color;
             self.text(
@@ -1429,7 +1429,7 @@ mod win_ui {
             self.draw_button(
                 mem,
                 l.btn_stop,
-                "Stop Sesi",
+                "Stop session",
                 BtnKind::Destructive,
                 self.hover == Elem::Stop,
                 self.pressed == Elem::Stop,
@@ -1453,7 +1453,7 @@ mod win_ui {
                 F_SMALL,
                 pal.muted_fg,
                 l.host_hint,
-                "Host terbuka otomatis saat kamu masuk Windows.",
+                "The host opens automatically when you sign in to Windows.",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             fill(
@@ -1469,7 +1469,7 @@ mod win_ui {
             self.draw_button(
                 mem,
                 l.btn_quit,
-                "Keluar",
+                "Quit",
                 BtnKind::Outline,
                 self.hover == Elem::Quit,
                 self.pressed == Elem::Quit,
@@ -1502,9 +1502,9 @@ mod win_ui {
                 dot_color,
             );
             let (st, _tone) = if busy {
-                ("Sesi aktif", "active")
+                ("Session active", "active")
             } else {
-                ("Siap · menunggu koneksi", "idle")
+                ("Ready · waiting for a connection", "idle")
             };
             self.text(
                 mem,
@@ -1520,7 +1520,7 @@ mod win_ui {
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
             // StatusBarEnd: one short mono item — the active session count.
-            let count_text = if busy { "Sesi 1" } else { "Sesi 0" };
+            let count_text = if busy { "1 session" } else { "0 sessions" };
             let cw2 = self.measure(F_MONO_SM, count_text);
             let right = w - self.p(16.0);
             self.text(
@@ -1581,7 +1581,7 @@ mod win_ui {
         ui.draw_button(
             mem,
             l.btn_copy,
-            if copied { "Tersalin" } else { "Salin" },
+            if copied { "Copied" } else { "Copy" },
             BtnKind::Outline,
             ui.hover == Elem::Copy,
             ui.pressed == Elem::Copy,
@@ -1811,7 +1811,7 @@ mod win_ui {
                 Some(WPARAM(EC_BOTH_MARGINS)),
                 Some(LPARAM(margins | (margins << 16))),
             );
-            let cue = wide("Password baru…");
+            let cue = wide("New password…");
             SendMessageW(
                 edit,
                 EM_SETCUEBANNER,
@@ -2249,7 +2249,7 @@ mod win_ui {
             }
             Elem::Close => {
                 // Close hides to the tray: a remote host should keep serving.
-                // "Keluar" is the way out that stops the host.
+                // "Quit" is the way out that stops the host.
                 // SAFETY: live window handle.
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
@@ -2722,7 +2722,7 @@ mod win_ui {
                 LRESULT(0)
             }
             WM_CLOSE => {
-                // Close hides to the tray; "Keluar" quits for real.
+                // Close hides to the tray; "Quit" quits for real.
                 // SAFETY: live window handle.
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
@@ -2914,7 +2914,7 @@ mod win_ui {
                 self.fonts[F_TITLE],
                 pal.fg,
                 l.title,
-                "Permintaan akses",
+                "Access request",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             draw_text_fmt(
@@ -2922,7 +2922,7 @@ mod win_ui {
                 self.fonts[F_SMALL],
                 pal.muted_fg,
                 l.label,
-                "ID perangkat yang meminta akses",
+                "Device ID requesting access",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
             draw_text_fmt(
@@ -2938,7 +2938,7 @@ mod win_ui {
                 self.fonts[F_SMALL],
                 pal.muted_fg,
                 l.body,
-                "Jika diterima, perangkat ini dapat melihat layar dan mengendalikan keyboard serta mouse PC ini.",
+                "If accepted, this device can view the screen and control the keyboard and mouse of this PC.",
                 DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
             );
 
@@ -2964,8 +2964,8 @@ mod win_ui {
             );
 
             for (id, rect, label, kind) in [
-                (ID_CONSENT_DENY, l.btn_deny, "Tolak", BtnKind::Outline),
-                (ID_CONSENT_ACCEPT, l.btn_accept, "Terima", BtnKind::Default),
+                (ID_CONSENT_DENY, l.btn_deny, "Deny", BtnKind::Outline),
+                (ID_CONSENT_ACCEPT, l.btn_accept, "Accept", BtnKind::Default),
             ] {
                 paint_button(
                     mem,
@@ -3045,7 +3045,7 @@ mod win_ui {
             };
             RegisterClassExW(&wc);
 
-            let title = wide("Permintaan akses");
+            let title = wide("Access request");
             let Ok(hwnd) = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
                 pcwstr(&class_name),

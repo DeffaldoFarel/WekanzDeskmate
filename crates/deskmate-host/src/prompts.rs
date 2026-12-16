@@ -19,7 +19,7 @@ pub fn group_id(id: &str) -> String {
 /// left and reaches "0 dtk" only when the dialog is about to deny.
 pub fn countdown_label(remaining: Duration) -> String {
     let secs = remaining.as_millis().div_ceil(1000);
-    format!("Ditolak otomatis dalam {secs} dtk")
+    format!("Auto-deny in {secs} s")
 }
 
 /// Fraction of the budget still left, `0.0..=1.0` (the progress bar).
@@ -78,29 +78,29 @@ pub enum TrayEntry {
 }
 
 /// The tray's right-click menu for a host that is (not) serving a session.
-/// "Stop Sesi" is only enabled while a session runs.
+/// "Stop session" is only enabled while a session runs.
 pub fn tray_menu(id: &str, busy: bool) -> Vec<TrayEntry> {
     vec![
         TrayEntry::Status(format!(
             "ID {} · {}",
             group_id(id),
-            if busy { "Sedang dikendalikan" } else { "Siaga" }
+            if busy { "Controlled" } else { "Ready" }
         )),
         TrayEntry::Separator,
         TrayEntry::Item {
             command: TrayCommand::Open,
-            label: "Buka jendela",
+            label: "Open window",
             enabled: true,
         },
         TrayEntry::Item {
             command: TrayCommand::Stop,
-            label: "Stop sesi",
+            label: "Stop session",
             enabled: busy,
         },
         TrayEntry::Separator,
         TrayEntry::Item {
             command: TrayCommand::Quit,
-            label: "Keluar",
+            label: "Quit",
             enabled: true,
         },
     ]
@@ -123,20 +123,17 @@ mod tests {
     fn the_countdown_rounds_up_and_ends_at_zero() {
         assert_eq!(
             countdown_label(Duration::from_secs(30)),
-            "Ditolak otomatis dalam 30 dtk"
+            "Auto-deny in 30 s"
         );
         assert_eq!(
             countdown_label(Duration::from_millis(29_001)),
-            "Ditolak otomatis dalam 30 dtk"
+            "Auto-deny in 30 s"
         );
         assert_eq!(
             countdown_label(Duration::from_millis(100)),
-            "Ditolak otomatis dalam 1 dtk"
+            "Auto-deny in 1 s"
         );
-        assert_eq!(
-            countdown_label(Duration::ZERO),
-            "Ditolak otomatis dalam 0 dtk"
-        );
+        assert_eq!(countdown_label(Duration::ZERO), "Auto-deny in 0 s");
     }
 
     #[test]
@@ -200,8 +197,8 @@ mod tests {
                 panic!("first entry is the status line");
             };
             assert!(s.contains("123 456 789"));
-            assert_eq!(s.contains("Sedang dikendalikan"), busy);
-            assert_eq!(s.contains("Siaga"), !busy);
+            assert_eq!(s.contains("Controlled"), busy);
+            assert_eq!(s.contains("Ready"), !busy);
         }
     }
 }

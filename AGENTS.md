@@ -64,7 +64,7 @@ app/              Flutter (Fase 2)
 
 ## Konvensi kode
 
-- Pesan error/`Display`: Inggris. Bahasa UI: Indonesia (file terjemahan, X-5).
+- Pesan error/`Display`: Inggris. Bahasa UI: **Inggris profesional** (keputusan pemilik, 2026-12-16; sebelumnya Indonesia). Terjemahan ke bahasa lain lewat file terjemahan menyusul (X-5).
 - Semua error pakai kode dari enum `ErrorCode` (X-4): `auth_failed`, `peer_offline`, `nat_failed`, `timeout`, `busy`, `rejected`, `version_mismatch`, `server_key_mismatch`, `rate_limited`, `internal`.
 - Log via `log` crate, level `debug/info/warn/error`; jangan log payload/secret.
 - Nama modul singkat: `config`, `protocol`, `crypto`, `transport`, `capture`, `input`.

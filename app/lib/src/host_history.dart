@@ -76,7 +76,7 @@ class HostHistoryList extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Riwayat', style: theme.textTheme.titleSmall),
+        Text('Recent hosts', style: theme.textTheme.titleSmall),
         for (final id in ids)
           ListTile(
             key: ValueKey('history-$id'),
@@ -87,7 +87,7 @@ class HostHistoryList extends StatelessWidget {
             onTap: () => onPick(id),
             trailing: IconButton(
               key: ValueKey('history-remove-$id'),
-              tooltip: 'Hapus dari riwayat',
+              tooltip: 'Remove from recent hosts',
               icon: const Icon(Icons.close),
               onPressed: () => onRemove(id),
             ),

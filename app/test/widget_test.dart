@@ -11,22 +11,24 @@ void main() {
     await tester.pump();
 
     expect(find.text('Wekanz Deskmate'), findsOneWidget);
-    expect(find.text('ID host (9 digit)'), findsOneWidget);
+    expect(find.text('Host ID (9 digits)'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
     expect(find.text('Connect'), findsOneWidget);
   });
 
-  testWidgets('rejects a host ID that is not 9 digits', (WidgetTester tester) async {
+  testWidgets('rejects a host ID that is not 9 digits', (
+    WidgetTester tester,
+  ) async {
     await tester.pumpWidget(const DeskmateApp());
     await tester.pump();
 
     await tester.enterText(
-      find.widgetWithText(TextField, 'ID host (9 digit)'),
+      find.widgetWithText(TextField, 'Host ID (9 digits)'),
       '12345',
     );
     await tester.tap(find.text('Connect'));
     await tester.pump();
 
-    expect(find.text('ID host harus 9 digit angka.'), findsOneWidget);
+    expect(find.text('Host ID must be exactly 9 digits.'), findsOneWidget);
   });
 }

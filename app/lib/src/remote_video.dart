@@ -31,7 +31,7 @@ class _RemoteVideoState extends State<RemoteVideo> {
     super.initState();
     // The first frame can arrive before the session UI is built: the widget is
     // then created with a non-null jpeg and didUpdateWidget never fires for it.
-    // Decode it here so the viewer never sits on "menunggu frame…" until the
+    // Decode it here so the viewer never sits on "waiting for first frame…" until the
     // host happens to change something on screen (F2-10b).
     final jpeg = widget.jpeg;
     if (jpeg != null) {
@@ -86,7 +86,7 @@ class _RemoteVideoState extends State<RemoteVideo> {
   Widget build(BuildContext context) {
     final image = _image;
     if (image == null) {
-      return const Center(child: Text('menunggu frame…'));
+      return const Center(child: Text('waiting for first frame…'));
     }
     return RawImage(
       image: image,

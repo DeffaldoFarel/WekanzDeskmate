@@ -43,7 +43,9 @@ void main() {
     });
 
     test('parse survives a damaged file (CRLF, junk, duplicates)', () {
-      final h = HostHistory.parse('333333333\r\nsampah\n\n333333333\n222222222\n');
+      final h = HostHistory.parse(
+        '333333333\r\nsampah\n\n333333333\n222222222\n',
+      );
       expect(h.ids, ['333333333', '222222222']);
       expect(HostHistory.parse('').isEmpty, isTrue);
       expect(HostHistory.parse('').serialize(), '');
@@ -65,8 +67,11 @@ void main() {
   });
 
   group('HostHistoryList', () {
-    Widget host(List<String> ids, void Function(String) pick,
-        void Function(String) remove) {
+    Widget host(
+      List<String> ids,
+      void Function(String) pick,
+      void Function(String) remove,
+    ) {
       return MaterialApp(
         home: Scaffold(
           body: HostHistoryList(ids: ids, onPick: pick, onRemove: remove),
@@ -76,16 +81,20 @@ void main() {
 
     testWidgets('shows nothing when the history is empty', (tester) async {
       await tester.pumpWidget(host(const [], (_) {}, (_) {}));
-      expect(find.text('Riwayat'), findsNothing);
+      expect(find.text('Recent hosts'), findsNothing);
     });
 
     testWidgets('tap picks the ID, the X removes only that ID', (tester) async {
       String? picked;
       String? removed;
       await tester.pumpWidget(
-        host(['111111111', '222222222'], (id) => picked = id, (id) => removed = id),
+        host(
+          ['111111111', '222222222'],
+          (id) => picked = id,
+          (id) => removed = id,
+        ),
       );
-      expect(find.text('Riwayat'), findsOneWidget);
+      expect(find.text('Recent hosts'), findsOneWidget);
       expect(find.text('111 111 111'), findsOneWidget);
       expect(find.text('222 222 222'), findsOneWidget);
 

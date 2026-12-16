@@ -1,4 +1,4 @@
-//! `deskmate-server` — rendezvous + relay untuk Wekanz Deskmate (ADR-0001).
+//! `deskmate-server` — rendezvous + relay for Wekanz Deskmate (ADR-0001).
 //!
 //! Fase 1: rendezvous UDP 21116 (`REGISTER`, `LOOKUP`). Relay TCP 21117 ada di
 //! F1-7.
@@ -11,25 +11,25 @@ use deskmate_server::RateGate;
 use log::LevelFilter;
 
 const USAGE: &str = "\
-deskmate-server — rendezvous + relay untuk Wekanz Deskmate
+deskmate-server — rendezvous + relay for Wekanz Deskmate
 
 USAGE:
     deskmate-server [OPTIONS]
 
 OPTIONS:
-    --version       Cetak versi lalu keluar
-    --check-config  Resolve konfigurasi server, cetak (pubkey ter-mask), keluar
-    --bind ADDR     Alamat UDP untuk rendezvous (default 0.0.0.0:21116)
-    --relay-bind ADDR  Alamat TCP untuk relay (default 0.0.0.0:21117)
-    --identity PATH   File seed Ed25519 server (64 hex); wajib untuk serve
-    -h, --help      Cetak bantuan ini
+    --version       Print the version and exit
+    --check-config  Resolve the server config, print it (pubkey masked), exit
+    --bind ADDR     UDP address for rendezvous (default 0.0.0.0:21116)
+    --relay-bind ADDR  TCP address for the relay (default 0.0.0.0:21117)
+    --identity PATH   Server Ed25519 seed file (64 hex); required to serve
+    -h, --help      Print this help
 
 ENV:
-    DESKMATE_LOG                  level log: error|warn|info|debug|trace (default: info)
-    DESKMATE_SERVER               host atau host:port (override rendezvous)
-    DESKMATE_SERVER_PUBKEY        64 hex — kunci publik server yang dipin (X-7)
-    DESKMATE_RELAY_PORT           port relay (default 21117)
-    DESKMATE_SERVER_SEED          seed Ed25519 server (64 hex); alternatif --identity
+    DESKMATE_LOG                  log level: error|warn|info|debug|trace (default: info)
+    DESKMATE_SERVER               host or host:port (overrides rendezvous)
+    DESKMATE_SERVER_PUBKEY        64 hex — the pinned server public key (X-7)
+    DESKMATE_RELAY_PORT           relay port (default 21117)
+    DESKMATE_SERVER_SEED          server Ed25519 seed (64 hex); alternative to --identity
 ";
 
 /// What the command line asked for.
@@ -64,31 +64,31 @@ fn parse_args(args: &[String]) -> Result<Action, String> {
             "--bind" => {
                 let value = iter
                     .next()
-                    .ok_or_else(|| "--bind butuh argumen alamat".to_owned())?;
+                    .ok_or_else(|| "--bind needs an address argument".to_owned())?;
                 if value.trim().is_empty() {
-                    return Err("--bind butuh argumen alamat".to_owned());
+                    return Err("--bind needs an address argument".to_owned());
                 }
                 bind = value.to_owned();
             }
             "--identity" => {
                 let value = iter
                     .next()
-                    .ok_or_else(|| "--identity butuh argumen path".to_owned())?;
+                    .ok_or_else(|| "--identity needs a path argument".to_owned())?;
                 if value.trim().is_empty() {
-                    return Err("--identity butuh argumen path".to_owned());
+                    return Err("--identity needs a path argument".to_owned());
                 }
                 identity = Some(value.to_owned());
             }
             "--relay-bind" => {
                 let value = iter
                     .next()
-                    .ok_or_else(|| "--relay-bind butuh argumen alamat".to_owned())?;
+                    .ok_or_else(|| "--relay-bind needs an address argument".to_owned())?;
                 if value.trim().is_empty() {
-                    return Err("--relay-bind butuh argumen alamat".to_owned());
+                    return Err("--relay-bind needs an address argument".to_owned());
                 }
                 relay_bind = value.to_owned();
             }
-            other => return Err(format!("argumen tidak dikenal: {other:?}")),
+            other => return Err(format!("unknown argument: {other:?}")),
         }
     }
     Ok(Action::Run {
@@ -138,7 +138,7 @@ fn load_server_identity(
     let seed_hex = match path {
         Some(p) => std::fs::read_to_string(p).map_err(|e| format!("tidak bisa baca --identity {p}: {e}"))?,
         None => std::env::var("DESKMATE_SERVER_SEED")
-            .map_err(|_| "server identity wajib: pakai --identity PATH atau env DESKMATE_SERVER_SEED (64 hex)".to_owned())?,
+            .map_err(|_| "a server identity is required: use --identity PATH or env DESKMATE_SERVER_SEED (64 hex)".to_owned())?,
     };
     let seed_text = seed_hex.trim();
     if seed_text.len() != 64 {

@@ -185,15 +185,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 identity = Some(PathBuf::from(next(i, "--identity")?));
                 i += 2;
             }
-            other => return Err(format!("opsi tidak dikenal {other} (coba --help)")),
+            other => return Err(format!("unknown option {other} (try --help)")),
         }
     }
 
-    let host_id = host_id.ok_or_else(|| "--connect <id> wajib diisi".to_owned())?;
+    let host_id = host_id.ok_or_else(|| "--connect <id> is required".to_owned())?;
     let password = password
-        .ok_or_else(|| "--password <pw> (atau env DESKMATE_PASSWORD) wajib diisi".to_owned())?;
+        .ok_or_else(|| "--password <pw> (or env DESKMATE_PASSWORD) is required".to_owned())?;
     if password.is_empty() {
-        return Err("password tidak boleh kosong".to_owned());
+        return Err("the password cannot be empty".to_owned());
     }
     Ok(Options {
         host_id,
@@ -260,16 +260,16 @@ fn run(args: &[String]) -> Result<(), String> {
         Ok(Link::Direct { socket, .. }) => {
             drop(socket);
             return Err(
-                "jalur P2P (UDP) belum didukung host (host hanya parkir di relay); pakai --relay"
+                "the P2P (UDP) path is not supported by the host yet (the host only parks on the relay); use --relay"
                     .to_owned(),
             );
         }
         Err(e) => {
             return Err(match &e {
                 deskmate_core::transport::ConnectError::PeerOffline => format!(
-                    "host {host_id_text} tidak terdaftar di rendezvous ({e}) — host mati atau ID salah"
+                    "host {host_id_text} is not registered with the rendezvous server ({e}) — the host is offline or the ID is wrong"
                 ),
-                other => format!("lookup/relay gagal: {other}"),
+                other => format!("lookup/relay failed: {other}"),
             });
         }
     };
@@ -290,7 +290,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     };
     println!(
-        "sesi      : terbuka — host {}×{} px",
+        "session   : open — host {}×{} px",
         session.display().0,
         session.display().1
     );
@@ -298,7 +298,7 @@ fn run(args: &[String]) -> Result<(), String> {
     // One-shot input actions (used by the F1-14 end-to-end input test).
     if let Some(text) = options.type_text.as_deref() {
         if let Err(e) = session.send_text(text, options.enter) {
-            eprintln!("deskmate-viewer: gagal mengirim teks: {e}");
+            eprintln!("deskmate-viewer: failed to send text: {e}");
             std::process::exit(e.exit_code());
         }
         println!(
@@ -314,7 +314,7 @@ fn run(args: &[String]) -> Result<(), String> {
         let nx = ((px.clamp(0, w - 1) as i64 * 65535) / i64::from((w - 1).max(1))) as u16;
         let ny = ((py.clamp(0, h - 1) as i64 * 65535) / i64::from((h - 1).max(1))) as u16;
         if let Err(e) = session.send_click(nx, ny, true) {
-            eprintln!("deskmate-viewer: gagal mengirim klik: {e}");
+            eprintln!("deskmate-viewer: failed to send click: {e}");
             std::process::exit(e.exit_code());
         }
         println!("input     : klik di ({px}, {py}) px → normal ({nx}, {ny})");
@@ -430,7 +430,7 @@ fn run(args: &[String]) -> Result<(), String> {
         },
     );
     if let Err(e) = bye {
-        eprintln!("deskmate-viewer: gagal mengirim BYE: {e}");
+        eprintln!("deskmate-viewer: failed to send BYE: {e}");
     }
 
     let stats = session.stats();
@@ -460,13 +460,13 @@ fn run(args: &[String]) -> Result<(), String> {
     println!("fps rata  : {fps:.1}");
     println!("latensi p95: {p95}");
     println!(
-        "fragmen   : {} diterima, {} dibuang",
+        "fragments : {} received, {} dropped",
         stats.fragments, stats.dropped
     );
     if saved_once {
         println!("frame     : {}", options.out.display());
     } else {
-        println!("frame     : (tidak ada frame yang tersimpan)");
+        println!("frame     : (no frame was saved)");
     }
     Ok(())
 }
