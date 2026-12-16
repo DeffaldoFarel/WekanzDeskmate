@@ -1,6 +1,6 @@
 //! Message bodies for protocol v1 (`docs/protocol.md` §3–§5, §9).
 //!
-//! 26 messages in five ranges:
+//! 31 messages in five ranges:
 //!
 //! | range    | group                               |
 //! |----------|-------------------------------------|
@@ -42,6 +42,10 @@ pub mod msg_type {
     pub const KEYFRAME_REQUEST: u16 = 0x0204;
     /// viewer → host: resolution / quality request (F2-12).
     pub const VIDEO_OPTIONS: u16 = 0x0205;
+    /// host → viewer: the host's displays (ADR-0007; needs `caps::DISPLAYS`).
+    pub const DISPLAY_LIST: u16 = 0x0206;
+    /// viewer → host: stream this display.
+    pub const DISPLAY_SELECT: u16 = 0x0207;
 
     // 0x03xx input
     pub const INPUT_MOUSE: u16 = 0x0301;
@@ -70,7 +74,7 @@ pub mod msg_type {
 
 /// The full v1 `msg_type` table: `(number, name)`. The test below locks this
 /// against `docs/protocol.md` §3 — adding a message means touching both.
-pub const ALL_MSG_TYPES: [(u16, &str); 29] = [
+pub const ALL_MSG_TYPES: [(u16, &str); 31] = [
     (msg_type::HELLO, "HELLO"),
     (msg_type::AUTH_CHALLENGE, "AUTH_CHALLENGE"),
     (msg_type::AUTH_RESPONSE, "AUTH_RESPONSE"),
@@ -84,6 +88,8 @@ pub const ALL_MSG_TYPES: [(u16, &str); 29] = [
     (msg_type::VIDEO_FEEDBACK, "VIDEO_FEEDBACK"),
     (msg_type::KEYFRAME_REQUEST, "KEYFRAME_REQUEST"),
     (msg_type::VIDEO_OPTIONS, "VIDEO_OPTIONS"),
+    (msg_type::DISPLAY_LIST, "DISPLAY_LIST"),
+    (msg_type::DISPLAY_SELECT, "DISPLAY_SELECT"),
     (msg_type::INPUT_MOUSE, "INPUT_MOUSE"),
     (msg_type::INPUT_KEY, "INPUT_KEY"),
     (msg_type::INPUT_TEXT, "INPUT_TEXT"),
@@ -142,6 +148,9 @@ pub mod caps {
     pub const INPUT_TEXT: u32 = 1 << 2;
     /// Reserved for Fase 4 clipboard sync.
     pub const CLIPBOARD: u32 = 1 << 3;
+    /// The viewer understands `DISPLAY_LIST`. Older viewers end the session on
+    /// a message type they do not know, so the host must check this first.
+    pub const DISPLAYS: u32 = 1 << 4;
 }
 
 /// `INPUT_MOUSE.kind` values.
@@ -387,6 +396,39 @@ pub struct VideoOptions {
     pub max_edge: u16,
     /// JPEG quality 25..=85; 0 = keep the host's current setting.
     pub quality: u8,
+}
+
+/// One host display in [`DisplayList`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayEntry {
+    /// Pixels, after rotation.
+    pub width: u16,
+    pub height: u16,
+    /// Position on the virtual desktop; the primary display sits at (0, 0).
+    pub x: i32,
+    pub y: i32,
+    /// bit0 = primary display.
+    pub flags: u8,
+}
+
+impl DisplayEntry {
+    /// `flags` bit of the primary display.
+    pub const PRIMARY: u8 = 1;
+}
+
+/// `DISPLAY_LIST` (0x0206): every display of the host, primary first, and the
+/// one the viewer gets to see. Sent again whenever either changes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayList {
+    pub displays: Vec<DisplayEntry>,
+    /// Index into `displays`.
+    pub current: u8,
+}
+
+/// `DISPLAY_SELECT` (0x0207): stream display `index` of the last list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplaySelect {
+    pub index: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -872,6 +914,8 @@ pub enum Message {
     VideoFeedback(VideoFeedback),
     KeyframeRequest(KeyframeRequest),
     VideoOptions(VideoOptions),
+    DisplayList(DisplayList),
+    DisplaySelect(DisplaySelect),
     InputMouse(InputMouse),
     InputKey(InputKey),
     InputText(InputText),
@@ -939,6 +983,8 @@ impl Message {
             Message::VideoFeedback(_) => msg_type::VIDEO_FEEDBACK,
             Message::KeyframeRequest(_) => msg_type::KEYFRAME_REQUEST,
             Message::VideoOptions(_) => msg_type::VIDEO_OPTIONS,
+            Message::DisplayList(_) => msg_type::DISPLAY_LIST,
+            Message::DisplaySelect(_) => msg_type::DISPLAY_SELECT,
             Message::InputMouse(_) => msg_type::INPUT_MOUSE,
             Message::InputKey(_) => msg_type::INPUT_KEY,
             Message::InputText(_) => msg_type::INPUT_TEXT,
@@ -974,6 +1020,8 @@ impl Message {
             Message::VideoFeedback(m) => encode_body(m),
             Message::KeyframeRequest(m) => encode_body(m),
             Message::VideoOptions(m) => encode_body(m),
+            Message::DisplayList(m) => encode_body(m),
+            Message::DisplaySelect(m) => encode_body(m),
             Message::InputMouse(m) => encode_body(m),
             Message::InputKey(m) => encode_body(m),
             Message::InputText(m) => encode_body(m),
@@ -1009,6 +1057,8 @@ impl Message {
             msg_type::VIDEO_FEEDBACK => Message::VideoFeedback(decode_body(payload)?),
             msg_type::KEYFRAME_REQUEST => Message::KeyframeRequest(decode_body(payload)?),
             msg_type::VIDEO_OPTIONS => Message::VideoOptions(decode_body(payload)?),
+            msg_type::DISPLAY_LIST => Message::DisplayList(decode_body(payload)?),
+            msg_type::DISPLAY_SELECT => Message::DisplaySelect(decode_body(payload)?),
             msg_type::INPUT_MOUSE => Message::InputMouse(decode_body(payload)?),
             msg_type::INPUT_KEY => Message::InputKey(decode_body(payload)?),
             msg_type::INPUT_TEXT => Message::InputText(decode_body(payload)?),
@@ -1136,6 +1186,26 @@ mod tests {
                 max_edge: 1280,
                 quality: 60,
             }),
+            Message::DisplayList(DisplayList {
+                displays: vec![
+                    DisplayEntry {
+                        width: 2560,
+                        height: 1440,
+                        x: 0,
+                        y: 0,
+                        flags: DisplayEntry::PRIMARY,
+                    },
+                    DisplayEntry {
+                        width: 1440,
+                        height: 2560,
+                        x: -1440,
+                        y: -325,
+                        flags: 0,
+                    },
+                ],
+                current: 1,
+            }),
+            Message::DisplaySelect(DisplaySelect { index: 1 }),
             Message::Register(Register {
                 id: *b"111222333",
                 pubkey: [0x55; 32],
@@ -1184,8 +1254,8 @@ mod tests {
     }
 
     #[test]
-    fn table_has_29_unique_types() {
-        assert_eq!(ALL_MSG_TYPES.len(), 29);
+    fn table_has_31_unique_types() {
+        assert_eq!(ALL_MSG_TYPES.len(), 31);
         let mut numbers: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();
         numbers.sort_unstable();
         let before = numbers.len();
@@ -1202,7 +1272,7 @@ mod tests {
     #[test]
     fn samples_cover_the_whole_table() {
         let samples = sample_messages();
-        assert_eq!(samples.len(), 29);
+        assert_eq!(samples.len(), 31);
         let mut from_samples: Vec<u16> = samples.iter().map(Message::msg_type).collect();
         from_samples.sort_unstable();
         let mut from_table: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();

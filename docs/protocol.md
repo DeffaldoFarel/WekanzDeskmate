@@ -80,6 +80,8 @@ Semua `msg_type` terdaftar di sini. Nomor tidak boleh dipakai ulang.
 | 0x0203 | `VIDEO_FEEDBACK` | viewer → host | **datagram** | packet loss, rtt, fps diterima → host menyesuaikan bitrate |
 | 0x0204 | `KEYFRAME_REQUEST` | viewer → host | reliable | minta keyframe (setelah loss parah / connect baru) |
 | 0x0205 | `VIDEO_OPTIONS` | viewer → host | reliable | `max_edge` u16 + `quality` u8: minta resolusi/quality stream lebih kecil (F2-12) |
+| 0x0206 | `DISPLAY_LIST` | host → viewer | reliable | daftar layar host + layar yang sedang dikirim (hanya bila caps bit4) |
+| 0x0207 | `DISPLAY_SELECT` | viewer → host | reliable | `index` u8: kirim layar ini |
 
 ### 3.3 Input — `0x03xx`
 
@@ -159,7 +161,7 @@ viewer                                              host
 | proto_max | u16 | versi tertinggi (1) |
 | viewer_id | [u8;9] | 9 digit ASCII ID perangkat viewer (H-1) |
 | viewer_pubkey | [u8;32] | Ed25519 publik perangkat viewer |
-| caps | u32 | bitmask kapabilitas viewer (bit0=input mouse, bit1=input key, bit2=input text, bit3=clipboard — reserved) |
+| caps | u32 | bitmask kapabilitas viewer (bit0=input mouse, bit1=input key, bit2=input text, bit3=clipboard — reserved, bit4=multi-monitor) |
 | client_version | String | mis. `"0.1.0"` (untuk log, bukan logika) |
 
 **Langkah 2 — `AUTH_CHALLENGE`** (host → viewer, `0x0102`)
@@ -303,14 +305,41 @@ Host men-scale (bilinear) frame ke `max_edge` dengan rasio aspek tetap dan
 dimensi genap, lalu mengirim `VIDEO_CONFIG` baru bila ukuran output berubah.
 Default setelah `AUTH_OK`: native (sama dengan `max_edge = 0`).
 
+Di luar itu, host mengirim `VIDEO_CONFIG` baru setiap kali ukuran frame berubah
+(ganti layar, layar kunci, resolusi PC diubah), sebelum frame pertama dengan
+ukuran baru.
+
+### 5.4c `DISPLAY_LIST` (0x0206, reliable, host → viewer)
+
+| Field | Tipe | Keterangan |
+|---|---|---|
+| displays | [Display] | minimal 1; urutan: layar utama, lalu menurut x, lalu y |
+| current | u8 | indeks layar yang dipilih (0-based) |
+
+`Display`: `width` u16, `height` u16 (piksel, setelah rotasi), `x` i32, `y` i32
+(posisi di desktop virtual; layar utama di 0,0), `flags` u8 (bit0 = layar utama).
+
+Dikirim setelah `VIDEO_CONFIG` pertama dan setiap kali isinya berubah. **Hanya**
+untuk viewer yang menyalakan `HELLO.caps` bit4: viewer lama menutup sesi saat
+menerima `msg_type` yang tidak dikenalnya.
+
+### 5.4d `DISPLAY_SELECT` (0x0207, reliable, viewer → host)
+
+| Field | Tipe | Keterangan |
+|---|---|---|
+| index | u8 | indeks di `DISPLAY_LIST` terakhir; di luar rentang diabaikan |
+
+Jawabannya `DISPLAY_LIST` dengan `current` baru. Selama PC terkunci gambar dan
+input tetap di layar utama; pilihan berlaku lagi setelah unlock.
+
 ### 5.5 `INPUT_MOUSE` (0x0301, reliable, viewer → host)
 
 | Field | Tipe | Satuan / nilai |
 |---|---|---|
 | kind | u8 | 0=move_abs, 1=move_rel, 2=button, 3=scroll |
 | buttons | u8 | bitmask: bit0=kiri, bit1=kanan, bit2=tengah, bit3=x1, bit4=x2 |
-| x | i32 | kind 0: 0..65535 (normalisasi lebar layar host); kind 1: delta piksel; kind 2: abaikan; kind 3: delta wheel (kelipatan 120) |
-| y | i32 | kind 0: 0..65535 (normalisasi tinggi); kind 1: delta piksel; kind 2: abaikan; kind 3: delta horizontal |
+| x | i32 | kind 0: 0..65535 (normalisasi lebar layar yang sedang dikirim); kind 1: delta piksel; kind 2: abaikan; kind 3: delta wheel (kelipatan 120) |
+| y | i32 | kind 0: 0..65535 (normalisasi tinggi layar yang sedang dikirim); kind 1: delta piksel; kind 2: abaikan; kind 3: delta horizontal |
 
 Catatan: `kind=2` (button) mengubah tombol yang ditekan/dilepas — `buttons` adalah **keadaan setelah** event (bit 1 = sedang ditekan). Host menyimpulkan transisi dari state sebelumnya.
 
@@ -572,7 +601,7 @@ Pesan `0x05xx` (ke server) tidak terenkripsi, tetapi **selalu** ditandatangani d
 ## 12. Hal yang sengaja tidak ada di v1
 
 - Clipboard sync, file transfer, audio (non-goal PRD §4 → Fase 4)
-- Multi-monitor (`display_w/h` hanya layar utama; pemilihan monitor menyusul)
+- Beberapa layar dalam satu gambar (satu layar per waktu, §5.4c; `display_w/h` tetap ukuran layar utama)
 - Kompresi tambahan di atas codec video
 - Enkripsi per-field (semua enkripsi di level kanal)
 - Server-side account / token auth (server hanya mengenal ID perangkat)

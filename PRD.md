@@ -47,7 +47,7 @@ Kalau dijelaskan dalam satu kalimat:
 
 - macOS, Linux, iOS, web client
 - **Android sebagai host** (dikendalikan dari jauh) — fase 2, butuh MediaProjection + AccessibilityService
-- Multi-monitor switching, audio streaming, voice chat
+- Audio streaming, voice chat
 - File transfer, clipboard sync dua arah
 - Port forwarding / VPN / tunnel
 - Akun cloud, billing, langganan, dashboard admin
@@ -117,6 +117,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | H-9 | Autostart saat login Windows + jalan di tray | M | Setelah reboot & login, host aktif tanpa membuka jendela; ikon tray menampilkan status |
 | H-10 | Indikator visual di sisi remote saat sesi aktif | S | Overlay kecil/tray icon berubah warna saat dikendalikan |
 | H-11 | Host mendukung layar terkunci (input tidak "hilang" saat lock screen) | M | Sesi unattended saat lock screen tetap menerima keyboard/mouse setelah unlock via password Windows |
+| H-12 | Host mengirim layar yang dipilih viewer; input dipetakan ke layar itu | S | Di PC dua monitor, klik di gambar monitor kedua mengenai titik yang sama di monitor itu |
 
 ### 7.2 Viewer (Android, dan viewer Windows untuk pengujian)
 
@@ -134,6 +135,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | V-10 | Riwayat koneksi (ID terakhir) | C | ID terakhir tersimpan di daftar |
 | V-11 | Mode view-only (tanpa input) | S | Toggle yang membuat host menolak input injection |
 | V-12 | Orientasi landscape & fullscreen | M | Layar penuh tanpa toolbar, kembali via swipe gesture |
+| V-13 | Pilih monitor host bila ada lebih dari satu | S | Ganti monitor dari HP menampilkan monitor itu; bila dicabut, tampilan kembali ke monitor utama |
 
 ### 7.3 Server (rendezvous + relay)
 
@@ -211,7 +213,7 @@ MVP dianggap selesai bila **semua** ini terpenuhi:
 | **Fase 1 — Windows↔Windows** | host (capture DXGI, input SendInput, server UDP/TCP, auth unattended) + viewer Windows | Definition of Success di atas |
 | **Fase 2 — Android viewer** | Flutter Android, decode MediaCodec, sentuhan → input, UI mobile | Android mengontrol Windows |
 | **Fase 3 — Android host** | MediaProjection capture, AccessibilityService input, foreground service | Windows mengontrol Android |
-| **Fase 4 — Lanjutan** | file transfer, clipboard, audio, multi-monitor, private mode | sesuai kebutuhan |
+| **Fase 4 — Lanjutan** | file transfer, clipboard, audio, private mode (multi-monitor ditarik maju 2026-12-16, ADR-0007) | sesuai kebutuhan |
 
 ---
 
