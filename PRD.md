@@ -193,7 +193,7 @@ MVP dianggap selesai bila **semua** ini terpenuhi:
 
 - [x] Dari Windows viewer (instance kedua), bisa connect ke host Windows lain di jaringan yang sama memakai ID + password, unattended, tanpa dialog persetujuan. _(2026-12-16: satu PC lewat VPS; dua mesin LAN belum — `docs/test-evidence/dos-2026-12-16.txt`)_
 - [x] Layar host tampil di viewer pada ≥ 24 fps, dan input keyboard/mouse tervalidasi terkirim. _(27,5 fps @2560×1440 via relay WAN)_
-- [ ] Host tetap bisa diakses saat layar terkunci. _(sebagian: capture lock screen terbukti; mengetik password Windows belum diuji)_
+- [x] Host tetap bisa diakses saat layar terkunci. _(2026-12-16: diuji pemilik dari HP, layar password menerima input dan desktop kembali; `docs/tasks/ui.md`)_
 - [ ] Relay menyala bila P2P gagal (diuji dengan simulasi NAT simetris). _(sebagian: relay terbukti; NAT simetris sungguhan belum)_
 - [x] Koneksi ditolak bila password salah, dan percobaan berulang kena rate limit.
 - [ ] Tidak ada plaintext payload di log server. _(lokal terbukti; log VPS belum diperiksa)_
