@@ -71,7 +71,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int dco_decode_i_32(dynamic raw);
 
   @protected
+  List<MobileDisplay> dco_decode_list_mobile_display(dynamic raw);
+
+  @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  MobileDisplay dco_decode_mobile_display(dynamic raw);
 
   @protected
   MobileFrame dco_decode_mobile_frame(dynamic raw);
@@ -158,7 +164,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
+  List<MobileDisplay> sse_decode_list_mobile_display(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  MobileDisplay sse_decode_mobile_display(SseDeserializer deserializer);
 
   @protected
   MobileFrame sse_decode_mobile_frame(SseDeserializer deserializer);
@@ -256,10 +270,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_mobile_display(
+    List<MobileDisplay> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_prim_u_8_strict(
     Uint8List self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_mobile_display(MobileDisplay self, SseSerializer serializer);
 
   @protected
   void sse_encode_mobile_frame(MobileFrame self, SseSerializer serializer);

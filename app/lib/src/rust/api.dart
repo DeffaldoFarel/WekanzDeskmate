@@ -50,6 +50,9 @@ abstract class MobileViewer implements RustOpaqueInterface {
   /// Wait up to `wait_ms` for the next whole frame (`None` on timeout).
   Future<MobileFrame?> nextFrame({required int waitMs});
 
+  /// Show display `index` of [`MobileStats::displays`].
+  Future<void> selectDisplay({required int index});
+
   /// Press (`true`) or release (`false`) the left mouse button.
   Future<void> sendButton({required bool down});
 
@@ -96,6 +99,36 @@ abstract class MobileViewer implements RustOpaqueInterface {
 
   /// Keepalive work: PING + VIDEO_FEEDBACK cadence. Call about once a second.
   Future<void> tick();
+}
+
+/// One display of the host (V-13).
+class MobileDisplay {
+  /// Width in pixels.
+  final int width;
+
+  /// Height in pixels.
+  final int height;
+
+  /// The host's primary display.
+  final bool primary;
+
+  const MobileDisplay({
+    required this.width,
+    required this.height,
+    required this.primary,
+  });
+
+  @override
+  int get hashCode => width.hashCode ^ height.hashCode ^ primary.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileDisplay &&
+          runtimeType == other.runtimeType &&
+          width == other.width &&
+          height == other.height &&
+          primary == other.primary;
 }
 
 /// One assembled video frame (JPEG, codec=3 MJPEG).
@@ -199,6 +232,13 @@ class MobileStats {
   /// Host display height.
   final int height;
 
+  /// The host's displays, primary first. Empty for a host that is too old to
+  /// list them.
+  final List<MobileDisplay> displays;
+
+  /// Index of the display being shown.
+  final int currentDisplay;
+
   const MobileStats({
     required this.frames,
     required this.bytes,
@@ -208,6 +248,8 @@ class MobileStats {
     this.rttP95Ms,
     required this.width,
     required this.height,
+    required this.displays,
+    required this.currentDisplay,
   });
 
   @override
@@ -219,7 +261,9 @@ class MobileStats {
       rttLastMs.hashCode ^
       rttP95Ms.hashCode ^
       width.hashCode ^
-      height.hashCode;
+      height.hashCode ^
+      displays.hashCode ^
+      currentDisplay.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -233,5 +277,7 @@ class MobileStats {
           rttLastMs == other.rttLastMs &&
           rttP95Ms == other.rttP95Ms &&
           width == other.width &&
-          height == other.height;
+          height == other.height &&
+          displays == other.displays &&
+          currentDisplay == other.currentDisplay;
 }

@@ -48,7 +48,9 @@ OPTIONS:\n\
   --relay <ip:port>        relay server (default: same host, relay port)\n\
   --type <text>            type this text on the host once the session opens\n\
   --enter                  press Enter after --type\n\
-  --click <x> <y>          move the mouse to host pixel (x, y) and left-click once\n\
+  --display <n>            show display n of the host (1 = primary)\n\
+  --click <x> <y>          move the mouse to pixel (x, y) of that display and\n\
+                           left-click once\n\
   --out <path>             where to write the newest frame (default frame.jpg)\n\
   --save-every <n>         write the frame every n-th frame (default 15; 1 = all)\n\
   --frames <n>             stop after n assembled frames\n\
@@ -76,6 +78,7 @@ struct Options {
     type_text: Option<String>,
     enter: bool,
     click: Option<(i32, i32)>,
+    display: Option<u8>,
 }
 
 fn parse_addr(text: &str) -> Result<SocketAddr, String> {
@@ -109,6 +112,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut type_text: Option<String> = None;
     let mut enter = false;
     let mut click: Option<(i32, i32)> = None;
+    let mut display: Option<u8> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -181,6 +185,13 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 click = Some((x, y));
                 i += 3;
             }
+            "--display" => {
+                display = match next(i, "--display")?.parse() {
+                    Ok(n) if n >= 1 => Some(n),
+                    _ => return Err("--display must be 1..255".to_owned()),
+                };
+                i += 2;
+            }
             "--identity" => {
                 identity = Some(PathBuf::from(next(i, "--identity")?));
                 i += 2;
@@ -210,7 +221,34 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         type_text,
         enter,
         click,
+        display,
     })
+}
+
+/// Switch to display `n` (1-based) and wait until the host confirms it.
+fn select_display(session: &mut ViewerSession, n: u8) -> Result<(u16, u16), String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut asked = false;
+    while Instant::now() < deadline {
+        let list = session.displays();
+        let count = list.displays.len();
+        if count > 0 {
+            let Some(entry) = list.displays.get(usize::from(n - 1)) else {
+                return Err(format!("the host has {count} display(s), not {n}"));
+            };
+            if list.current == n - 1 {
+                return Ok((entry.width, entry.height));
+            }
+            if !asked {
+                asked = true;
+                session.select_display(n - 1).map_err(|e| e.to_string())?;
+            }
+        }
+        session
+            .next_frame(Duration::from_millis(50))
+            .map_err(|e| e.to_string())?;
+    }
+    Err("the host did not switch displays (older version?)".to_owned())
 }
 
 fn run(args: &[String]) -> Result<(), String> {
@@ -295,6 +333,20 @@ fn run(args: &[String]) -> Result<(), String> {
         session.display().1
     );
 
+    let mut shown = session.display();
+    if let Some(n) = options.display {
+        match select_display(&mut session, n) {
+            Ok(size) => {
+                shown = size;
+                println!("display   : {n} ({}×{} px)", size.0, size.1);
+            }
+            Err(e) => {
+                eprintln!("deskmate-viewer: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     // One-shot input actions (used by the F1-14 end-to-end input test).
     if let Some(text) = options.type_text.as_deref() {
         if let Err(e) = session.send_text(text, options.enter) {
@@ -308,7 +360,7 @@ fn run(args: &[String]) -> Result<(), String> {
         );
     }
     if let Some((px, py)) = options.click {
-        let (w, h) = session.display();
+        let (w, h) = shown;
         let w = i32::from(w.max(1));
         let h = i32::from(h.max(1));
         let nx = ((px.clamp(0, w - 1) as i64 * 65535) / i64::from((w - 1).max(1))) as u16;

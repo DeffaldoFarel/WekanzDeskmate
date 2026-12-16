@@ -30,8 +30,9 @@ use deskmate_core::input::{key_flag, key_state};
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
-    AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputKey, InputMouse, InputText, Message, Ping,
-    Pong, VideoConfig, VideoOptions, ViewOnly, auth_mode, decision, mouse_kind, msg_type,
+    AuthFailed, AuthResponse, Bye, DisplayList, DisplaySelect, ErrorMsg, Hello, InputKey,
+    InputMouse, InputText, Message, Ping, Pong, VideoConfig, VideoOptions, ViewOnly, auth_mode,
+    decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
@@ -52,7 +53,8 @@ pub const FEEDBACK_INTERVAL: Duration = Duration::from_secs(1);
 /// The client capabilities we advertise in `HELLO`.
 pub const CLIENT_CAPS: u32 = deskmate_core::protocol::msg::caps::INPUT_MOUSE
     | deskmate_core::protocol::msg::caps::INPUT_KEY
-    | deskmate_core::protocol::msg::caps::INPUT_TEXT;
+    | deskmate_core::protocol::msg::caps::INPUT_TEXT
+    | deskmate_core::protocol::msg::caps::DISPLAYS;
 
 /// Why the viewer could not open or continue a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +291,7 @@ pub struct ViewerSession {
     reasm: Reassembler,
     tracker: FeedbackTracker,
     config: Option<VideoConfig>,
+    displays: DisplayList,
     stats: SessionStats,
     ping_nonce: u64,
     ping_sent: Option<(u64, Instant)>,
@@ -502,6 +505,7 @@ impl ViewerSession {
             reasm: Reassembler::new(),
             tracker: FeedbackTracker::new(),
             config: None,
+            displays: DisplayList::default(),
             stats: SessionStats::default(),
             ping_nonce: 0,
             ping_sent: None,
@@ -515,6 +519,12 @@ impl ViewerSession {
     /// The host's display size from `AUTH_OK`.
     pub fn display(&self) -> (u16, u16) {
         self.display
+    }
+
+    /// The host's displays and the one being shown (V-13). Empty until the host
+    /// has sent its list; an older host never does.
+    pub fn displays(&self) -> &DisplayList {
+        &self.displays
     }
 
     /// The host's Ed25519 public key from `AUTH_OK`.
@@ -588,6 +598,10 @@ impl ViewerSession {
                     cfg.bitrate_kbps
                 );
                 self.config = Some(cfg);
+                Ok(None)
+            }
+            Message::DisplayList(list) => {
+                self.displays = list;
                 Ok(None)
             }
             Message::VideoFrame(fragment) => {
@@ -851,6 +865,16 @@ impl ViewerSession {
         let msg = Message::VideoOptions(VideoOptions { max_edge, quality });
         self.send_sealed(
             msg_type::VIDEO_OPTIONS,
+            &msg.encode_payload().map_err(protocol)?,
+        )
+    }
+
+    /// Ask the host to show display `index` of [`ViewerSession::displays`]. The
+    /// answer is a new list. Absolute input is relative to the shown display.
+    pub fn select_display(&mut self, index: u8) -> Result<(), ViewerError> {
+        let msg = Message::DisplaySelect(DisplaySelect { index });
+        self.send_sealed(
+            msg_type::DISPLAY_SELECT,
             &msg.encode_payload().map_err(protocol)?,
         )
     }

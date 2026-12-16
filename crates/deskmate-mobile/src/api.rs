@@ -12,6 +12,7 @@ use flutter_rust_bridge::frb;
 
 use deskmate_core::config as core_config;
 use deskmate_core::identity::DeviceIdentity;
+use deskmate_core::protocol::msg::DisplayEntry;
 use deskmate_core::transport::connect::{ConnectConfig, Link, connect};
 use deskmate_core::transport::punch::PunchConfig;
 use deskmate_viewer::{ViewerError, ViewerSession};
@@ -59,6 +60,16 @@ pub struct MobileFrame {
     pub frame_seq: u32,
 }
 
+/// One display of the host (V-13).
+pub struct MobileDisplay {
+    /// Width in pixels.
+    pub width: u16,
+    /// Height in pixels.
+    pub height: u16,
+    /// The host's primary display.
+    pub primary: bool,
+}
+
 /// Session quality counters for the debug overlay.
 pub struct MobileStats {
     /// Whole frames received.
@@ -77,6 +88,11 @@ pub struct MobileStats {
     pub width: u16,
     /// Host display height.
     pub height: u16,
+    /// The host's displays, primary first. Empty for a host that is too old to
+    /// list them.
+    pub displays: Vec<MobileDisplay>,
+    /// Index of the display being shown.
+    pub current_display: u8,
 }
 
 /// An open, authenticated viewer session.
@@ -95,6 +111,7 @@ impl MobileViewer {
     pub fn stats(&self) -> MobileStats {
         let s = self.session.stats();
         let (width, height) = self.session.display();
+        let list = self.session.displays();
         MobileStats {
             frames: s.frames,
             bytes: s.bytes,
@@ -104,6 +121,16 @@ impl MobileViewer {
             rtt_p95_ms: self.session.rtt_p95_ms(),
             width,
             height,
+            displays: list
+                .displays
+                .iter()
+                .map(|d| MobileDisplay {
+                    width: d.width,
+                    height: d.height,
+                    primary: d.flags & DisplayEntry::PRIMARY != 0,
+                })
+                .collect(),
+            current_display: list.current,
         }
     }
 
@@ -185,6 +212,11 @@ impl MobileViewer {
         self.session
             .set_video_options(max_edge, quality)
             .map_err(viewer_error)
+    }
+
+    /// Show display `index` of [`MobileStats::displays`].
+    pub fn select_display(&mut self, index: u8) -> Result<(), String> {
+        self.session.select_display(index).map_err(viewer_error)
     }
 
     /// Send `BYE` and half-close the session.
@@ -304,9 +336,10 @@ mod tests {
 
     use deskmate_core::auth::RateLimiter;
     use deskmate_core::capture::{CaptureError, Frame};
+    use deskmate_core::display::{Display, Rect};
     use deskmate_core::input::RecordingSink;
     use deskmate_core::protocol::msg::codec;
-    use deskmate_host::session::{AlwaysAccept, FrameSource, SessionDeps, run_session};
+    use deskmate_host::session::{AlwaysAccept, Displays, FrameSource, SessionDeps, run_session};
 
     const FRAME_LEN: usize = 1024;
 
@@ -324,6 +357,7 @@ mod tests {
     }
     struct TestCapture {
         seq: u32,
+        display: usize,
     }
 
     impl FrameSource for TestCapture {
@@ -342,6 +376,25 @@ mod tests {
 
         fn size(&self) -> (u16, u16) {
             (64, 48)
+        }
+
+        fn displays(&mut self) -> Option<Displays> {
+            let display = |name: &str, x, w, h, primary| Display {
+                name: name.to_owned(),
+                area: Rect { x, y: 0, w, h },
+                primary,
+            };
+            Some(Displays {
+                all: vec![
+                    display("main", 0, 64, 48, true),
+                    display("left", -48, 48, 64, false),
+                ],
+                current: self.display,
+            })
+        }
+
+        fn select_display(&mut self, index: usize) {
+            self.display = index;
         }
     }
 
@@ -371,7 +424,7 @@ mod tests {
                 require_consent: false,
                 rate_limiter: limiter,
                 consent: &AlwaysAccept,
-                capture: Box::new(TestCapture { seq: 0 }),
+                capture: Box::new(TestCapture { seq: 0, display: 0 }),
                 input: Some(Box::new(RecordingSink::new())),
                 display: (64, 48),
                 fps: 10,
@@ -461,6 +514,19 @@ mod tests {
         assert!(stats.frames >= 1);
         assert_eq!(stats.width, 64);
         assert_eq!(stats.height, 48);
+        assert_eq!((stats.displays.len(), stats.current_display), (2, 0));
+        assert!(stats.displays[0].primary && !stats.displays[1].primary);
+        assert_eq!(
+            (stats.displays[1].width, stats.displays[1].height),
+            (48, 64)
+        );
+
+        viewer.select_display(1).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while viewer.stats().current_display != 1 && Instant::now() < deadline {
+            viewer.next_frame(50).unwrap();
+        }
+        assert_eq!(viewer.stats().current_display, 1);
 
         viewer.close().unwrap();
         join.join().unwrap();

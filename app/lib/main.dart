@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/display_menu.dart';
 import 'src/host_history.dart';
 import 'src/key_input.dart';
 import 'src/remote_surface.dart';
@@ -96,6 +97,13 @@ class _ConnectPageState extends State<ConnectPage> {
   // past 1 s (bufferbloat), so a phone session starts at 720p unless Kak
   // picks "Asli" — the choice is stored in max_edge.txt.
   int _maxEdge = 1280;
+
+  // --- displays (V-13) ---
+  List<MobileDisplay> _displays = const [];
+  int _currentDisplay = 0;
+
+  /// The user's pick, applied again after a reconnect.
+  int _wantedDisplay = 0;
 
   // --- auto-reconnect (F2-8) ---
   bool _manualDisconnect = false;
@@ -338,6 +346,8 @@ class _ConnectPageState extends State<ConnectPage> {
     setState(() {
       _state = SessionState.connecting;
       _manualDisconnect = false;
+      _displays = const [];
+      _wantedDisplay = 0;
       _notice = '';
       _frame = null;
       _firstFrameMs = null;
@@ -384,7 +394,15 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  void _selectDisplay(int index) {
+    _wantedDisplay = index;
+    final viewer = _viewer;
+    if (viewer == null) return;
+    unawaited(viewer.selectDisplay(index: index).catchError((Object _) {}));
+  }
+
   Future<void> _pump(MobileViewer viewer) async {
+    var listed = false;
     while (_viewer == viewer) {
       try {
         await viewer.tick();
@@ -402,7 +420,16 @@ class _ConnectPageState extends State<ConnectPage> {
           _sampleBytes = s.bytes;
           _sampleAt = now;
         }
+        if (!listed && s.displays.isNotEmpty) {
+          listed = true;
+          if (_wantedDisplay != s.currentDisplay &&
+              _wantedDisplay < s.displays.length) {
+            _selectDisplay(_wantedDisplay);
+          }
+        }
         setState(() {
+          _displays = s.displays;
+          _currentDisplay = s.currentDisplay;
           if (frame != null) {
             if (frame.width != _videoW || frame.height != _videoH) {
               // F2-12: the host rescaled the stream after VIDEO_OPTIONS.
@@ -581,7 +608,10 @@ class _ConnectPageState extends State<ConnectPage> {
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Wekanz Deskmate'),
+        // Seven buttons leave no room for a title on a phone.
+        title: _state == SessionState.connected && _displays.length > 1
+            ? null
+            : const Text('Wekanz Deskmate'),
         actions: [
           if (_state == SessionState.connected) ...[
             IconButton(
@@ -621,6 +651,12 @@ class _ConnectPageState extends State<ConnectPage> {
               icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
               onPressed: () => setState(() => _showQuality = !_showQuality),
             ),
+            if (_displays.length > 1)
+              DisplayMenu(
+                displays: _displays,
+                current: _currentDisplay,
+                onSelected: _selectDisplay,
+              ),
             PopupMenuButton<int>(
               tooltip: 'Stream resolution',
               icon: const Icon(Icons.aspect_ratio),
@@ -785,6 +821,8 @@ class _ConnectPageState extends State<ConnectPage> {
                           child: video,
                         )
                       : RemoteSurface(
+                          // Zoom and pan belong to one display.
+                          key: ValueKey(_currentDisplay),
                           hostWidth: _videoW,
                           hostHeight: _videoH,
                           onMove: _sendMove,
