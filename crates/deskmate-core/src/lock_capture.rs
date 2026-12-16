@@ -12,11 +12,46 @@
 
 #![cfg(windows)]
 
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, HDESK, OpenInputDesktop, SetThreadDesktop,
+    CloseDesktop, DESKTOP_READOBJECTS, GetUserObjectInformationW, HDESK, OpenInputDesktop,
+    SetThreadDesktop, UOI_NAME,
 };
 
 use crate::capture::{CaptureError, DxgiCapture, Frame, ScreenCapture};
+
+/// Is the desktop that receives input the normal one ("Default")?
+///
+/// While the PC is locked (or UAC is up) the input desktop is Winlogon's secure
+/// desktop. A process that is not SYSTEM cannot open it, so `OpenInputDesktop`
+/// failing means "secure desktop"; opening it and reading its name settles the
+/// rest. Unlike "did a capture produce a frame", this cannot be fooled by a
+/// duplication of the stale normal desktop behind the lock screen.
+pub fn input_desktop_is_default() -> bool {
+    // SAFETY: OpenInputDesktop returns a desktop handle we own and close
+    // exactly once below; the name buffer is a live local whose byte length is
+    // passed alongside it.
+    unsafe {
+        let Ok(desk) = OpenInputDesktop(Default::default(), false, DESKTOP_READOBJECTS) else {
+            return false;
+        };
+        let mut name = [0u16; 64];
+        let mut needed = 0u32;
+        let read = GetUserObjectInformationW(
+            HANDLE(desk.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            std::mem::size_of_val(&name) as u32,
+            Some(&mut needed),
+        );
+        let _ = CloseDesktop(desk);
+        if read.is_err() {
+            return false;
+        }
+        let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        String::from_utf16_lossy(&name[..len]).eq_ignore_ascii_case("Default")
+    }
+}
 
 /// A DXGI capture bound to the calling thread's **input desktop**
 /// (secure desktop while locked, default desktop otherwise).

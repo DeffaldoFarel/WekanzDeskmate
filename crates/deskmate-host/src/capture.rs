@@ -218,6 +218,11 @@ mod windows_hybrid {
         fn is_active(&self) -> bool;
         fn set_active(&self, active: bool);
         fn size(&self) -> (u16, u16);
+        /// Is the normal desktop the one receiving input (the PC is not locked)?
+        /// Only then may the capture go back to the local desktop.
+        fn normal_desktop(&self) -> bool {
+            true
+        }
         /// How the secure desktop should encode its frames (0 = leave as is).
         fn set_options(&self, _max_edge: u16, _quality: u8) {}
     }
@@ -240,6 +245,9 @@ mod windows_hybrid {
         }
         fn set_options(&self, max_edge: u16, quality: u8) {
             HelperBridge::set_options(self, max_edge, quality)
+        }
+        fn normal_desktop(&self) -> bool {
+            deskmate_core::lock_capture::input_desktop_is_default()
         }
     }
 
@@ -532,6 +540,7 @@ mod windows_hybrid {
                         // would stay black. Now and then ask the local capture;
                         // it only yields a frame on the normal desktop.
                         if self.probe_due()
+                            && self.bridge.normal_desktop()
                             && let Ok(frame) = self.local.next_frame()
                         {
                             self.helper_active = false;
@@ -693,6 +702,8 @@ mod windows_hybrid {
             has_frame: Arc<AtomicBool>,
             input_calls: Arc<AtomicUsize>,
             options: Arc<std::sync::Mutex<(u16, u8)>>,
+            /// What `input_desktop_is_default` would say.
+            normal: Arc<AtomicBool>,
         }
 
         impl SecureDesktop for FakeSecure {
@@ -724,6 +735,9 @@ mod windows_hybrid {
             }
             fn set_options(&self, max_edge: u16, quality: u8) {
                 *self.options.lock().unwrap() = (max_edge, quality);
+            }
+            fn normal_desktop(&self) -> bool {
+                self.normal.load(SeqCst)
             }
         }
 
@@ -811,6 +825,7 @@ mod windows_hybrid {
             // The user unlocks at the PC. The helper only says "nothing
             // changed"; the stream must still come back on its own.
             unlocked.store(true, SeqCst);
+            secure.normal.store(true, SeqCst);
             let deadline = Instant::now() + Duration::from_secs(2);
             let frame = loop {
                 match cap.next_frame() {
@@ -829,6 +844,31 @@ mod windows_hybrid {
                 frame.frame_seq
             );
             assert!(!secure.is_active(), "the helper is no longer the source");
+        }
+
+        #[test]
+        fn a_stale_normal_desktop_frame_does_not_end_the_lock_screen() {
+            // The local capture can hand out a frame of the desktop behind the
+            // lock screen (a fresh duplication reports its first frame). While
+            // the input desktop is still the secure one that must be ignored:
+            // otherwise the stream flips back and forth and the password
+            // screen never shows.
+            let secure = FakeSecure::default();
+            let stale = Arc::new(AtomicBool::new(false));
+            let mut cap = HybridCapture::new(
+                Box::new(FakeLocal {
+                    unlocked: Arc::clone(&stale),
+                }),
+                secure.clone(),
+            );
+            secure.has_frame.store(true, SeqCst);
+            cap.next_frame().unwrap();
+            stale.store(true, SeqCst);
+            for _ in 0..4 {
+                assert!(matches!(cap.next_frame(), Err(CaptureError::Timeout)));
+                std::thread::sleep(PROBE_EVERY + Duration::from_millis(20));
+            }
+            assert!(secure.is_active(), "still on the lock screen");
         }
 
         #[test]
