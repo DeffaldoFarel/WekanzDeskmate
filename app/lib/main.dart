@@ -56,6 +56,8 @@ class _ConnectPageState extends State<ConnectPage> {
   String? _localConfig;
   String _server = 'memuat konfigurasi…';
   String _notice = '';
+  // Pesan informasi (bukan kesalahan) tampil netral, bukan merah.
+  bool _noticeInfo = false;
   SessionState _state = SessionState.idle;
   MobileViewer? _viewer;
 
@@ -130,7 +132,9 @@ class _ConnectPageState extends State<ConnectPage> {
     if (mods != 0) {
       setState(() => _mods = 0);
       unawaited(
-        viewer.sendCombo(hidUsage: usage, modifiers: mods).catchError((Object _) {}),
+        viewer
+            .sendCombo(hidUsage: usage, modifiers: mods)
+            .catchError((Object _) {}),
       );
       return;
     }
@@ -138,11 +142,7 @@ class _ConnectPageState extends State<ConnectPage> {
       viewer
           .sendKey(hidUsage: usage, modifiers: 0, down: true)
           .then(
-            (_) => viewer.sendKey(
-              hidUsage: usage,
-              modifiers: 0,
-              down: false,
-            ),
+            (_) => viewer.sendKey(hidUsage: usage, modifiers: 0, down: false),
           )
           .catchError((Object _) {}),
     );
@@ -196,7 +196,9 @@ class _ConnectPageState extends State<ConnectPage> {
         DeviceOrientation.landscapeRight,
       ]),
     );
-    unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky));
+    unawaited(
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+    );
   }
 
   void _restoreSystemUi() {
@@ -209,32 +211,28 @@ class _ConnectPageState extends State<ConnectPage> {
   void _sendMove(int nx, int ny) {
     final viewer = _viewer;
     if (viewer == null || _viewOnly) return;
-    unawaited(
-      viewer.sendMove(nx: nx, ny: ny).catchError((Object _) {}),
-    );
+    unawaited(viewer.sendMove(nx: nx, ny: ny).catchError((Object _) {}));
   }
 
   void _sendButton(bool down) {
     final viewer = _viewer;
     if (viewer == null || _viewOnly) return;
-    unawaited(
-      viewer.sendButton(down: down).catchError((Object _) {}),
-    );
+    unawaited(viewer.sendButton(down: down).catchError((Object _) {}));
   }
 
   void _sendMoveRel(int dx, int dy) {
     final viewer = _viewer;
     if (viewer == null || _viewOnly) return;
-    unawaited(
-      viewer.sendMoveRel(dx: dx, dy: dy).catchError((Object _) {}),
-    );
+    unawaited(viewer.sendMoveRel(dx: dx, dy: dy).catchError((Object _) {}));
   }
 
   void _sendScroll(int vertical) {
     final viewer = _viewer;
     if (viewer == null || _viewOnly) return;
     unawaited(
-      viewer.sendScroll(vertical: vertical, horizontal: 0).catchError((Object _) {}),
+      viewer
+          .sendScroll(vertical: vertical, horizontal: 0)
+          .catchError((Object _) {}),
     );
   }
 
@@ -307,11 +305,17 @@ class _ConnectPageState extends State<ConnectPage> {
   Future<void> _connect() async {
     final id = _id.text.trim();
     if (!RegExp(r'^\d{9}$').hasMatch(id)) {
-      setState(() => _notice = 'ID host harus 9 digit angka.');
+      setState(() {
+        _noticeInfo = false;
+        _notice = 'ID host harus 9 digit angka.';
+      });
       return;
     }
     if (_password.text.isEmpty) {
-      setState(() => _notice = 'Password host belum diisi.');
+      setState(() {
+        _noticeInfo = false;
+        _notice = 'Password host belum diisi.';
+      });
       return;
     }
     setState(() {
@@ -347,7 +351,8 @@ class _ConnectPageState extends State<ConnectPage> {
         _sampleBytes = 0;
         _state = SessionState.connected;
         _notice = '';
-        _viewOnly = false; // fresh host session starts with input allowed (V-11)
+        _viewOnly =
+            false; // fresh host session starts with input allowed (V-11)
       });
       _enterSessionUi();
       unawaited(_pump(viewer));
@@ -356,6 +361,7 @@ class _ConnectPageState extends State<ConnectPage> {
       if (!mounted) return;
       setState(() {
         _state = SessionState.idle;
+        _noticeInfo = false;
         _notice = _humanError(e);
       });
     }
@@ -402,6 +408,7 @@ class _ConnectPageState extends State<ConnectPage> {
         setState(() {
           _viewer = null;
           _state = SessionState.reconnecting;
+          _noticeInfo = true;
           _notice = 'Koneksi putus — mencoba menyambung ulang…';
         });
         break;
@@ -424,7 +431,10 @@ class _ConnectPageState extends State<ConnectPage> {
       final attempt = i + 1;
       await Future<void>.delayed(Duration(seconds: _reconnectDelays[i]));
       if (!mounted || _manualDisconnect) return;
-      setState(() => _notice = 'Menyambung ulang ($attempt/3)…');
+      setState(() {
+        _noticeInfo = true;
+        _notice = 'Menyambung ulang ($attempt/3)…';
+      });
       try {
         final viewer = await connectViewer(
           identityPath: '$_dir/identity.key',
@@ -448,7 +458,6 @@ class _ConnectPageState extends State<ConnectPage> {
           _state = SessionState.connected;
           _notice = '';
           _viewOnly = false;
-
         });
         _enterSessionUi();
         unawaited(_pump(viewer));
@@ -459,6 +468,7 @@ class _ConnectPageState extends State<ConnectPage> {
         if (attempt == 3) {
           setState(() {
             _state = SessionState.idle;
+            _noticeInfo = false;
             _notice = 'Gagal menyambung ulang — ${_humanError(e)}';
           });
           _restoreSystemUi();
@@ -486,15 +496,13 @@ class _ConnectPageState extends State<ConnectPage> {
     }
     if (_dir.isNotEmpty) {
       final file = File('$_dir/max_edge.txt');
-      unawaited(
-        () async {
-          try {
-            await file.writeAsString(edge.toString());
-          } catch (_) {
-            // Menyimpan pilihan bukan syarat sesi.
-          }
-        }(),
-      );
+      unawaited(() async {
+        try {
+          await file.writeAsString(edge.toString());
+        } catch (_) {
+          // Menyimpan pilihan bukan syarat sesi.
+        }
+      }());
     }
   }
 
@@ -511,6 +519,7 @@ class _ConnectPageState extends State<ConnectPage> {
     _restoreSystemUi();
     setState(() {
       _state = SessionState.idle;
+      _noticeInfo = true;
       _notice = 'Sesi ditutup.';
       _frame = null;
       _fps = 0;
@@ -564,7 +573,9 @@ class _ConnectPageState extends State<ConnectPage> {
               onPressed: () => setState(() => _trackpad = !_trackpad),
             ),
             IconButton(
-              tooltip: _viewOnly ? 'Matikan mode lihat saja' : 'Mode lihat saja',
+              tooltip: _viewOnly
+                  ? 'Matikan mode lihat saja'
+                  : 'Mode lihat saja',
               icon: Icon(_viewOnly ? Icons.visibility_off : Icons.visibility),
               onPressed: () {
                 final next = !_viewOnly;
@@ -589,7 +600,9 @@ class _ConnectPageState extends State<ConnectPage> {
               onPressed: () => setState(() => _showKeyBar = !_showKeyBar),
             ),
             IconButton(
-              tooltip: _showQuality ? 'Sembunyikan kualitas' : 'Tampilkan kualitas',
+              tooltip: _showQuality
+                  ? 'Sembunyikan kualitas'
+                  : 'Tampilkan kualitas',
               icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
               onPressed: () => setState(() => _showQuality = !_showQuality),
             ),
@@ -671,7 +684,9 @@ class _ConnectPageState extends State<ConnectPage> {
           Text(
             _notice,
             style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.error,
+              color: _noticeInfo
+                  ? theme.colorScheme.onSurfaceVariant
+                  : theme.colorScheme.error,
             ),
           ),
         ],
@@ -744,9 +759,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       enableSuggestions: false,
                       keyboardType: TextInputType.multiline,
                       onChanged: _onKbdChanged,
-                      decoration: const InputDecoration.collapsed(
-                        hintText: '',
-                      ),
+                      decoration: const InputDecoration.collapsed(hintText: ''),
                     ),
                   ),
                 ),
@@ -812,7 +825,9 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Text(
               _notice,
               style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
+                color: _noticeInfo
+                    ? theme.colorScheme.onSurfaceVariant
+                    : theme.colorScheme.error,
               ),
             ),
           ),
