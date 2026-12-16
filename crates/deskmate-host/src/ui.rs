@@ -1,24 +1,28 @@
-//! Win32 UI for the host (F1-12b): one native window, a tray icon, and the
-//! 30-second consent dialog.
+//! Win32 UI for the host (F1-12b; redesigned in U-1 on the Wekanz Design
+//! System: `tokens.css` — Inter + Geist Mono, greyscale, square corners, 1px
+//! hairlines, no shadows).
 //!
-//! * [`run_window_ui`] — spawns the window thread (ID, status, password field,
-//!   Stop / Autostart / Quit). Everything it shows comes from [`Host`].
+//! * [`run_window_ui`] — spawns the window thread. The window is one `WS_POPUP`
+//!   window with a custom 36px Titlebar (drag region + window buttons), a Stat
+//!   for the device ID, Cards for password / session / host, and a 28px
+//!   StatusBar. A single embedded `EDIT` holds the password field; everything
+//!   else is painted and hit-tested in this module.
 //! * [`WindowConsent`] — [`ConsentPrompt`] built on a small modal window with
 //!   two buttons and a timeout that denies on its own.
-//!
-//! The window is a plain Win32 window created with `CreateWindowExW` (no
-//! framework): child `STATIC`/`EDIT`/`BUTTON` controls, `WM_COMMAND` for the
-//! buttons, a 500 ms `WM_TIMER` to refresh the status line, and
-//! `Shell_NotifyIconW` for the tray icon.
 //!
 //! All of this is `#[cfg(windows)]`; off Windows the module exports stubs so
 //! the crate keeps building.
 
 #[cfg(windows)]
-pub use win_ui::{WindowConsent, run_window_ui};
+pub use win_ui::WindowConsent;
+#[cfg(windows)]
+pub use win_ui::{run_window_ui, signal_existing_window};
 
 #[cfg(not(windows))]
 pub use stub::{WindowConsent, run_window_ui};
+
+#[cfg(not(windows))]
+pub use stub::signal_existing_window;
 
 #[cfg(not(windows))]
 mod stub {
@@ -43,29 +47,65 @@ mod stub {
     pub fn run_window_ui(_host: Arc<Host>) -> Result<JoinHandle<()>, String> {
         Err("the Win32 UI is Windows-only".to_owned())
     }
+
+    /// Off Windows there is never a window to bring forward.
+    pub fn signal_existing_window() -> bool {
+        false
+    }
 }
 
 #[cfg(windows)]
 mod win_ui {
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::fs;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicI32, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::thread::{self, JoinHandle};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute};
+    use windows::Win32::Graphics::Gdi::{
+        AddFontResourceExW, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+        CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
+        DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+        DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE,
+        FONT_RESOURCE_CHARACTERISTICS, FW_NORMAL, FillRect, GetDC, GetTextExtentPoint32W, HBRUSH,
+        HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        PS_SOLID, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextCharacterExtra,
+        SetTextColor, TRANSPARENT,
+    };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetFocus, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
     use windows::Win32::UI::Shell::{
         NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BM_GETCHECK, BM_SETCHECK, BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CreateWindowExW,
-        DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GetMessageW,
-        GetWindowTextW, HMENU, IDC_ARROW, IDI_APPLICATION, IsWindowVisible, LoadCursorW, LoadIconW,
-        MSG, PostQuitMessage, RegisterClassExW, SW_SHOW, SendMessageW, SetForegroundWindow,
-        SetTimer, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_APP, WM_COMMAND, WM_DESTROY, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_BORDER,
-        WS_CHILD, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetCursorPos, GetMessageW, GetWindowTextW,
+        HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDI_APPLICATION, IsWindowVisible, IsZoomed,
+        LoadCursorW, LoadIconW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
+        WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR,
+        WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_CHILD,
+        WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
     use windows::core::PCWSTR;
 
@@ -73,30 +113,227 @@ mod win_ui {
     use crate::host::Host;
     use crate::session::ConsentPrompt;
 
-    // Control ids (the HMENU value of each child window).
-    const ID_ID_LABEL: usize = 101;
-    const ID_STATUS: usize = 102;
-    const ID_PW_EDIT: usize = 103;
-    const ID_SAVE_PW: usize = 104;
-    const ID_STOP: usize = 105;
-    const ID_AUTOSTART: usize = 106;
-    const ID_QUIT: usize = 107;
+    // ------------------------------------------------------------------ ids
+
     /// `WM_APP + 1`: tray icon callback.
     const WM_TRAY: u32 = WM_APP + 1;
+    /// `WM_APP + 2`: a second launch asks this window to come to the front.
+    const WM_RESTORE: u32 = WM_APP + 2;
+    /// `WM_MOUSELEAVE` (0x02A3): the pointer left the client area.
+    const WM_MOUSELEAVE: u32 = 0x02A3;
+    /// `EM_SETCUEBANNER` (0x1501): placeholder text in a single-line EDIT.
+    const EM_SETCUEBANNER: u32 = 0x1501;
+    /// `EM_SETMARGINS` (0x00D3).
+    const EM_SETMARGINS: u32 = 0x00D3;
+    /// `EC_LEFTMARGIN | EC_RIGHTMARGIN`.
+    const EC_BOTH_MARGINS: usize = 3;
+    /// `EN_CHANGE` / `EN_SETFOCUS` / `EN_KILLFOCUS` (notification codes).
+    const EN_CHANGE: u32 = 0x0300;
+    const EN_SETFOCUS: u32 = 0x0100;
+    const EN_KILLFOCUS: u32 = 0x0200;
+    /// `CF_UNICODETEXT`.
+    const CF_UNICODETEXT: u32 = 13;
+    /// `FR_PRIVATE` (0x10): fonts are visible to this process only.
+    const FR_PRIVATE: u32 = 0x10;
+    /// `DWMWCP_DONOTROUND` (1): the design system is square-cornered.
+    const DWMWCP_DONOTROUND: u32 = 1;
+
     const TIMER_STATUS: usize = 1;
-    /// Consent dialog ids.
-    const ID_CONSENT_ACCEPT: usize = 201;
-    const ID_CONSENT_DENY: usize = 202;
     const CONSENT_TIMER: usize = 2;
-    const BST_CHECKED: usize = 1;
 
     const MAIN_CLASS: &str = "DeskmateHostWindow";
     const CONSENT_CLASS: &str = "DeskmateConsentWindow";
 
-    /// The host the window drives. Set once before the window is created.
-    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
-    /// 0 = nothing yet, 1 = accept, 2 = deny.
-    static CONSENT_DECISION: AtomicI32 = AtomicI32::new(0);
+    // password edit control id.
+    const ID_PW_EDIT: usize = 103;
+    /// Consent dialog ids.
+    const ID_CONSENT_ACCEPT: usize = 201;
+    const ID_CONSENT_DENY: usize = 202;
+
+    // --------------------------------------------------------------- tokens
+
+    /// Convert `0xRRGGBB` to a GDI `COLORREF` (`0x00BBGGRR`).
+    const fn hex(v: u32) -> COLORREF {
+        COLORREF(((v & 0xFF) << 16) | (v & 0xFF00) | ((v >> 16) & 0xFF))
+    }
+
+    fn channels(c: COLORREF) -> (f32, f32, f32) {
+        (
+            (c.0 & 0xFF) as f32,
+            ((c.0 >> 8) & 0xFF) as f32,
+            ((c.0 >> 16) & 0xFF) as f32,
+        )
+    }
+
+    /// `over` at `alpha` composited over `under` (the CSS `color-mix` casts).
+    fn blend(over: COLORREF, under: COLORREF, alpha: f32) -> COLORREF {
+        let (or, og, ob) = channels(over);
+        let (ur, ug, ub) = channels(under);
+        let mix = |a: f32, b: f32| -> u32 {
+            (a * alpha + b * (1.0 - alpha)).round().clamp(0.0, 255.0) as u32
+        };
+        COLORREF(mix(or, ur) | (mix(og, ug) << 8) | (mix(ob, ub) << 16))
+    }
+
+    /// The design-system tokens (`tokens.css`, light and dark).
+    #[derive(Clone, Copy)]
+    struct Pal {
+        bg: COLORREF,
+        card: COLORREF,
+        fg: COLORREF,
+        muted: COLORREF,
+        muted_fg: COLORREF,
+        primary: COLORREF,
+        primary_fg: COLORREF,
+        destructive: COLORREF,
+        border: COLORREF,
+        input: COLORREF,
+        ring: COLORREF,
+        card_ring: COLORREF,
+        field_bg: COLORREF,
+        dark: bool,
+    }
+
+    impl Pal {
+        fn light() -> Self {
+            let bg = hex(0xFFFFFF);
+            let fg = hex(0x0A0A0A);
+            let card = hex(0xFFFFFF);
+            Self {
+                bg,
+                card,
+                fg,
+                muted: hex(0xF5F5F5),
+                muted_fg: hex(0x737373),
+                primary: hex(0x171717),
+                primary_fg: hex(0xFAFAFA),
+                destructive: hex(0xE7000B),
+                border: hex(0xE5E5E5),
+                input: hex(0xE5E5E5),
+                ring: hex(0xA1A1A1),
+                card_ring: blend(fg, card, 0.10),
+                field_bg: hex(0xFFFFFF),
+                dark: false,
+            }
+        }
+
+        fn dark() -> Self {
+            let bg = hex(0x0A0A0A);
+            let card = hex(0x171717);
+            let fg = hex(0xFAFAFA);
+            Self {
+                bg,
+                card,
+                fg,
+                muted: hex(0x262626),
+                muted_fg: hex(0xA1A1A1),
+                primary: hex(0xE5E5E5),
+                primary_fg: hex(0x171717),
+                destructive: hex(0xFF6467),
+                border: blend(fg, bg, 0.10),
+                input: blend(fg, bg, 0.15),
+                ring: hex(0x737373),
+                card_ring: blend(fg, card, 0.10),
+                field_bg: blend(hex(0xFFFFFF), card, 0.045),
+                dark: true,
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- geometry
+
+    #[derive(Clone, Copy, Default)]
+    struct R {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    }
+
+    impl R {
+        fn right(&self) -> i32 {
+            self.x + self.w
+        }
+        fn bottom(&self) -> i32 {
+            self.y + self.h
+        }
+        fn contains(&self, x: i32, y: i32) -> bool {
+            x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
+        }
+        fn to_rect(self) -> RECT {
+            RECT {
+                left: self.x,
+                top: self.y,
+                right: self.right(),
+                bottom: self.bottom(),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+    enum Elem {
+        #[default]
+        None,
+        Copy,
+        Save,
+        Stop,
+        Autostart,
+        Quit,
+        Min,
+        Max,
+        Close,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BtnKind {
+        Default,
+        Outline,
+        Destructive,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BadgeKind {
+        Default,
+        Secondary,
+        Destructive,
+    }
+
+    // ---------------------------------------------------------------- fonts
+
+    const F_BODY: usize = 0; // Inter 14 regular
+    const F_HEAD: usize = 1; // Inter 14 medium
+    const F_TITLE: usize = 2; // Inter 14 semibold
+    const F_SMALL: usize = 3; // Inter 12 regular
+    const F_LABEL: usize = 4; // Inter 12 medium
+    const F_STAT: usize = 5; // Inter 40 medium (Stat value)
+    const F_MONO: usize = 6; // Geist Mono 12
+    const F_MONO_SM: usize = 7; // Geist Mono 11
+    const FONTS_N: usize = 8;
+
+    /// The bundled fonts (SIL OFL): written next to the config on first use and
+    /// registered for this process only, so the build stays one file.
+    const FONT_FILES: [(&str, &[u8]); 5] = [
+        (
+            "Inter-Regular.ttf",
+            include_bytes!("../assets/fonts/Inter-Regular.ttf"),
+        ),
+        (
+            "Inter-Medium.ttf",
+            include_bytes!("../assets/fonts/Inter-Medium.ttf"),
+        ),
+        (
+            "Inter-SemiBold.ttf",
+            include_bytes!("../assets/fonts/Inter-SemiBold.ttf"),
+        ),
+        (
+            "GeistMono-Regular.ttf",
+            include_bytes!("../assets/fonts/GeistMono-Regular.ttf"),
+        ),
+        (
+            "GeistMono-Medium.ttf",
+            include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
+        ),
+    ];
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -106,36 +343,1324 @@ mod win_ui {
         PCWSTR(buf.as_ptr())
     }
 
-    /// Child windows we need to touch after creation (stored as raw values so
-    /// they can live in a `thread_local`).
-    #[derive(Default, Clone, Copy)]
-    struct Controls {
-        status: isize,
-        pw_edit: isize,
-        autostart: isize,
+    fn fonts_dir() -> Option<PathBuf> {
+        let base = std::env::var_os("APPDATA")?;
+        Some(
+            PathBuf::from(base)
+                .join("Wekanz")
+                .join("Deskmate")
+                .join("fonts"),
+        )
+    }
+
+    fn install_fonts() {
+        let Some(dir) = fonts_dir() else {
+            return;
+        };
+        let _ = fs::create_dir_all(&dir);
+        for (name, bytes) in FONT_FILES {
+            let path = dir.join(name);
+            if fs::read(&path).ok().as_deref() != Some(bytes) {
+                let _ = fs::write(&path, bytes);
+            }
+            let w = wide(&path.to_string_lossy());
+            // SAFETY: NUL-terminated path alive for the call; FR_PRIVATE keeps
+            // the face inside this process.
+            unsafe {
+                let _ =
+                    AddFontResourceExW(pcwstr(&w), FONT_RESOURCE_CHARACTERISTICS(FR_PRIVATE), None);
+            }
+        }
+    }
+
+    fn create_font(face: &str, px: f32, weight: u32, scale: f32) -> HFONT {
+        let h = -((px * scale).round().max(1.0) as i32);
+        let face_w = wide(face);
+        // SAFETY: the face is a NUL-terminated string alive for the call.
+        unsafe {
+            CreateFontW(
+                h,
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32,
+                pcwstr(&face_w),
+            )
+        }
+    }
+
+    fn make_fonts(scale: f32) -> [HFONT; FONTS_N] {
+        [
+            create_font("Inter", 14.0, FW_NORMAL.0, scale),
+            create_font("Inter Medium", 14.0, FW_NORMAL.0, scale),
+            create_font("Inter SemiBold", 14.0, FW_NORMAL.0, scale),
+            create_font("Inter", 12.0, FW_NORMAL.0, scale),
+            create_font("Inter Medium", 12.0, FW_NORMAL.0, scale),
+            create_font("Inter Medium", 40.0, FW_NORMAL.0, scale),
+            create_font("Geist Mono", 12.0, FW_NORMAL.0, scale),
+            create_font("Geist Mono", 11.0, FW_NORMAL.0, scale),
+        ]
+    }
+
+    fn delete_fonts(fonts: &[HFONT; FONTS_N]) {
+        for f in fonts {
+            // SAFETY: fonts were created by CreateFontW and are no longer selected.
+            unsafe {
+                let _ = DeleteObject(HGDIOBJ(f.0));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- painting
+
+    fn fill(hdc: HDC, r: R, color: COLORREF) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let rc = r.to_rect();
+        // SAFETY: live DC, valid rect; the brush is deleted right after.
+        unsafe {
+            let brush = CreateSolidBrush(color);
+            FillRect(hdc, &rc, brush);
+            let _ = DeleteObject(HGDIOBJ(brush.0));
+        }
+    }
+
+    /// A 1px (scaled) outline around `r`, drawn as four filled edges.
+    fn frame(hdc: HDC, r: R, t: i32, color: COLORREF) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let t = t.max(1);
+        fill(
+            hdc,
+            R {
+                x: r.x,
+                y: r.y,
+                w: r.w,
+                h: t,
+            },
+            color,
+        );
+        fill(
+            hdc,
+            R {
+                x: r.x,
+                y: r.bottom() - t,
+                w: r.w,
+                h: t,
+            },
+            color,
+        );
+        fill(
+            hdc,
+            R {
+                x: r.x,
+                y: r.y,
+                w: t,
+                h: r.h,
+            },
+            color,
+        );
+        fill(
+            hdc,
+            R {
+                x: r.right() - t,
+                y: r.y,
+                w: t,
+                h: r.h,
+            },
+            color,
+        );
+    }
+
+    fn stroke(hdc: HDC, pts: &[(i32, i32)], width: i32, color: COLORREF) {
+        if pts.len() < 2 {
+            return;
+        }
+        // SAFETY: live DC; pen selected and restored in this block.
+        unsafe {
+            let pen = CreatePen(PS_SOLID, width.max(1), color);
+            let old = SelectObject(hdc, HGDIOBJ(pen.0));
+            let _ = MoveToEx(hdc, pts[0].0, pts[0].1, None);
+            for p in &pts[1..] {
+                let _ = LineTo(hdc, p.0, p.1);
+            }
+            SelectObject(hdc, old);
+            let _ = DeleteObject(HGDIOBJ(pen.0));
+        }
+    }
+
+    fn draw_text_fmt(
+        hdc: HDC,
+        font: HFONT,
+        color: COLORREF,
+        r: R,
+        text: &str,
+        flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
+    ) {
+        let mut w: Vec<u16> = text.encode_utf16().collect();
+        if w.is_empty() || r.w <= 0 {
+            return;
+        }
+        let mut rc = r.to_rect();
+        // SAFETY: live DC; font, text buffer and rect outlive the call.
+        unsafe {
+            let old = SelectObject(hdc, HGDIOBJ(font.0));
+            SetTextColor(hdc, color);
+            SetBkMode(hdc, TRANSPARENT);
+            DrawTextW(hdc, &mut w, &mut rc, flags);
+            SelectObject(hdc, old);
+        }
+    }
+
+    // ------------------------------------------------------------- layout
+
+    #[derive(Clone, Copy, Default)]
+    struct Layout {
+        w: i32,
+        titlebar: R,
+        mark: R,
+        title: R,
+        section: R,
+        version: R,
+        btn_min: R,
+        btn_max: R,
+        btn_close: R,
+        stat_label: R,
+        stat_value: R,
+        btn_copy: R,
+        card_pw: R,
+        pw_title: R,
+        pw_desc: R,
+        pw_badge: R,
+        pw_input: R,
+        pw_edit: R,
+        pw_hint: R,
+        btn_save: R,
+        card_sesi: R,
+        sesi_title: R,
+        sesi_badge: R,
+        sesi_status: R,
+        sesi_footer_y: i32,
+        btn_stop: R,
+        card_host: R,
+        host_title: R,
+        chk_box: R,
+        chk_label: R,
+        host_hint: R,
+        host_footer_y: i32,
+        btn_quit: R,
+        statusbar: R,
+        total_h: i32,
+    }
+
+    // ----------------------------------------------------------------- ui
+
+    struct Ui {
+        hwnd: HWND,
+        scale: f32,
+        pal: Pal,
+        fonts: [HFONT; FONTS_N],
+        font_dc: HDC,
+        edit: HWND,
+        edit_brush: HBRUSH,
+        hover: Elem,
+        pressed: Elem,
+        tracking: bool,
+        pw_error: bool,
+        save_error: bool,
+        copied_until: Option<Instant>,
+        autostart: bool,
+        last_busy: bool,
+        last_has_pw: bool,
+        quitting: bool,
     }
 
     thread_local! {
-        static CONTROLS: std::cell::Cell<Controls> = const { std::cell::Cell::new(Controls {
-            status: 0,
-            pw_edit: 0,
-            autostart: 0,
-        }) };
+        static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     }
 
-    fn hwnd_of(value: isize) -> HWND {
-        HWND(value as *mut core::ffi::c_void)
+    /// The host the window drives. Set once before the window is created.
+    static HOST: OnceLock<Arc<Host>> = OnceLock::new();
+    /// 0 = nothing yet, 1 = accept, 2 = deny.
+    static CONSENT_DECISION: AtomicI32 = AtomicI32::new(0);
+
+    impl Ui {
+        fn p(&self, v: f32) -> i32 {
+            (v * self.scale).round() as i32
+        }
+
+        fn measure(&self, font: usize, text: &str) -> i32 {
+            let w: Vec<u16> = text.encode_utf16().collect();
+            let mut size = windows::Win32::Foundation::SIZE::default();
+            // SAFETY: live DC, font and buffer; SIZE is a live local.
+            unsafe {
+                let old = SelectObject(self.font_dc, HGDIOBJ(self.fonts[font].0));
+                let _ = GetTextExtentPoint32W(self.font_dc, &w, &mut size);
+                SelectObject(self.font_dc, old);
+            }
+            size.cx
+        }
+
+        fn layout(&self, w: i32) -> Layout {
+            let p = |v: f32| self.p(v);
+            let mut l = Layout::default();
+            let win_w = 460;
+            let col_x = if w > p(win_w as f32) {
+                (w - p(win_w as f32)) / 2 + p(24.0)
+            } else {
+                p(24.0)
+            };
+            let col_w = p(412.0);
+            let inner_x = col_x + p(12.0);
+            let inner_w = col_w - p(24.0);
+            let t = p(1.0).max(1);
+
+            l.w = w;
+            // --- Titlebar (36px on card, 1px border under).
+            let tb_h = p(36.0);
+            l.titlebar = R {
+                x: 0,
+                y: 0,
+                w,
+                h: tb_h,
+            };
+            l.mark = R {
+                x: p(16.0),
+                y: (tb_h - p(10.0)) / 2,
+                w: p(10.0),
+                h: p(10.0),
+            };
+            let title_w = self.measure(F_TITLE, "Wekanz Deskmate") + p(8.0);
+            l.title = R {
+                x: p(16.0) + p(10.0) + p(8.0),
+                y: 0,
+                w: title_w,
+                h: tb_h,
+            };
+            let section_x = l.title.right();
+            let section_w = self.measure(F_BODY, "Host") + p(8.0);
+            l.section = R {
+                x: section_x,
+                y: 0,
+                w: section_w,
+                h: tb_h,
+            };
+            l.version = R {
+                x: section_x + section_w,
+                y: 0,
+                w: p(80.0),
+                h: tb_h,
+            };
+            l.btn_close = R {
+                x: w - p(40.0),
+                y: 0,
+                w: p(40.0),
+                h: tb_h,
+            };
+            l.btn_max = R {
+                x: w - p(80.0),
+                y: 0,
+                w: p(40.0),
+                h: tb_h,
+            };
+            l.btn_min = R {
+                x: w - p(120.0),
+                y: 0,
+                w: p(40.0),
+                h: tb_h,
+            };
+
+            // --- Column starts under the titlebar.
+            let mut y = tb_h + p(24.0);
+
+            // Stat: "ID perangkat" + the 40px number + Salin.
+            let copy_w = self
+                .measure(F_LABEL, "Tersalin")
+                .max(self.measure(F_LABEL, "Salin"))
+                + p(20.0);
+            l.stat_label = R {
+                x: col_x,
+                y,
+                w: col_w,
+                h: p(20.0),
+            };
+            y += p(20.0) + p(4.0);
+            l.stat_value = R {
+                x: col_x,
+                y,
+                w: col_w - copy_w - p(12.0),
+                h: p(44.0),
+            };
+            l.btn_copy = R {
+                x: col_x + col_w - copy_w,
+                y: y + (p(44.0) - p(28.0)) / 2,
+                w: copy_w,
+                h: p(28.0),
+            };
+            y += p(44.0) + p(16.0);
+
+            // Card: Password.
+            let save_w = self.measure(F_LABEL, "Simpan") + p(20.0);
+            let badge_saved = self.measure(F_LABEL, "Tersimpan") + p(16.0);
+            let badge_unset = self.measure(F_LABEL, "Belum diatur") + p(16.0);
+            let pw_badge_w = badge_saved.max(badge_unset);
+            let top = y;
+            let mut cy = top + p(12.0);
+            l.pw_title = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w - pw_badge_w - p(8.0),
+                h: p(20.0),
+            };
+            l.pw_badge = R {
+                x: inner_x + inner_w - pw_badge_w,
+                y: cy + (p(20.0) - p(20.0)) / 2,
+                w: pw_badge_w,
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(4.0);
+            l.pw_desc = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w,
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(12.0);
+            let input_w = inner_w - p(8.0) - save_w;
+            l.pw_input = R {
+                x: inner_x,
+                y: cy,
+                w: input_w,
+                h: p(32.0),
+            };
+            let edit_h = p(18.0);
+            l.pw_edit = R {
+                x: inner_x + t,
+                y: cy + (p(32.0) - edit_h) / 2,
+                w: input_w - 2 * t,
+                h: edit_h,
+            };
+            l.btn_save = R {
+                x: inner_x + inner_w - save_w,
+                y: cy,
+                w: save_w,
+                h: p(32.0),
+            };
+            cy += p(32.0) + p(6.0);
+            l.pw_hint = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w,
+                h: p(16.0),
+            };
+            cy += p(16.0) + p(12.0);
+            l.card_pw = R {
+                x: col_x,
+                y: top,
+                w: col_w,
+                h: cy - top,
+            };
+            y = cy + p(16.0);
+
+            // Card: Sesi.
+            let stop_w = self.measure(F_LABEL, "Stop Sesi") + p(20.0);
+            let badge_aktif = self.measure(F_LABEL, "Aktif") + p(16.0);
+            let badge_siaga = self.measure(F_LABEL, "Siaga") + p(16.0);
+            let sesi_badge_w = badge_aktif.max(badge_siaga);
+            let top = y;
+            let mut cy = top + p(12.0);
+            l.sesi_title = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w - sesi_badge_w - p(8.0),
+                h: p(20.0),
+            };
+            l.sesi_badge = R {
+                x: inner_x + inner_w - sesi_badge_w,
+                y: cy,
+                w: sesi_badge_w,
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(12.0);
+            l.sesi_status = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w,
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(12.0);
+            l.sesi_footer_y = cy;
+            cy += t + p(12.0);
+            l.btn_stop = R {
+                x: inner_x + inner_w - stop_w,
+                y: cy,
+                w: stop_w,
+                h: p(28.0),
+            };
+            cy += p(28.0) + p(12.0);
+            l.card_sesi = R {
+                x: col_x,
+                y: top,
+                w: col_w,
+                h: cy - top,
+            };
+            y = cy + p(16.0);
+
+            // Card: Host.
+            let quit_w = self.measure(F_LABEL, "Keluar") + p(20.0);
+            let top = y;
+            let mut cy = top + p(12.0);
+            l.host_title = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w,
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(12.0);
+            l.chk_box = R {
+                x: inner_x,
+                y: cy + (p(20.0) - p(16.0)) / 2,
+                w: p(16.0),
+                h: p(16.0),
+            };
+            l.chk_label = R {
+                x: inner_x + p(16.0) + p(8.0),
+                y: cy,
+                w: inner_w - p(24.0),
+                h: p(20.0),
+            };
+            cy += p(20.0) + p(6.0);
+            l.host_hint = R {
+                x: inner_x,
+                y: cy,
+                w: inner_w,
+                h: p(16.0),
+            };
+            cy += p(16.0) + p(12.0);
+            l.host_footer_y = cy;
+            cy += t + p(12.0);
+            l.btn_quit = R {
+                x: inner_x + inner_w - quit_w,
+                y: cy,
+                w: quit_w,
+                h: p(28.0),
+            };
+            cy += p(28.0) + p(12.0);
+            l.card_host = R {
+                x: col_x,
+                y: top,
+                w: col_w,
+                h: cy - top,
+            };
+            y = cy + p(24.0);
+
+            // StatusBar (28px, top border).
+            l.statusbar = R {
+                x: 0,
+                y,
+                w,
+                h: p(28.0),
+            };
+            l.total_h = y + p(28.0);
+            l
+        }
+
+        fn elem_at(&self, l: &Layout, x: i32, y: i32) -> Elem {
+            if l.btn_min.contains(x, y) {
+                return Elem::Min;
+            }
+            if l.btn_max.contains(x, y) {
+                return Elem::Max;
+            }
+            if l.btn_close.contains(x, y) {
+                return Elem::Close;
+            }
+            if l.btn_copy.contains(x, y) {
+                return Elem::Copy;
+            }
+            if l.btn_save.contains(x, y) {
+                return Elem::Save;
+            }
+            if l.btn_stop.contains(x, y) && self.busy() {
+                return Elem::Stop;
+            }
+            if l.btn_quit.contains(x, y) {
+                return Elem::Quit;
+            }
+            if l.chk_box.contains(x, y) || l.chk_label.contains(x, y) {
+                return Elem::Autostart;
+            }
+            Elem::None
+        }
+
+        fn busy(&self) -> bool {
+            HOST.get().is_some_and(|h| h.is_busy())
+        }
+
+        fn has_pw(&self) -> bool {
+            HOST.get().is_some_and(|h| h.has_password())
+        }
+
+        fn text(
+            &self,
+            hdc: HDC,
+            font: usize,
+            color: COLORREF,
+            r: R,
+            s: &str,
+            flags: windows::Win32::Graphics::Gdi::DRAW_TEXT_FORMAT,
+        ) {
+            draw_text_fmt(hdc, self.fonts[font], color, r, s, flags);
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn draw_button(
+            &self,
+            hdc: HDC,
+            r: R,
+            label: &str,
+            kind: BtnKind,
+            hovered: bool,
+            pressed: bool,
+            disabled: bool,
+        ) {
+            let pal = self.pal;
+            let (mut bg, mut fg, mut border): (Option<COLORREF>, COLORREF, Option<COLORREF>) =
+                match kind {
+                    BtnKind::Default => {
+                        let fill_c = if hovered {
+                            blend(pal.primary, pal.bg, 0.8)
+                        } else {
+                            pal.primary
+                        };
+                        (Some(fill_c), pal.primary_fg, None)
+                    }
+                    BtnKind::Outline => {
+                        let fill_c = if hovered {
+                            if pal.dark {
+                                blend(pal.muted, pal.card, 0.5)
+                            } else {
+                                pal.muted
+                            }
+                        } else if pal.dark {
+                            blend(pal.input, pal.card, 0.3)
+                        } else {
+                            pal.card
+                        };
+                        let bd = if pal.dark { pal.input } else { pal.border };
+                        (Some(fill_c), pal.fg, Some(bd))
+                    }
+                    BtnKind::Destructive => {
+                        let base = blend(pal.destructive, pal.card, 0.10);
+                        let hov = blend(pal.destructive, pal.card, 0.20);
+                        (
+                            Some(if hovered { hov } else { base }),
+                            pal.destructive,
+                            None,
+                        )
+                    }
+                };
+            if disabled {
+                bg = bg.map(|c| blend(c, pal.card, 0.5));
+                fg = blend(fg, pal.bg, 0.5);
+                border = border.map(|c| blend(c, pal.card, 0.5));
+            }
+            if let Some(bg) = bg {
+                fill(hdc, r, bg);
+            }
+            if let Some(bd) = border {
+                frame(hdc, r, self.p(1.0).max(1), bd);
+            }
+            let mut tr = r;
+            if pressed && !disabled {
+                tr.y += self.p(1.0).max(1);
+            }
+            self.text(
+                hdc,
+                F_LABEL,
+                fg,
+                tr,
+                label,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
+        fn draw_badge(&self, hdc: HDC, r: R, label: &str, kind: BadgeKind) {
+            let pal = self.pal;
+            let (bg, fg, border): (Option<COLORREF>, COLORREF, Option<COLORREF>) = match kind {
+                BadgeKind::Default => (Some(pal.primary), pal.primary_fg, None),
+                BadgeKind::Secondary => (
+                    Some(pal.muted),
+                    if pal.dark { pal.fg } else { pal.primary },
+                    None,
+                ),
+                BadgeKind::Destructive => (
+                    Some(blend(pal.destructive, pal.card, 0.10)),
+                    pal.destructive,
+                    None,
+                ),
+            };
+            if let Some(bg) = bg {
+                fill(hdc, r, bg);
+            }
+            if let Some(bd) = border {
+                frame(hdc, r, self.p(1.0).max(1), bd);
+            }
+            self.text(
+                hdc,
+                F_LABEL,
+                fg,
+                r,
+                label,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
+        fn draw_check(&self, hdc: HDC, l: &Layout) {
+            let pal = self.pal;
+            let b = l.chk_box;
+            let t = self.p(1.0).max(1);
+            if self.autostart {
+                fill(hdc, b, pal.primary);
+                frame(hdc, b, t, pal.primary);
+                let pt = |dx: f32, dy: f32| -> (i32, i32) {
+                    (
+                        b.x + (b.w as f32 * dx).round() as i32,
+                        b.y + (b.h as f32 * dy).round() as i32,
+                    )
+                };
+                stroke(
+                    hdc,
+                    &[pt(0.24, 0.52), pt(0.42, 0.70), pt(0.76, 0.30)],
+                    self.p(1.6).max(1),
+                    pal.primary_fg,
+                );
+            } else {
+                frame(
+                    hdc,
+                    b,
+                    t,
+                    if self.hover == Elem::Autostart {
+                        pal.ring
+                    } else {
+                        pal.input
+                    },
+                );
+            }
+            self.text(
+                hdc,
+                F_SMALL,
+                pal.fg,
+                l.chk_label,
+                "Mulai dengan Windows",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
+
+        fn draw_window_button(&self, hdc: HDC, r: R, which: Elem) {
+            let pal = self.pal;
+            let hovered = self.hover == which;
+            let pressed = self.pressed == which;
+            if hovered || pressed {
+                let bg = if which == Elem::Close {
+                    blend(pal.destructive, pal.card, 0.2)
+                } else {
+                    pal.muted
+                };
+                fill(hdc, r, bg);
+            }
+            let color = if hovered || pressed {
+                if which == Elem::Close {
+                    pal.destructive
+                } else {
+                    pal.fg
+                }
+            } else {
+                pal.muted_fg
+            };
+            let cx = r.x + r.w / 2;
+            let cy = r.y + r.h / 2;
+            let size = self.p(10.0);
+            let d = size / 2;
+            let t = self.p(1.0).max(1);
+            if pressed {
+                // press feedback: nudge glyph down by the design's 1px.
+            }
+            match which {
+                Elem::Min => {
+                    fill(
+                        hdc,
+                        R {
+                            x: cx - d,
+                            y: cy,
+                            w: size,
+                            h: t,
+                        },
+                        color,
+                    );
+                }
+                Elem::Max => {
+                    if self.is_maximized() {
+                        // Restore: two offset square outlines.
+                        let s = self.p(8.0);
+                        frame(
+                            hdc,
+                            R {
+                                x: cx - d + self.p(2.0),
+                                y: cy - d,
+                                w: s,
+                                h: s,
+                            },
+                            t,
+                            color,
+                        );
+                        fill(
+                            hdc,
+                            R {
+                                x: cx - d,
+                                y: cy - d + self.p(2.0),
+                                w: s,
+                                h: s,
+                            },
+                            pal.card,
+                        );
+                        frame(
+                            hdc,
+                            R {
+                                x: cx - d,
+                                y: cy - d + self.p(2.0),
+                                w: s,
+                                h: s,
+                            },
+                            t,
+                            color,
+                        );
+                    } else {
+                        frame(
+                            hdc,
+                            R {
+                                x: cx - d,
+                                y: cy - d,
+                                w: size,
+                                h: size,
+                            },
+                            t,
+                            color,
+                        );
+                    }
+                }
+                Elem::Close => {
+                    stroke(hdc, &[(cx - d, cy - d), (cx + d, cy + d)], t, color);
+                    stroke(hdc, &[(cx + d, cy - d), (cx - d, cy + d)], t, color);
+                }
+                _ => {}
+            }
+        }
+
+        fn is_maximized(&self) -> bool {
+            // SAFETY: live window handle.
+            unsafe { IsZoomed(self.hwnd) }.as_bool()
+        }
+
+        fn paint(&self, hdc: HDC, w: i32, h: i32) {
+            let l = self.layout(w);
+            let pal = self.pal;
+            let t = self.p(1.0).max(1);
+            let busy = self.busy();
+            let has_pw = self.has_pw();
+
+            // Double buffer: no flicker while the EDIT and the timer repaint.
+            // SAFETY: compatible DC/bitmap created for this paint and freed at
+            // the end of this block.
+            let (mem, bmp) = unsafe {
+                let mem = CreateCompatibleDC(Some(hdc));
+                let bmp = CreateCompatibleBitmap(hdc, w.max(1), h.max(1));
+                (mem, bmp)
+            };
+            let old_bmp = unsafe { SelectObject(mem, HGDIOBJ(bmp.0)) };
+
+            fill(mem, R { x: 0, y: 0, w, h }, pal.bg);
+
+            // ---- Titlebar.
+            fill(mem, l.titlebar, pal.card);
+            fill(
+                mem,
+                R {
+                    x: 0,
+                    y: l.titlebar.bottom() - 1,
+                    w,
+                    h: 1,
+                },
+                pal.card_ring,
+            );
+            fill(mem, l.mark, pal.fg);
+            let lead = self.p(2.0);
+            self.text(
+                mem,
+                F_TITLE,
+                pal.fg,
+                R {
+                    x: l.title.x,
+                    y: l.title.y + lead,
+                    w: l.title.w,
+                    h: l.title.h,
+                },
+                "Wekanz Deskmate",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            self.text(
+                mem,
+                F_BODY,
+                pal.muted_fg,
+                R {
+                    x: l.section.x,
+                    y: l.section.y + lead,
+                    w: l.section.w,
+                    h: l.section.h,
+                },
+                "Host",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            self.text(
+                mem,
+                F_MONO,
+                pal.muted_fg,
+                R {
+                    x: l.version.x + self.p(4.0),
+                    y: l.version.y + lead,
+                    w: l.version.w,
+                    h: l.version.h,
+                },
+                &format!("v{}", env!("CARGO_PKG_VERSION")),
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            self.draw_window_button(mem, l.btn_min, Elem::Min);
+            self.draw_window_button(mem, l.btn_max, Elem::Max);
+            self.draw_window_button(mem, l.btn_close, Elem::Close);
+
+            // ---- Stat: ID perangkat.
+            self.text(
+                mem,
+                F_BODY,
+                pal.muted_fg,
+                l.stat_label,
+                "ID perangkat",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            copy_state(self, mem, &l, pal);
+
+            // ---- Card: Password.
+            fill(mem, l.card_pw, pal.card);
+            frame(mem, l.card_pw, t, pal.card_ring);
+            self.text(
+                mem,
+                F_HEAD,
+                pal.fg,
+                l.pw_title,
+                "Password",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            if has_pw {
+                self.draw_badge(mem, l.pw_badge, "Tersimpan", BadgeKind::Secondary);
+            } else {
+                self.draw_badge(mem, l.pw_badge, "Belum diatur", BadgeKind::Destructive);
+            }
+            self.text(
+                mem,
+                F_SMALL,
+                pal.muted_fg,
+                l.pw_desc,
+                "Dipakai saat menyambung dari Android.",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            // Input: border turns destructive when the last save was empty;
+            // focus paints ring + 50% ring around it (drawn in paint_overlay).
+            let invalid = self.pw_error;
+            let focused = self.edit_focused();
+            let input_border = if invalid {
+                pal.destructive
+            } else if focused {
+                pal.ring
+            } else {
+                pal.input
+            };
+            fill(mem, l.pw_input, pal.field_bg);
+            frame(mem, l.pw_input, t, input_border);
+            if invalid {
+                frame(
+                    mem,
+                    R {
+                        x: l.pw_input.x - t,
+                        y: l.pw_input.y - t,
+                        w: l.pw_input.w + 2 * t,
+                        h: l.pw_input.h + 2 * t,
+                    },
+                    t,
+                    blend(pal.destructive, pal.bg, 0.2),
+                );
+            } else if focused {
+                frame(
+                    mem,
+                    R {
+                        x: l.pw_input.x - t,
+                        y: l.pw_input.y - t,
+                        w: l.pw_input.w + 2 * t,
+                        h: l.pw_input.h + 2 * t,
+                    },
+                    t,
+                    blend(pal.ring, pal.bg, 0.5),
+                );
+            }
+            self.draw_button(
+                mem,
+                l.btn_save,
+                "Simpan",
+                BtnKind::Default,
+                self.hover == Elem::Save,
+                self.pressed == Elem::Save,
+                false,
+            );
+            let (hint, hint_color) = if self.pw_error {
+                ("Password tidak boleh kosong.", pal.destructive)
+            } else if self.save_error {
+                ("Password gagal disimpan.", pal.destructive)
+            } else if has_pw {
+                ("Password tersimpan.", pal.muted_fg)
+            } else {
+                ("Isi password agar Android bisa tersambung.", pal.muted_fg)
+            };
+            self.text(
+                mem,
+                F_SMALL,
+                hint_color,
+                l.pw_hint,
+                hint,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            // ---- Card: Sesi.
+            fill(mem, l.card_sesi, pal.card);
+            frame(mem, l.card_sesi, t, pal.card_ring);
+            self.text(
+                mem,
+                F_HEAD,
+                pal.fg,
+                l.sesi_title,
+                "Sesi",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            if busy {
+                self.draw_badge(mem, l.sesi_badge, "Aktif", BadgeKind::Default);
+            } else {
+                self.draw_badge(mem, l.sesi_badge, "Siaga", BadgeKind::Secondary);
+            }
+            let (sesi_text, sesi_color) = if busy {
+                ("Sebuah perangkat sedang mengendalikan PC ini.", pal.fg)
+            } else {
+                ("Menunggu koneksi dari Android.", pal.fg)
+            };
+            let _ = sesi_color;
+            self.text(
+                mem,
+                F_BODY,
+                sesi_color,
+                l.sesi_status,
+                sesi_text,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            fill(
+                mem,
+                R {
+                    x: l.card_sesi.x,
+                    y: l.sesi_footer_y,
+                    w: l.card_sesi.w,
+                    h: t,
+                },
+                pal.card_ring,
+            );
+            self.draw_button(
+                mem,
+                l.btn_stop,
+                "Stop Sesi",
+                BtnKind::Destructive,
+                self.hover == Elem::Stop,
+                self.pressed == Elem::Stop,
+                !busy,
+            );
+
+            // ---- Card: Host.
+            fill(mem, l.card_host, pal.card);
+            frame(mem, l.card_host, t, pal.card_ring);
+            self.text(
+                mem,
+                F_HEAD,
+                pal.fg,
+                l.host_title,
+                "Host",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            self.draw_check(mem, &l);
+            self.text(
+                mem,
+                F_SMALL,
+                pal.muted_fg,
+                l.host_hint,
+                "Host terbuka otomatis saat kamu masuk Windows.",
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            fill(
+                mem,
+                R {
+                    x: l.card_host.x,
+                    y: l.host_footer_y,
+                    w: l.card_host.w,
+                    h: t,
+                },
+                pal.card_ring,
+            );
+            self.draw_button(
+                mem,
+                l.btn_quit,
+                "Keluar",
+                BtnKind::Outline,
+                self.hover == Elem::Quit,
+                self.pressed == Elem::Quit,
+                false,
+            );
+
+            // ---- StatusBar.
+            fill(mem, l.statusbar, pal.card);
+            fill(
+                mem,
+                R {
+                    x: 0,
+                    y: l.statusbar.y,
+                    w,
+                    h: t,
+                },
+                pal.card_ring,
+            );
+            let dot = self.p(6.0);
+            let dot_y = l.statusbar.y + (l.statusbar.h - dot) / 2;
+            let dot_color = if busy { pal.primary } else { pal.muted_fg };
+            fill(
+                mem,
+                R {
+                    x: self.p(16.0),
+                    y: dot_y,
+                    w: dot,
+                    h: dot,
+                },
+                dot_color,
+            );
+            let (st, _tone) = if busy {
+                ("Sesi aktif", "active")
+            } else {
+                ("Siap · menunggu koneksi", "idle")
+            };
+            self.text(
+                mem,
+                F_SMALL,
+                pal.fg,
+                R {
+                    x: self.p(16.0) + dot + self.p(8.0),
+                    y: l.statusbar.y,
+                    w: l.statusbar.w - self.p(200.0),
+                    h: l.statusbar.h,
+                },
+                st,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+            // StatusBarEnd: one short mono item — the active session count.
+            let count_text = if busy { "Sesi 1" } else { "Sesi 0" };
+            let cw2 = self.measure(F_MONO_SM, count_text);
+            let right = w - self.p(16.0);
+            self.text(
+                mem,
+                F_MONO_SM,
+                pal.muted_fg,
+                R {
+                    x: right - cw2,
+                    y: l.statusbar.y,
+                    w: cw2 + 2,
+                    h: l.statusbar.h,
+                },
+                count_text,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            // SAFETY: `mem` still holds `bmp`; blit then free both.
+            unsafe {
+                let _ = BitBlt(hdc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
+                SelectObject(mem, old_bmp);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                let _ = DeleteDC(mem);
+            }
+        }
+
+        fn edit_focused(&self) -> bool {
+            // SAFETY: plain query of the thread's focus window.
+            unsafe { GetFocus() == self.edit }
+        }
     }
 
-    /// Start the host window on its own thread. The thread runs the Win32
-    /// message loop until Quit / the window closes.
+    /// The Stat block's value + the Salin button (keeps `paint` readable).
+    fn copy_state(ui: &Ui, mem: HDC, l: &Layout, pal: Pal) {
+        let value = HOST.get().map(|h| h.id()).unwrap_or_default();
+        // tabular digits with the design's -0.02em tracking.
+        // SAFETY: `mem` is the live memory DC for this paint.
+        unsafe {
+            SetTextCharacterExtra(mem, -(ui.p(40.0) as f32 * 0.02).round() as i32);
+        }
+        ui.text(
+            mem,
+            F_STAT,
+            pal.fg,
+            R {
+                x: l.stat_value.x,
+                y: l.stat_value.y,
+                w: l.stat_value.w,
+                h: l.stat_value.h,
+            },
+            &value,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        // SAFETY: reset the tracking for the following text.
+        unsafe {
+            SetTextCharacterExtra(mem, 0);
+        }
+        let copied = ui.copied_until.is_some_and(|t| Instant::now() < t);
+        ui.draw_button(
+            mem,
+            l.btn_copy,
+            if copied { "Tersalin" } else { "Salin" },
+            BtnKind::Outline,
+            ui.hover == Elem::Copy,
+            ui.pressed == Elem::Copy,
+            false,
+        );
+    }
+
+    // ---------------------------------------------------------------- host
+
+    fn system_prefers_dark() -> bool {
+        // Testing aid: DESKMATE_THEME=light|dark overrides the Windows setting.
+        if let Some(theme) = std::env::var_os("DESKMATE_THEME") {
+            match theme.to_string_lossy().as_ref() {
+                "dark" => return true,
+                "light" => return false,
+                _ => {}
+            }
+        }
+        let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let name = wide("AppsUseLightTheme");
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: live NUL-terminated strings; value and size are live locals.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                pcwstr(&key),
+                pcwstr(&name),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut value as *mut u32 as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        status.is_ok() && value == 0
+    }
+
+    fn copy_to_clipboard(hwnd: HWND, text: &str) -> bool {
+        let data: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = data.len() * 2;
+        // SAFETY: clipboard opened and closed in this block; the HGLOBAL holds
+        // a copy of `data` or is dropped with the clipboard on failure.
+        unsafe {
+            if OpenClipboard(Some(hwnd)).is_err() {
+                return false;
+            }
+            let _ = EmptyClipboard();
+            let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, bytes) else {
+                let _ = CloseClipboard();
+                return false;
+            };
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                let _ = CloseClipboard();
+                return false;
+            }
+            std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, ptr as *mut u8, bytes);
+            let _ = GlobalUnlock(hmem);
+            let ok = SetClipboardData(
+                CF_UNICODETEXT,
+                Some(windows::Win32::Foundation::HANDLE(hmem.0)),
+            )
+            .is_ok();
+            let _ = CloseClipboard();
+            ok
+        }
+    }
+
+    fn invalidate(hwnd: HWND) {
+        // SAFETY: live window handle; a full repaint is always valid.
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+    }
+
+    fn show_window(hwnd: HWND) {
+        // SAFETY: live window handle.
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_SHOWNORMAL);
+            } else {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Bring the already-running host window to the front (a second launch of
+    /// the exe). Returns false when no window exists.
+    pub fn signal_existing_window() -> bool {
+        let class = wide(MAIN_CLASS);
+        // SAFETY: class name is a live wide string; a missing window is fine.
+        let hwnd = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::FindWindowW(pcwstr(&class), PCWSTR::null())
+        };
+        match hwnd {
+            Ok(h) if !h.0.is_null() => {
+                // SAFETY: live window handle; posting a message does not touch memory.
+                let _ = unsafe { PostMessageW(Some(h), WM_RESTORE, WPARAM(0), LPARAM(0)) };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    // -------------------------------------------------------------- window
+
     pub fn run_window_ui(host: Arc<Host>) -> Result<JoinHandle<()>, String> {
         if HOST.set(Arc::clone(&host)).is_err() {
             return Err("the host window is already running".to_owned());
         }
-        // The thread reports whether the window really came up, so a failure
-        // (bad class registration, no desktop, ...) is an error at start, not a
-        // log line nobody reads.
+        // Crisp text on scaled displays: per-monitor DPI awareness, set before
+        // any window exists. Already-set (a host or a test) just errors out.
+        // SAFETY: plain process-wide setting, no pointers.
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
         let join = thread::Builder::new()
             .name("deskmate-ui".to_owned())
@@ -157,6 +1682,9 @@ mod win_ui {
     unsafe fn ui_thread(
         ready: std::sync::mpsc::SyncSender<Result<(), String>>,
     ) -> Result<(), String> {
+        install_fonts();
+        // SAFETY: the block below is the UI thread's Win32 setup: handles and
+        // strings stay live for the calls that use them.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)
                 .map_err(|e| format!("GetModuleHandleW: {e}"))?
@@ -169,11 +1697,10 @@ mod win_ui {
                 hInstance: instance,
                 hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as *mut core::ffi::c_void),
+                hbrBackground: HBRUSH(std::ptr::null_mut()),
                 lpszClassName: pcwstr(&class_name),
                 ..Default::default()
             };
-            // A second registration just fails with "class exists": harmless.
             RegisterClassExW(&wc);
 
             let host = HOST.get().expect("host set before the window").clone();
@@ -182,11 +1709,16 @@ mod win_ui {
                 WINDOW_EX_STYLE(0),
                 pcwstr(&class_name),
                 pcwstr(&title),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                120,
-                120,
-                460,
-                330,
+                WS_POPUP
+                    | WS_THICKFRAME
+                    | WS_MINIMIZEBOX
+                    | WS_MAXIMIZEBOX
+                    | WS_SYSMENU
+                    | WS_VISIBLE,
+                0,
+                0,
+                10,
+                10,
                 None,
                 None,
                 Some(instance),
@@ -194,15 +1726,120 @@ mod win_ui {
             )
             .map_err(|e| format!("CreateWindowExW: {e}"))?;
 
-            build_controls(hwnd, &host);
-            refresh_status();
+            // Square corners on Windows 11 (design system: radius 0).
+            let corner = DWMWCP_DONOTROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &corner as *const u32 as *const c_void,
+                std::mem::size_of::<u32>() as u32,
+            );
+
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let scale = dpi as f32 / 96.0;
+            let dark = system_prefers_dark();
+            let pal = if dark { Pal::dark() } else { Pal::light() };
+            let fonts = make_fonts(scale);
+            let font_dc = GetDC(None);
+            let edit_brush = CreateSolidBrush(pal.field_bg);
+
+            // The one native child: the password field (masked EDIT, no border;
+            // the card paints the input frame around it).
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::w!("EDIT"),
+                PCWSTR::null(),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | (ES_PASSWORD | ES_AUTOHSCROLL) as u32),
+                0,
+                0,
+                10,
+                10,
+                Some(hwnd),
+                Some(HMENU(ID_PW_EDIT as *mut c_void)),
+                None,
+                None,
+            )
+            .map_err(|e| format!("CreateWindowExW(EDIT): {e}"))?;
+            SendMessageW(
+                edit,
+                WM_SETFONT,
+                Some(WPARAM(fonts[F_SMALL].0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let margins = (scale * 8.0).round() as isize;
+            SendMessageW(
+                edit,
+                EM_SETMARGINS,
+                Some(WPARAM(EC_BOTH_MARGINS)),
+                Some(LPARAM(margins | (margins << 16))),
+            );
+            let cue = wide("Password baru…");
+            SendMessageW(
+                edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
+
+            let autostart = autostart::is_enabled();
+            UI.with(|c| {
+                *c.borrow_mut() = Some(Ui {
+                    hwnd,
+                    scale,
+                    pal,
+                    fonts,
+                    font_dc,
+                    edit,
+                    edit_brush,
+                    hover: Elem::None,
+                    pressed: Elem::None,
+                    tracking: false,
+                    pw_error: false,
+                    save_error: false,
+                    copied_until: None,
+                    autostart,
+                    last_busy: host.is_busy(),
+                    last_has_pw: host.has_password(),
+                    quitting: false,
+                });
+            });
+
+            // Size and centre the window on the primary work area.
+            let (win_w, win_h) = UI.with(|c| {
+                let b = c.borrow();
+                let ui = b.as_ref().expect("ui installed above");
+                let w = ui.p(460.0);
+                let l = ui.layout(w);
+                (w, l.total_h)
+            });
+            let mut work = RECT::default();
+            let _ = SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some(&mut work as *mut RECT as *mut c_void),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+            let x = work.left + ((work.right - work.left) - win_w) / 2;
+            let y = work.top + ((work.bottom - work.top) - win_h) / 2;
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                win_w,
+                win_h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            place_edit(hwnd);
+
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), TIMER_STATUS, 500, None);
             add_tray(hwnd, &format!("Wekanz Deskmate — ID {}", host.id()));
             let visible = IsWindowVisible(hwnd).as_bool();
             log::info!(
-                "host window created: hwnd {:#x} visible={visible}",
-                hwnd.0 as usize
+                "host window created: hwnd {:#x} visible={visible} dpi={dpi} theme={}",
+                hwnd.0 as usize,
+                if dark { "dark" } else { "light" }
             );
             let _ = ready.send(Ok(()));
 
@@ -215,152 +1852,25 @@ mod win_ui {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn child(
-        parent: HWND,
-        class: &str,
-        text: &str,
-        style: u32,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        id: usize,
-    ) -> HWND {
-        let class_w = wide(class);
-        let text_w = wide(text);
+    /// Keep the EDIT inside the input frame drawn by `paint`.
+    fn place_edit(hwnd: HWND) {
+        let mut rc = RECT::default();
+        // SAFETY: live window handle and rect.
         unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                pcwstr(&class_w),
-                pcwstr(&text_w),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | style),
-                x,
-                y,
-                w,
-                h,
-                Some(parent),
-                Some(HMENU(id as *mut core::ffi::c_void)),
-                None,
-                None,
-            )
-            .unwrap_or_default()
+            let _ = GetClientRect(hwnd, &mut rc);
         }
-    }
-
-    unsafe fn build_controls(hwnd: HWND, host: &Host) {
-        let id_text = format!("ID: {}", host.id());
-        unsafe { child(hwnd, "STATIC", &id_text, 0, 16, 16, 420, 24, ID_ID_LABEL) };
-        let status = unsafe { child(hwnd, "STATIC", "", 0, 16, 44, 420, 24, ID_STATUS) };
-        let pw_edit = unsafe {
-            child(
-                hwnd,
-                "EDIT",
-                "",
-                (ES_PASSWORD | ES_AUTOHSCROLL) as u32 | WS_BORDER.0,
-                16,
-                84,
-                240,
-                24,
-                ID_PW_EDIT,
-            )
-        };
-        unsafe {
-            child(
-                hwnd,
-                "BUTTON",
-                "Simpan Password",
-                BS_PUSHBUTTON as u32,
-                264,
-                84,
-                160,
-                24,
-                ID_SAVE_PW,
-            )
-        };
-        unsafe {
-            child(
-                hwnd,
-                "BUTTON",
-                "Stop Sesi",
-                BS_PUSHBUTTON as u32,
-                16,
-                124,
-                130,
-                28,
-                ID_STOP,
-            )
-        };
-        let autostart = unsafe {
-            child(
-                hwnd,
-                "BUTTON",
-                "Mulai dengan Windows",
-                BS_AUTOCHECKBOX as u32,
-                160,
-                124,
-                190,
-                28,
-                ID_AUTOSTART,
-            )
-        };
-        unsafe {
-            child(
-                hwnd,
-                "BUTTON",
-                "Keluar",
-                BS_PUSHBUTTON as u32,
-                356,
-                124,
-                70,
-                28,
-                ID_QUIT,
-            )
-        };
-
-        // Checkbox reflects the registry.
-        let checked = if autostart::is_enabled() {
-            BST_CHECKED
-        } else {
-            0
-        };
-        unsafe {
-            SendMessageW(
-                autostart,
-                BM_SETCHECK,
-                Some(WPARAM(checked)),
-                Some(LPARAM(0)),
-            )
-        };
-
-        CONTROLS.with(|c| {
-            c.set(Controls {
-                status: status.0 as isize,
-                pw_edit: pw_edit.0 as isize,
-                autostart: autostart.0 as isize,
-            })
+        let w = rc.right.max(1);
+        let placed = UI.with(|c| {
+            let b = c.borrow();
+            let ui = b.as_ref()?;
+            let l = ui.layout(w);
+            Some((ui.edit, l.pw_edit))
         });
-    }
-
-    fn refresh_status() {
-        let Some(host) = HOST.get() else {
-            return;
-        };
-        let controls = CONTROLS.with(|c| c.get());
-        let status_text = if host.is_busy() {
-            "● Sesi aktif".to_owned()
-        } else {
-            "○ Siap".to_owned()
-        };
-        let password_text = if host.has_password() {
-            "password tersimpan".to_owned()
-        } else {
-            "password BELUM di-set".to_owned()
-        };
-        let line = format!("{status_text} · {password_text}");
-        let line_w = wide(&line);
-        unsafe {
-            let _ = SetWindowTextW(hwnd_of(controls.status), pcwstr(&line_w));
+        if let Some((edit, r)) = placed {
+            // SAFETY: live handles; moving a child inside its parent.
+            unsafe {
+                let _ = MoveWindow(edit, r.x, r.y, r.w.max(1), r.h.max(1), true);
+            }
         }
     }
 
@@ -397,44 +1907,141 @@ mod win_ui {
         }
     }
 
-    fn save_password() {
+    // ------------------------------------------------------------- actions
+
+    fn save_password(hwnd: HWND) {
         let Some(host) = HOST.get() else {
             return;
         };
-        let controls = CONTROLS.with(|c| c.get());
+        let edit = UI.with(|c| c.borrow().as_ref().map(|u| u.edit));
+        let Some(edit) = edit else { return };
         let mut buf = [0u16; 256];
-        // SAFETY: `buf` is a live buffer and the handle is a live EDIT control.
-        let len = unsafe { GetWindowTextW(hwnd_of(controls.pw_edit), &mut buf) };
+        // SAFETY: live EDIT handle; `buf` is a live buffer.
+        let len = unsafe { GetWindowTextW(edit, &mut buf) };
         let text = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
-        if text.is_empty() {
+        let ok = if text.is_empty() {
             log::warn!("password field empty: nothing saved");
-            return;
-        }
-        match host.store().set(&text) {
-            Ok(()) => {
-                log::info!("password saved via the window");
-                let clear = wide("");
-                // SAFETY: live EDIT control handle, empty wide string.
-                unsafe {
-                    let _ = SetWindowTextW(hwnd_of(controls.pw_edit), pcwstr(&clear));
+            false
+        } else {
+            match host.store().set(&text) {
+                Ok(()) => {
+                    log::info!("password saved via the window");
+                    // SAFETY: live EDIT handle, empty wide string.
+                    unsafe {
+                        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
+                            edit,
+                            windows::core::w!(""),
+                        );
+                    }
+                    true
                 }
-                refresh_status();
+                Err(e) => {
+                    log::error!("could not save the password: {e}");
+                    false
+                }
             }
-            Err(e) => log::error!("could not save the password: {e}"),
+        };
+        UI.with(|c| {
+            if let Some(ui) = c.borrow_mut().as_mut() {
+                if text.is_empty() {
+                    ui.pw_error = true;
+                    ui.save_error = false;
+                } else if ok {
+                    ui.pw_error = false;
+                    ui.save_error = false;
+                    ui.last_has_pw = true;
+                } else {
+                    ui.pw_error = false;
+                    ui.save_error = true;
+                }
+            }
+        });
+        invalidate(hwnd);
+    }
+
+    fn toggle_autostart(hwnd: HWND) {
+        let next = UI
+            .with(|c| c.borrow().as_ref().map(|u| !u.autostart))
+            .unwrap_or(false);
+        match autostart::set_enabled(next) {
+            Ok(()) => {
+                log::info!("autostart {}", if next { "enabled" } else { "disabled" });
+                UI.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        ui.autostart = next;
+                    }
+                });
+            }
+            Err(e) => log::error!("autostart change failed: {e}"),
+        }
+        invalidate(hwnd);
+    }
+
+    fn request_quit(hwnd: HWND) {
+        if let Some(host) = HOST.get() {
+            host.quit_handle().store(true, Ordering::SeqCst);
+            host.stop_handle().store(true, Ordering::SeqCst);
+        }
+        UI.with(|c| {
+            if let Some(ui) = c.borrow_mut().as_mut() {
+                ui.quitting = true;
+            }
+        });
+        // SAFETY: live window handle; triggers WM_DESTROY.
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
     }
 
-    fn toggle_autostart() {
-        let controls = CONTROLS.with(|c| c.get());
-        // SAFETY: live checkbox handle; BM_GETCHECK takes no pointers.
-        let checked = unsafe {
-            SendMessageW(hwnd_of(controls.autostart), BM_GETCHECK, None, None).0 as usize
-        } == BST_CHECKED;
-        match autostart::set_enabled(checked) {
-            Ok(()) => log::info!("autostart {}", if checked { "enabled" } else { "disabled" }),
-            Err(e) => log::error!("autostart change failed: {e}"),
+    fn activate_elem(hwnd: HWND, elem: Elem) {
+        match elem {
+            Elem::Copy => {
+                let id = HOST.get().map(|h| h.id()).unwrap_or_default();
+                if copy_to_clipboard(hwnd, &id) {
+                    UI.with(|c| {
+                        if let Some(ui) = c.borrow_mut().as_mut() {
+                            ui.copied_until = Some(Instant::now() + Duration::from_millis(1500));
+                        }
+                    });
+                    invalidate(hwnd);
+                } else {
+                    log::warn!("could not copy the ID to the clipboard");
+                }
+            }
+            Elem::Save => save_password(hwnd),
+            Elem::Stop => {
+                if let Some(host) = HOST.get() {
+                    host.stop_handle().store(true, Ordering::SeqCst);
+                }
+            }
+            Elem::Autostart => toggle_autostart(hwnd),
+            Elem::Quit => request_quit(hwnd),
+            Elem::Min => {
+                // SAFETY: live window handle.
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_MINIMIZE);
+                }
+            }
+            Elem::Max => {
+                // SAFETY: live window handle.
+                unsafe {
+                    let maximized = IsZoomed(hwnd).as_bool();
+                    let _ = ShowWindow(hwnd, if maximized { SW_RESTORE } else { SW_MAXIMIZE });
+                }
+            }
+            Elem::Close => {
+                // Close hides to the tray: a remote host should keep serving.
+                // "Keluar" is the way out that stops the host.
+                // SAFETY: live window handle.
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            Elem::None => {}
         }
     }
+
+    // ------------------------------------------------------------ wndproc
 
     unsafe extern "system" fn main_wndproc(
         hwnd: HWND,
@@ -443,56 +2050,454 @@ mod win_ui {
         lparam: LPARAM,
     ) -> LRESULT {
         match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                // SAFETY: BeginPaint/EndPaint bracket this arm on a live hwnd.
+                let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                let mut rc = RECT::default();
+                // SAFETY: live handle, live rect.
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rc);
+                }
+                let (w, h) = (rc.right.max(1), rc.bottom.max(1));
+                let painted = UI.with(|c| {
+                    let b = c.borrow();
+                    if let Some(ui) = b.as_ref() {
+                        ui.paint(hdc, w, h);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !painted {
+                    // SAFETY: plain background fill of the invalidated rect.
+                    unsafe {
+                        let _ = FillRect(hdc, &ps.rcPaint, CreateSolidBrush(COLORREF(0)));
+                    }
+                }
+                // SAFETY: matches BeginPaint above.
+                unsafe {
+                    let _ = EndPaint(hwnd, &ps);
+                }
+                LRESULT(0)
+            }
+            WM_SIZE => {
+                place_edit(hwnd);
+                invalidate(hwnd);
+                LRESULT(0)
+            }
+            WM_DPICHANGED => {
+                let dpi = ((wparam.0 & 0xFFFF) as u32).max(96);
+                let suggested = lparam.0 as *const RECT;
+                UI.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut() {
+                        let old = ui.fonts;
+                        ui.scale = dpi as f32 / 96.0;
+                        ui.fonts = make_fonts(ui.scale);
+                        delete_fonts(&old);
+                        let edit = ui.edit;
+                        let font = ui.fonts[F_SMALL];
+                        let scale = ui.scale;
+                        // SAFETY: live EDIT handle; WM_SETFONT takes a plain handle.
+                        unsafe {
+                            SendMessageW(
+                                edit,
+                                WM_SETFONT,
+                                Some(WPARAM(font.0 as usize)),
+                                Some(LPARAM(1)),
+                            );
+                            let margins = (scale * 8.0).round() as isize;
+                            SendMessageW(
+                                edit,
+                                EM_SETMARGINS,
+                                Some(WPARAM(EC_BOTH_MARGINS)),
+                                Some(LPARAM(margins | (margins << 16))),
+                            );
+                        }
+                    }
+                });
+                if !suggested.is_null() {
+                    // SAFETY: Windows hands us a live RECT during WM_DPICHANGED.
+                    let r = unsafe { *suggested };
+                    // SAFETY: live hwnd; moving to the suggested rect.
+                    unsafe {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            None,
+                            r.left,
+                            r.top,
+                            r.right - r.left,
+                            r.bottom - r.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                }
+                place_edit(hwnd);
+                invalidate(hwnd);
+                LRESULT(0)
+            }
+            WM_NCCALCSIZE => {
+                if wparam.0 == 0 {
+                    // SAFETY: default handling with live arguments.
+                    return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+                }
+                let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+                if params.is_null() {
+                    return LRESULT(0);
+                }
+                // SAFETY: Windows passes a valid NCCALCSIZE_PARAMS for wParam=TRUE.
+                let params = unsafe { &mut *params };
+                // SAFETY: plain query of the window's zoom state.
+                if unsafe { IsZoomed(hwnd) }.as_bool() {
+                    let pad =
+                        |v: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX| -> i32 {
+                            // SAFETY: GetSystemMetrics takes an index and no pointers.
+                            unsafe {
+                                windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(v)
+                                    + windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+                                        windows::Win32::UI::WindowsAndMessaging::SM_CXPADDEDBORDER,
+                                    )
+                            }
+                        };
+                    let fx = pad(windows::Win32::UI::WindowsAndMessaging::SM_CXFRAME);
+                    let fy = pad(windows::Win32::UI::WindowsAndMessaging::SM_CYFRAME);
+                    params.rgrc[0].left += fx;
+                    params.rgrc[0].right -= fx;
+                    params.rgrc[0].top += fy;
+                    params.rgrc[0].bottom -= fy;
+                }
+                LRESULT(0)
+            }
+            WM_NCHITTEST => {
+                let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+                let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut pt = windows::Win32::Foundation::POINT { x: sx, y: sy };
+                // SAFETY: live hwnd; POINT is a live local.
+                unsafe {
+                    let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                }
+                let mut rc = RECT::default();
+                // SAFETY: live hwnd, live rect.
+                unsafe {
+                    let _ = GetClientRect(hwnd, &mut rc);
+                }
+                let (cw, ch) = (rc.right, rc.bottom);
+                let maximized = UI.with(|c| {
+                    c.borrow().as_ref().is_some_and(|_ui| {
+                        // SAFETY: live hwnd.
+                        unsafe { IsZoomed(hwnd) }.as_bool()
+                    })
+                });
+                let scale = UI
+                    .with(|c| c.borrow().as_ref().map(|u| u.scale))
+                    .unwrap_or(1.0);
+                let border = (6.0 * scale).round().max(1.0) as i32;
+                if !maximized {
+                    let top = pt.y < border;
+                    let bottom = pt.y >= ch - border;
+                    let left = pt.x < border;
+                    let right = pt.x >= cw - border;
+                    if top && left {
+                        return LRESULT(HTTOPLEFT as isize);
+                    }
+                    if top && right {
+                        return LRESULT(HTTOPRIGHT as isize);
+                    }
+                    if bottom && left {
+                        return LRESULT(HTBOTTOMLEFT as isize);
+                    }
+                    if bottom && right {
+                        return LRESULT(HTBOTTOMRIGHT as isize);
+                    }
+                    if top {
+                        return LRESULT(HTTOP as isize);
+                    }
+                    if bottom {
+                        return LRESULT(HTBOTTOM as isize);
+                    }
+                    if left {
+                        return LRESULT(HTLEFT as isize);
+                    }
+                    if right {
+                        return LRESULT(HTRIGHT as isize);
+                    }
+                }
+                // The Titlebar drags the window except over its buttons.
+                let tb_bottom = (36.0 * scale).round() as i32;
+                if pt.y < tb_bottom {
+                    let btn_x = cw - (120.0 * scale).round() as i32;
+                    if pt.x < btn_x {
+                        return LRESULT(HTCAPTION as isize);
+                    }
+                }
+                LRESULT(HTCLIENT as isize)
+            }
+            WM_SETCURSOR => {
+                let hit = (lparam.0 & 0xFFFF) as u32;
+                if hit == HTCLIENT {
+                    let handle = (wparam.0 & 0xFFFF) as isize;
+                    // Only the parent's own client area: the EDIT child keeps
+                    // its own I-beam cursor.
+                    if handle == hwnd.0 as isize {
+                        let mut pt = windows::Win32::Foundation::POINT::default();
+                        // SAFETY: live locals.
+                        unsafe {
+                            let _ = GetCursorPos(&mut pt);
+                            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                        }
+                        let elem = UI.with(|c| {
+                            let b = c.borrow();
+                            b.as_ref().map(|ui| {
+                                let mut rc = RECT::default();
+                                // SAFETY: live hwnd, live rect.
+                                unsafe {
+                                    let _ = GetClientRect(hwnd, &mut rc);
+                                }
+                                let l = ui.layout(rc.right.max(1));
+                                ui.elem_at(&l, pt.x, pt.y)
+                            })
+                        });
+                        // SAFETY: LoadCursorW returns a shared cursor handle.
+                        unsafe {
+                            let cur = if elem.unwrap_or(Elem::None) != Elem::None {
+                                LoadCursorW(None, IDC_HAND)
+                            } else {
+                                LoadCursorW(None, IDC_ARROW)
+                            };
+                            SetCursor(cur.ok());
+                        }
+                        return LRESULT(1);
+                    }
+                }
+                // SAFETY: default handling (resize arrows, caption cursor).
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+            WM_MOUSEMOVE => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let changed = UI.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ui) = b.as_mut() else { return false };
+                    let mut rc = RECT::default();
+                    // SAFETY: live hwnd, live rect.
+                    unsafe {
+                        let _ = GetClientRect(hwnd, &mut rc);
+                    }
+                    let l = ui.layout(rc.right.max(1));
+                    let elem = ui.elem_at(&l, x, y);
+                    let changed = elem != ui.hover;
+                    ui.hover = elem;
+                    if !ui.tracking {
+                        ui.tracking = true;
+                        let mut tme = TRACKMOUSEEVENT {
+                            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                            dwFlags: TME_LEAVE,
+                            hwndTrack: hwnd,
+                            dwHoverTime: 0,
+                        };
+                        // SAFETY: live track struct for the call.
+                        unsafe {
+                            let _ = TrackMouseEvent(&mut tme);
+                        }
+                    }
+                    changed
+                });
+                if changed {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                let changed = UI.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ui) = b.as_mut() else { return false };
+                    ui.tracking = false;
+                    let changed = ui.hover != Elem::None;
+                    ui.hover = Elem::None;
+                    changed
+                });
+                if changed {
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let elem = UI.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ui) = b.as_mut() else {
+                        return Elem::None;
+                    };
+                    let mut rc = RECT::default();
+                    // SAFETY: live hwnd, live rect.
+                    unsafe {
+                        let _ = GetClientRect(hwnd, &mut rc);
+                    }
+                    let l = ui.layout(rc.right.max(1));
+                    let e = ui.elem_at(&l, x, y);
+                    ui.pressed = e;
+                    e
+                });
+                if elem != Elem::None {
+                    // SAFETY: live hwnd; capture routes the release to us.
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                    invalidate(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let elem = UI.with(|c| {
+                    let mut b = c.borrow_mut();
+                    let Some(ui) = b.as_mut() else {
+                        return Elem::None;
+                    };
+                    let pressed = ui.pressed;
+                    ui.pressed = Elem::None;
+                    if pressed == Elem::None {
+                        return Elem::None;
+                    }
+                    let mut rc = RECT::default();
+                    // SAFETY: live hwnd, live rect.
+                    unsafe {
+                        let _ = GetClientRect(hwnd, &mut rc);
+                    }
+                    let l = ui.layout(rc.right.max(1));
+                    if ui.elem_at(&l, x, y) == pressed {
+                        pressed
+                    } else {
+                        Elem::None
+                    }
+                });
+                // SAFETY: matching SetCapture; no-op when nothing was captured.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                invalidate(hwnd);
+                if elem != Elem::None {
+                    activate_elem(hwnd, elem);
+                }
+                LRESULT(0)
+            }
             WM_COMMAND => {
                 let id = wparam.0 & 0xFFFF;
                 let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
-                if code == BN_CLICKED {
-                    match id {
-                        ID_SAVE_PW => save_password(),
-                        ID_STOP => {
-                            if let Some(host) = HOST.get() {
-                                host.stop_handle().store(true, Ordering::SeqCst);
+                if id == ID_PW_EDIT {
+                    if code == EN_CHANGE {
+                        let had_error = UI.with(|c| {
+                            if let Some(ui) = c.borrow_mut().as_mut() {
+                                if ui.pw_error || ui.save_error {
+                                    ui.pw_error = false;
+                                    ui.save_error = false;
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
                             }
+                        });
+                        if had_error {
+                            invalidate(hwnd);
                         }
-                        ID_AUTOSTART => toggle_autostart(),
-                        ID_QUIT => {
-                            if let Some(host) = HOST.get() {
-                                host.quit_handle().store(true, Ordering::SeqCst);
-                                host.stop_handle().store(true, Ordering::SeqCst);
-                            }
-                            // SAFETY: live window handle; triggers WM_DESTROY.
-                            let _ = unsafe { DestroyWindow(hwnd) };
-                        }
-                        _ => {}
+                    } else if code == EN_SETFOCUS || code == EN_KILLFOCUS {
+                        invalidate(hwnd);
                     }
                 }
                 LRESULT(0)
+            }
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wparam.0 as *mut c_void);
+                let brush = UI.with(|c| {
+                    let b = c.borrow();
+                    let Some(ui) = b.as_ref() else {
+                        return HBRUSH::default();
+                    };
+                    // SAFETY: `hdc` is the EDIT's HDC handed to us by Windows.
+                    unsafe {
+                        SetTextColor(hdc, ui.pal.fg);
+                        SetBkColor(hdc, ui.pal.field_bg);
+                    }
+                    ui.edit_brush
+                });
+                LRESULT(brush.0 as isize)
             }
             WM_TIMER => {
                 if wparam.0 == TIMER_STATUS {
-                    // A quit set from outside the window (serve() returned, a
-                    // test set the flag) must close the window too.
-                    if HOST
+                    let quit = HOST
                         .get()
-                        .is_some_and(|h| h.quit_handle().load(Ordering::SeqCst))
-                    {
+                        .is_some_and(|h| h.quit_handle().load(Ordering::SeqCst));
+                    if quit {
                         // SAFETY: live window handle; triggers WM_DESTROY.
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        unsafe {
+                            let _ = DestroyWindow(hwnd);
+                        }
                     } else {
-                        refresh_status();
+                        let dirty = UI.with(|c| {
+                            let mut b = c.borrow_mut();
+                            let Some(ui) = b.as_mut() else { return false };
+                            let busy = HOST.get().is_some_and(|h| h.is_busy());
+                            let has_pw = HOST.get().is_some_and(|h| h.has_password());
+                            let mut dirty = false;
+                            if ui.last_busy != busy {
+                                ui.last_busy = busy;
+                                dirty = true;
+                            }
+                            if ui.last_has_pw != has_pw {
+                                ui.last_has_pw = has_pw;
+                                dirty = true;
+                            }
+                            if let Some(t) = ui.copied_until
+                                && Instant::now() >= t
+                            {
+                                ui.copied_until = None;
+                                dirty = true;
+                            }
+                            dirty
+                        });
+                        if dirty {
+                            invalidate(hwnd);
+                        }
                     }
                 }
                 LRESULT(0)
             }
-            WM_TRAY => {
-                // Double click → bring the window back to the front.
-                let event = (lparam.0 & 0xFFFF) as u32;
-                if event == 0x0203 {
-                    // SAFETY: live handle; showing a window is always safe.
-                    unsafe {
-                        let _ = ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_SHOW);
-                        let _ = SetForegroundWindow(hwnd);
+            WM_TRAY | WM_RESTORE => {
+                if msg == WM_RESTORE || (lparam.0 & 0xFFFF) as u32 == 0x0203 {
+                    show_window(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_SETTINGCHANGE => {
+                // Follow the Windows app theme (light/dark) live.
+                let dark = system_prefers_dark();
+                UI.with(|c| {
+                    if let Some(ui) = c.borrow_mut().as_mut()
+                        && ui.pal.dark != dark
+                    {
+                        ui.pal = if dark { Pal::dark() } else { Pal::light() };
+                        let old = ui.edit_brush;
+                        // SAFETY: old brush no longer used after the swap.
+                        ui.edit_brush = unsafe { CreateSolidBrush(ui.pal.field_bg) };
+                        // SAFETY: deleting the brush we just replaced.
+                        unsafe {
+                            let _ = DeleteObject(HGDIOBJ(old.0));
+                        }
                     }
+                });
+                invalidate(hwnd);
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                // Close hides to the tray; "Keluar" quits for real.
+                // SAFETY: live window handle.
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
                 }
                 LRESULT(0)
             }
@@ -502,11 +2507,14 @@ mod win_ui {
                 unsafe { PostQuitMessage(0) };
                 LRESULT(0)
             }
-            _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            _ => {
+                // SAFETY: live arguments, default dispatch.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
     }
 
-    // ---------------------------------------------------------------- consent
+    // ------------------------------------------------------------- consent
 
     /// A `ConsentPrompt` backed by a small modal window: two buttons, and a
     /// timer that denies on its own after the budget (30 s, H-4).
@@ -518,8 +2526,44 @@ mod win_ui {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn child(
+        parent: HWND,
+        class: &str,
+        text: &str,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        id: usize,
+    ) -> HWND {
+        let class_w = wide(class);
+        let text_w = wide(text);
+        // SAFETY: live strings and parent handle; returns the child or null.
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                pcwstr(&class_w),
+                pcwstr(&text_w),
+                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | style),
+                x,
+                y,
+                w,
+                h,
+                Some(parent),
+                Some(HMENU(id as *mut c_void)),
+                None,
+                None,
+            )
+            .unwrap_or_default()
+        }
+    }
+
     fn ask_window(viewer_id: &str, timeout: Duration) -> bool {
         CONSENT_DECISION.store(0, Ordering::SeqCst);
+        // SAFETY: the dialog is created, pumped and destroyed inside this
+        // function on the calling thread.
         unsafe {
             let Ok(module) = GetModuleHandleW(None) else {
                 return false;
@@ -532,7 +2576,9 @@ mod win_ui {
                 hInstance: instance,
                 hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as usize as *mut core::ffi::c_void),
+                hbrBackground: HBRUSH(
+                    (windows::Win32::Graphics::Gdi::COLOR_WINDOW.0 + 1) as usize as *mut c_void,
+                ),
                 lpszClassName: pcwstr(&class_name),
                 ..Default::default()
             };
@@ -543,7 +2589,7 @@ mod win_ui {
                 WINDOW_EX_STYLE(0),
                 pcwstr(&class_name),
                 pcwstr(&title),
-                WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                 200,
                 200,
                 440,
@@ -590,7 +2636,6 @@ mod win_ui {
                 ID_CONSENT_DENY,
             );
 
-            // Auto-deny when the budget runs out.
             SetTimer(Some(hwnd), CONSENT_TIMER, timeout.as_millis() as u32, None);
             let _ = SetForegroundWindow(hwnd);
 
@@ -616,11 +2661,16 @@ mod win_ui {
                     ID_CONSENT_ACCEPT => {
                         CONSENT_DECISION.store(1, Ordering::SeqCst);
                         // SAFETY: live dialog window handle.
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        unsafe {
+                            let _ = DestroyWindow(hwnd);
+                        }
                     }
                     ID_CONSENT_DENY => {
                         CONSENT_DECISION.store(2, Ordering::SeqCst);
-                        let _ = unsafe { DestroyWindow(hwnd) };
+                        // SAFETY: live dialog window handle.
+                        unsafe {
+                            let _ = DestroyWindow(hwnd);
+                        }
                     }
                     _ => {}
                 }
@@ -631,7 +2681,9 @@ mod win_ui {
                     // Timed out: deny (H-4: dialog consent habis waktu = tolak).
                     CONSENT_DECISION.store(2, Ordering::SeqCst);
                     // SAFETY: live dialog window handle.
-                    let _ = unsafe { DestroyWindow(hwnd) };
+                    unsafe {
+                        let _ = DestroyWindow(hwnd);
+                    }
                 }
                 LRESULT(0)
             }

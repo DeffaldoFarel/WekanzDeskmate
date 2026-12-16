@@ -6,6 +6,8 @@
 //! * `--id`, `--set-password`, `--clear-password`, `--version`, `--help` → one
 //!   shot commands.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +26,14 @@ use deskmate_host::{
 };
 
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // A GUI-subsystem exe owns no console. CLI runs (any argument: --headless,
+    // --id, --set-password, ...) borrow the terminal they were started from.
+    #[cfg(windows)]
+    if !args.is_empty() {
+        attach_parent_console();
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match run(&args) {
         Ok(()) => {}
         Err(e) => {
@@ -243,12 +251,26 @@ fn claim_single_instance() -> bool {
     }
 }
 
+/// GUI-subsystem builds have no console; a CLI run borrows its terminal's.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+
+    // SAFETY: plain console attach; no pointers, a missing parent is ignored.
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
     // A second windowed host would park a second relay connection for the same
     // ID and the two copies steal each other's bridges (F2-13). One copy only.
     #[cfg(windows)]
     if windowed && !claim_single_instance() {
-        eprintln!("Wekanz Deskmate host sudah berjalan — cek ikonnya di system tray.");
+        // A second launch brings the running window to the front (U-1).
+        if !deskmate_host::ui::signal_existing_window() {
+            eprintln!("Wekanz Deskmate host sudah berjalan — cek ikonnya di system tray.");
+        }
         return Ok(());
     }
     let _ = windowed;

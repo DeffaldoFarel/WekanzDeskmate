@@ -1,0 +1,48 @@
+# U-1 — Bukti jendela host (Wekanz Design System), 2026-12-16
+
+## Build & tes
+
+- `cargo fmt --all -- --check` → bersih.
+- `cargo clippy --workspace --all-targets -- -D warnings` → bersih.
+- `cargo test -p deskmate-host` → 12 + 14 + 2 passed (lib, session, ui_smoke).
+- Build release dengan default server ter-bake:
+  `DESKMATE_DEFAULT_SERVER=43.129.52.52 DESKMATE_DEFAULT_RELAY_PORT=21117
+  DESKMATE_DEFAULT_SERVER_PUBKEY=c389…b1d1b13` → `dist/deskmate-host.exe`
+  (4.2 MB, 21:15 WIB), tanpa jendela konsol saat dijalankan dari Explorer.
+
+## Tampilan (tangkapan layar)
+
+- Tema **gelap** (tema Windows Kak): Titlebar "Wekanz Deskmate · Host · v0.1.0"
+  + tombol — □ ✕; Stat "ID perangkat / 104678989 / Salin"; kartu Password
+  (badge "Tersimpan"), kartu Sesi (badge "Siaga", "Menunggu koneksi dari
+  Android.", "Stop Sesi" redup), kartu Host (checkbox "Mulai dengan Windows",
+  "Keluar"), StatusBar "Siap · menunggu koneksi" + "Sesi 0".
+- Tema **terang** (dijalankan dengan `DESKMATE_THEME=light`): warna sesuai
+  token terang (bg putih, tombol "Simpan" hitam, "Stop Sesi" pink redup).
+- DPI jendela = 96 (monitor utama 2560×1440 @100%, sekunder portrait
+  1440×2560 @100%).
+- Catatan: percobaan pertama font Medium/SemiBold di-request via
+  `CreateFontW("Inter", FW_MEDIUM/FW_SEMIBOLD)` → GDI memilih glyph rusak
+  (angka/huruf tampak simbol). Diperbaiki ke nama keluarga GDI legacy
+  `"Inter Medium"` / `"Inter SemiBold"` dengan `FW_NORMAL`; sesudahnya semua
+  teks terbaca bersih.
+
+## Uji interaksi (PostMessage WM_LBUTTONDOWN/UP, koordinat klien)
+
+| Uji | Harapan | Hasil |
+|---|---|---|
+| Klik **Salin** (406,106) | clipboard = ID | `Get-Clipboard` → `104678989` ✅ |
+| Klik **Simpan** dengan kolom kosong (393,228) | border input destructive + "Password tidak boleh kosong." | ✅ (terlihat di tangkapan layar) |
+| `WM_SETTEXT` ke EDIT (EN_CHANGE) | error hilang, hint kembali "Password tersimpan." | ✅, teks jadi titik-titik (masked) |
+| Klik checkbox (44,493) | nilai Run muncul | `HKCU\…\Run\WekanzDeskmate = "E:\MyApps\WekanzDeskmate\dist\deskmate-host.exe"` ✅ |
+| Klik checkbox lagi | nilai Run dihapus | `RUN removed` ✅ (kembali ke setelan awal Kak) |
+| Klik minimize (360,18) | jendela minimize | `iconic=True` ✅; restore → `1050,375,1510,1017` ✅ |
+| Klik maximize (400,18) | jendela maximize | rect `-7,-7,2567,1447` (klien = work area) ✅; restore ✅ |
+| Klik **Keluar** (394,564) | proses keluar | proses `deskmate-host` hilang ✅ |
+| Klik ✕ (438,18) | sembunyi ke tray, proses hidup | `visible=False`, pid tetap ✅ |
+| Jalankan exe lagi saat tersembunyi | jendela yang sama muncul (tanpa proses baru) | `visible=True`, pid & hwnd sama ✅ |
+| StatusBar | "Sesi 0" saat tidak ada sesi | ✅ |
+
+Cleanup: skrip uji `E:\tmp\wz*.ps1` dihapus; folder `sketches/` (mockup HTML
+pra-design-system) dihapus; autostart dikembalikan OFF seperti semula; host
+dijalankan normal kembali (window 1050,375, tema gelap, ID 104678989).
