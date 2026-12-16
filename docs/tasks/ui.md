@@ -26,3 +26,12 @@
 Catatan bukti: pengujian interaksi memakai `PostMessage` WM_LBUTTONDOWN/UP ke
 HWND (klik window-relatif) — alat capture desktop sempat memindahkan/menimkan
 jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
+
+# H-10 — Indikator "sedang dikendalikan"
+
+**Status: selesai (2026-12-16).** Bukti: `docs/test-evidence/h-10-indicator.txt`.
+
+- [x] `indicator.rs` (lintas-platform): state `Ready`/`Controlled`, tooltip, ikon 32×32.
+- [x] Tray: ikon hijau → merah (inti putih) + tooltip saat `is_busy()`; `NIM_MODIFY` tiap tick 500 ms.
+- [x] Test: unit (6) + smoke UI nyata Ready → Controlled → Ready.
+- [ ] Belum: overlay di layar (PRD H-10 menyebut "overlay kecil/tray icon"; tray dipilih).

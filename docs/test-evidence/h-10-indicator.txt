@@ -1,0 +1,14 @@
+H-10 — indikator "sedang dikendalikan" (2026-12-16)
+
+Perilaku: ikon tray hijau (Siaga) saat tidak ada sesi; merah dengan inti putih
++ tooltip "SEDANG DIKENDALIKAN" selama sesi aktif; kembali hijau saat sesi
+selesai. Berubah dalam <= 1 tick timer status (500 ms), juga saat jendela
+disembunyikan di tray.
+
+Bukti (otomatis):
+  indicator::tests (6)           state/tooltip/piksel ikon
+  tests/ui_smoke.rs              jendela + tray nyata: Ready -> Controlled -> Ready
+                                 dengan Host::busy_handle() dibalik
+  cargo test --workspace         hijau
+  cargo clippy ... -D warnings   bersih
+  cargo fmt --all -- --check     bersih

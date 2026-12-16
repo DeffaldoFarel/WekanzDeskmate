@@ -3,6 +3,7 @@
 //! * [`host`] — registration, relay parking, one session at a time, Stop/Quit.
 //! * [`session`] — one viewer's whole life: Noise, SPAKE2, consent, stream, BYE.
 //! * [`rendezvous`] — the host's `REGISTER` + heartbeat.
+//! * [`indicator`] — the "being controlled" tray state, tooltip and icon (H-10).
 //! * [`logbook`] — the session log (never a secret).
 //! * [`ui`] — the Win32 window, tray icon and consent dialog (F1-12b).
 //!
@@ -12,6 +13,7 @@
 pub mod autostart;
 pub mod capture;
 pub mod host;
+pub mod indicator;
 pub mod logbook;
 pub mod rendezvous;
 pub mod session;

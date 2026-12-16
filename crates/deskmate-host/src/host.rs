@@ -166,6 +166,13 @@ impl Host {
         Arc::clone(&self.quit)
     }
 
+    /// The flag behind [`Host::is_busy`]. Sessions set it; the UI tests flip
+    /// it to drive the H-10 indicator without a real viewer.
+    #[doc(hidden)]
+    pub fn busy_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.busy)
+    }
+
     /// Is a session running?
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::SeqCst)

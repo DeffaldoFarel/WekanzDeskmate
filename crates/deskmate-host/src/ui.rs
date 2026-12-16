@@ -16,7 +16,7 @@
 #[cfg(windows)]
 pub use win_ui::WindowConsent;
 #[cfg(windows)]
-pub use win_ui::{run_window_ui, signal_existing_window};
+pub use win_ui::{run_window_ui, signal_existing_window, tray_indicator};
 
 #[cfg(not(windows))]
 pub use stub::{WindowConsent, run_window_ui};
@@ -69,13 +69,13 @@ mod win_ui {
     use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute};
     use windows::Win32::Graphics::Gdi::{
         AddFontResourceExW, BeginPaint, BitBlt, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
-        CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, CreateSolidBrush,
-        DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-        DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW, EndPaint, FF_DONTCARE,
-        FONT_RESOURCE_CHARACTERISTICS, FW_NORMAL, FillRect, GetDC, GetTextExtentPoint32W, HBRUSH,
-        HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
-        PS_SOLID, SRCCOPY, SelectObject, SetBkColor, SetBkMode, SetTextCharacterExtra,
-        SetTextColor, TRANSPARENT,
+        CreateBitmap, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
+        CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+        DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC, DeleteObject, DrawTextW,
+        EndPaint, FF_DONTCARE, FONT_RESOURCE_CHARACTERISTICS, FW_NORMAL, FillRect, GetDC,
+        GetTextExtentPoint32W, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, LineTo, MoveToEx,
+        OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, SRCCOPY, SelectObject, SetBkColor, SetBkMode,
+        SetTextCharacterExtra, SetTextColor, TRANSPARENT,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -90,27 +90,30 @@ mod win_ui {
         GetFocus, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
     };
     use windows::Win32::UI::Shell::{
-        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+        NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+        Shell_NotifyIconW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetCursorPos, GetMessageW, GetWindowTextW,
-        HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
-        HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDI_APPLICATION, IsWindowVisible, IsZoomed,
-        LoadCursorW, LoadIconW, MSG, MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
-        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-        SendMessageW, SetCursor, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-        WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR,
-        WM_SETFONT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_CHILD,
+        BS_PUSHBUTTON, CreateIconIndirect, CreateWindowExW, DefWindowProcW, DestroyIcon,
+        DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GetClientRect, GetCursorPos,
+        GetMessageW, GetWindowTextW, HICON, HMENU, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT,
+        HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, ICONINFO, IDC_ARROW,
+        IDC_HAND, IDI_APPLICATION, IsWindowVisible, IsZoomed, LoadCursorW, LoadIconW, MSG,
+        MoveWindow, NCCALCSIZE_PARAMS, PostMessageW, PostQuitMessage, RegisterClassExW,
+        SPI_GETWORKAREA, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+        SWP_NOACTIVATE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetCursor,
+        SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, SystemParametersInfoW,
+        TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
+        WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+        WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETCURSOR, WM_SETFONT,
+        WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASS_STYLES, WNDCLASSEXW, WS_CHILD,
         WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME, WS_VISIBLE,
     };
     use windows::core::PCWSTR;
 
     use crate::autostart;
     use crate::host::Host;
+    use crate::indicator::{ICON_SIZE, Indicator};
     use crate::session::ConsentPrompt;
 
     // ------------------------------------------------------------------ ids
@@ -1834,7 +1837,7 @@ mod win_ui {
 
             let _ = ShowWindow(hwnd, SW_SHOW);
             SetTimer(Some(hwnd), TIMER_STATUS, 500, None);
-            add_tray(hwnd, &format!("Wekanz Deskmate — ID {}", host.id()));
+            add_tray(hwnd, Indicator::from_busy(host.is_busy()));
             let visible = IsWindowVisible(hwnd).as_bool();
             log::info!(
                 "host window created: hwnd {:#x} visible={visible} dpi={dpi} theme={}",
@@ -1874,7 +1877,63 @@ mod win_ui {
         }
     }
 
-    fn add_tray(hwnd: HWND, tip: &str) -> bool {
+    thread_local! {
+        /// The state the tray currently shows (UI thread only).
+        static TRAY_STATE: std::cell::Cell<Option<Indicator>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Process-wide mirror of [`TRAY_STATE`]: 0 = no tray yet, 1 = ready,
+    /// 2 = controlled. Lets tests (any thread) see what the tray shows.
+    static TRAY_SHOWN: AtomicI32 = AtomicI32::new(0);
+
+    /// What the tray icon currently shows (H-10), or `None` before it exists.
+    pub fn tray_indicator() -> Option<Indicator> {
+        match TRAY_SHOWN.load(Ordering::SeqCst) {
+            1 => Some(Indicator::Ready),
+            2 => Some(Indicator::Controlled),
+            _ => None,
+        }
+    }
+
+    fn set_tray_state(state: Indicator) {
+        TRAY_STATE.with(|s| s.set(Some(state)));
+        TRAY_SHOWN.store(
+            match state {
+                Indicator::Ready => 1,
+                Indicator::Controlled => 2,
+            },
+            Ordering::SeqCst,
+        );
+    }
+
+    /// Build the H-10 tray icon for `state`. The caller owns the handle and
+    /// must `DestroyIcon` it once the shell has copied it.
+    fn make_icon(state: Indicator) -> Option<HICON> {
+        let size = ICON_SIZE as i32;
+        let pixels = state.icon_bgra();
+        // SAFETY: `CreateBitmap` copies `pixels` (32bpp, `size`² of them, which
+        // `icon_bgra` guarantees); the mask is 1bpp and all-zero because the
+        // colour bitmap carries its own alpha. Both bitmaps are deleted below
+        // after `CreateIconIndirect` has copied them.
+        unsafe {
+            let color = CreateBitmap(size, size, 1, 32, Some(pixels.as_ptr().cast::<c_void>()));
+            let mask = CreateBitmap(size, size, 1, 1, None);
+            let info = ICONINFO {
+                fIcon: true.into(),
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: mask,
+                hbmColor: color,
+            };
+            let icon = CreateIconIndirect(&info).ok();
+            let _ = DeleteObject(HGDIOBJ(color.0));
+            let _ = DeleteObject(HGDIOBJ(mask.0));
+            icon
+        }
+    }
+
+    /// Fill a `NOTIFYICONDATAW` for the tray with `state`'s icon and tooltip.
+    fn tray_data(hwnd: HWND, state: Indicator) -> (NOTIFYICONDATAW, Option<HICON>) {
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -1883,15 +1942,53 @@ mod win_ui {
             uCallbackMessage: WM_TRAY,
             ..Default::default()
         };
-        // SAFETY: `LoadIconW` returns an icon handle owned by the system.
-        unsafe {
-            nid.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
-        }
-        for (slot, unit) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+        let made = make_icon(state);
+        nid.hIcon = match made {
+            Some(icon) => icon,
+            // SAFETY: `LoadIconW` returns an icon handle owned by the system.
+            None => unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() },
+        };
+        let id = HOST.get().map(|h| h.id().to_string()).unwrap_or_default();
+        for (slot, unit) in nid.szTip.iter_mut().zip(state.tooltip(&id).encode_utf16()) {
             *slot = unit;
         }
+        (nid, made)
+    }
+
+    fn add_tray(hwnd: HWND, state: Indicator) -> bool {
+        let (nid, icon) = tray_data(hwnd, state);
         // SAFETY: `nid` is a fully initialised local and stays alive for the call.
-        unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() }
+        let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        if let Some(icon) = icon {
+            // SAFETY: the shell copied the icon; we own and free ours.
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
+        set_tray_state(state);
+        ok
+    }
+
+    /// H-10: switch the tray icon + tooltip when the state changes.
+    fn sync_tray(hwnd: HWND, state: Indicator) {
+        if TRAY_STATE.with(|s| s.get()) == Some(state) {
+            return;
+        }
+        let (nid, icon) = tray_data(hwnd, state);
+        // SAFETY: `nid` is a fully initialised local and stays alive for the call.
+        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool() };
+        if let Some(icon) = icon {
+            // SAFETY: the shell copied the icon; we own and free ours.
+            unsafe {
+                let _ = DestroyIcon(icon);
+            }
+        }
+        if ok {
+            set_tray_state(state);
+            log::info!("tray indicator -> {state:?}");
+        } else {
+            log::warn!("tray indicator update failed");
+        }
     }
 
     fn remove_tray(hwnd: HWND) {
@@ -2462,6 +2559,9 @@ mod win_ui {
                         });
                         if dirty {
                             invalidate(hwnd);
+                        }
+                        if let Some(h) = HOST.get() {
+                            sync_tray(hwnd, Indicator::from_busy(h.is_busy()));
                         }
                     }
                 }

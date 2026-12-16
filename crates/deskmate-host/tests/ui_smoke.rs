@@ -14,8 +14,9 @@ use deskmate_core::auth::PasswordStore;
 use deskmate_core::capture::{CaptureError, Frame};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::input::RecordingSink;
+use deskmate_host::indicator::Indicator;
 use deskmate_host::session::FrameSource;
-use deskmate_host::ui::run_window_ui;
+use deskmate_host::ui::{run_window_ui, tray_indicator};
 use deskmate_host::{AlwaysAccept, CaptureFactory, Host, HostConfig, InputFactory, SessionLog};
 
 struct NullCapture;
@@ -27,6 +28,14 @@ impl FrameSource for NullCapture {
 
     fn size(&self) -> (u16, u16) {
         (64, 48)
+    }
+}
+
+/// Poll `cond` for up to 3 s (the UI status timer ticks every 500 ms).
+fn wait_for(cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !cond() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -63,6 +72,17 @@ fn the_host_window_starts_and_closes_when_quit_is_set() {
 
     // Let the message loop run a few ticks (status timer is 500 ms).
     thread::sleep(Duration::from_millis(700));
+
+    // H-10: idle host -> green "ready" tray; a running session -> red
+    // "controlled" tray within a timer tick; back to ready when it ends.
+    assert_eq!(tray_indicator(), Some(Indicator::Ready));
+    let busy = host.busy_handle();
+    busy.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for(|| tray_indicator() == Some(Indicator::Controlled));
+    assert_eq!(tray_indicator(), Some(Indicator::Controlled));
+    busy.store(false, std::sync::atomic::Ordering::SeqCst);
+    wait_for(|| tray_indicator() == Some(Indicator::Ready));
+    assert_eq!(tray_indicator(), Some(Indicator::Ready));
 
     // Quit: the timer tick sees the flag and destroys the window.
     host.quit_handle()
