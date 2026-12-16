@@ -481,12 +481,12 @@ mod windows_hybrid {
                         // would say "nothing changed" forever and the viewer
                         // would stay black. Now and then ask the local capture;
                         // it only yields a frame on the normal desktop.
-                        if self.probe_due() {
-                            if let Ok(frame) = self.local.next_frame() {
-                                self.helper_active = false;
-                                self.bridge.set_active(false);
-                                return Ok(frame);
-                            }
+                        if self.probe_due()
+                            && let Ok(frame) = self.local.next_frame()
+                        {
+                            self.helper_active = false;
+                            self.bridge.set_active(false);
+                            return Ok(frame);
                         }
                         return Err(CaptureError::Timeout);
                     }
