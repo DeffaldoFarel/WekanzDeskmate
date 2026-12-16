@@ -1,0 +1,18 @@
+H-7b — ID viewer yang dicatat = ID terbukti (2026-12-16)
+
+Masalah: HELLO.viewer_id hanya teks klaim. Sesi yang diterima dengan password
+benar tetap dicatat (sessions.log, dialog persetujuan, status) di bawah ID klaim,
+sehingga viewer bisa menyamar sebagai ID lain di log.
+Perbaikan: crates/deskmate-host/src/session.rs — setelah remote_static Noise
+terverifikasi, `*viewer_id = device_id_from_pubkey(hello.viewer_pubkey)` untuk
+semua hasil berikutnya (diterima, password salah, ditolak, dialog persetujuan).
+
+Bukti:
+  tes baru an_accepted_session_is_logged_under_the_proven_id_not_the_hello_claim
+    - tanpa perbaikan: GAGAL (left: "999999999" = ID klaim)
+    - dengan perbaikan: lulus
+  tes harness: Viewer::handshake kini memakai ID dari HELLO untuk SPAKE2 (viewer
+    sungguhan memang konsisten), jadi penyamaran bisa diterima dan teruji.
+  cargo test --workspace  hijau (host session 19, host lib 31, core 300, dst.)
+  cargo clippy --workspace --all-targets -- -D warnings  bersih
+  cargo fmt --all -- --check  bersih

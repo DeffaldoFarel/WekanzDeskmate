@@ -703,9 +703,11 @@ fn run_inner(
     // Checked before the password is verified: an unlisted viewer learns
     // nothing about the password, and does not burn the rate-limit budget.
     let proven_id = deskmate_core::device_id::device_id_from_pubkey(&hello.viewer_pubkey);
+    // From here on every outcome, log line and consent prompt names the proven
+    // ID; the HELLO text is only a claim and is not trusted any further.
+    *viewer_id = proven_id.clone();
     if !deps.allowlist.permits(&proven_id) {
         log::info!("refusing {proven_id}: not in the allowlist");
-        *viewer_id = proven_id;
         let payload = Message::AuthFailed(AuthFailed {
             code: ErrorCode::Rejected.as_u8(),
             attempts_left: 0,

@@ -45,7 +45,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] `SessionOutcome::NotAllowed` (log `rejected`), viewer menerima `AUTH_FAILED{rejected}`.
 - [x] 5 unit + 4 test integrasi.
 - [ ] Belum: UI untuk mengedit daftar (saat ini edit `allowed_ids.txt` manual).
-- [ ] Catatan: `HELLO.viewer_id` belum divalidasi terhadap `viewer_pubkey` di sesi; log lama masih memakai ID klaim untuk sesi yang lolos.
+- [x] `HELLO.viewer_id` tidak lagi dipercaya: setelah kunci Noise terbukti, ID pakai turunan `viewer_pubkey` untuk semua hasil sesi, log, dan dialog persetujuan (ID klaim hanya dipakai untuk hasil sebelum bukti kunci: versi, sibuk, SPAKE).
 
 # U-2 — Dialog consent + menu tray
 

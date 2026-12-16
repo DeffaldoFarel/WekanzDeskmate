@@ -230,6 +230,7 @@ impl Viewer {
             caps: 7,
             client_version: "0.1.0-test".to_owned(),
         });
+        let claimed_id = hello.viewer_id;
         let mut hs = Handshake::initiator(&self.identity).map_err(|e| other(&e.to_string()))?;
         let hello_plain = Message::Hello(hello)
             .encode_payload()
@@ -272,9 +273,8 @@ impl Viewer {
         {
             Message::AuthFailed(failed) => Err(ViewerErr::AuthFailed(failed)),
             Message::AuthChallenge(challenge) => {
-                let (viewer_auth, msg_viewer) =
-                    ViewerAuth::start(password, host_id, &id_of(&self.identity))
-                        .map_err(|e| other(&e.to_string()))?;
+                let (viewer_auth, msg_viewer) = ViewerAuth::start(password, host_id, &claimed_id)
+                    .map_err(|e| other(&e.to_string()))?;
                 let key = viewer_auth
                     .finish(&challenge.spake2_msg_host)
                     .map_err(|e| other(&e.to_string()))?;
@@ -1301,5 +1301,37 @@ fn claiming_a_listed_id_in_hello_does_not_help() {
             assert_eq!(viewer_id, own_id, "logged under the proven ID");
         }
         other => panic!("expected NotAllowed, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_accepted_session_is_logged_under_the_proven_id_not_the_hello_claim() {
+    let identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&identity);
+    let host = start_host_with(plain_spec(identity, Some(PASSWORD)));
+
+    let viewer_identity = DeviceIdentity::generate().unwrap();
+    let own_id = viewer_identity.device_id();
+    let hello = Hello {
+        proto_min: 1,
+        proto_max: 1,
+        viewer_id: *b"999999999",
+        viewer_pubkey: viewer_identity.public_key(),
+        caps: 7,
+        client_version: "0.1.0-test".to_owned(),
+    };
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, viewer_identity);
+    viewer.handshake(&host_id, PASSWORD, Some(hello)).unwrap();
+    viewer.expect_auth_ok().expect("right password is accepted");
+    viewer.send_bye(0, "done");
+    match host.outcome() {
+        SessionOutcome::Accepted { viewer_id, .. } => {
+            assert_eq!(
+                viewer_id, own_id,
+                "the claimed 999999999 must not be logged"
+            );
+        }
+        other => panic!("expected Accepted, got {other:?}"),
     }
 }
