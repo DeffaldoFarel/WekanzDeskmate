@@ -146,6 +146,18 @@ impl MobileViewer {
         self.session.send_button(down).map_err(viewer_error)
     }
 
+    /// Move the pointer relatively (trackpad mode), in host pixels.
+    pub fn send_move_rel(&mut self, dx: i32, dy: i32) -> Result<(), String> {
+        self.session.send_move_rel(dx, dy).map_err(viewer_error)
+    }
+
+    /// Wheel scroll in multiples of 120.
+    pub fn send_scroll(&mut self, vertical: i32, horizontal: i32) -> Result<(), String> {
+        self.session
+            .send_scroll(vertical, horizontal)
+            .map_err(viewer_error)
+    }
+
     /// Press or release one key by HID usage id; `modifiers` is the modifier
     /// mask (bit0 Ctrl, bit1 Alt, bit2 Shift, bit3 Win).
     pub fn send_key(&mut self, hid_usage: u16, modifiers: u8, down: bool) -> Result<(), String> {
@@ -406,6 +418,8 @@ mod tests {
         viewer.send_key(0x2B, 0, true).unwrap();
         viewer.send_key(0x2B, 0, false).unwrap();
         viewer.send_combo(0x06, 0x01).unwrap();
+        viewer.send_move_rel(12, -8).unwrap();
+        viewer.send_scroll(-120, 0).unwrap();
 
         let stats = viewer.stats();
         assert!(stats.frames >= 1);

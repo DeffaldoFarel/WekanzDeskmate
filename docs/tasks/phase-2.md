@@ -70,10 +70,11 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Selesai:** `app/lib/src/key_input.dart` (pemetaan HID usage + `diffTypedText`); toolbar keyboard di layar sesi (dua baris: chip sticky Ctrl/Alt/Shift/Win + tombol Esc, Tab, Del, Enter, ⌫ + ikon keyboard) dengan toggle di AppBar; TextField tersembunyi yang di-diff → `INPUT_TEXT` / `INPUT_KEY`; modifier sticky berlaku satu-kali: mengetik huruf saat modifier aktif mengirim `send_combo` (Ctrl+C, Alt+Tab), tombol khusus dengan modifier aktif juga combo. API Rust baru `ViewerSession::send_key`/`send_combo` (+ `MobileViewer`, binding FRB).
 - **Bukti:** teks `halo dunia` diketik lewat keyboard Android masuk persis ke TextBox host (hook host mencatat `VK_PACKET` per karakter); hook mencatat Esc `0x1B`, Tab `0x09`, Alt+Tab (`LMenu 0xA4` + `Tab` down/up, Alt dilepas), Ctrl+C (`LCTRL 0xA2` + `C 0x43`); clipboard Edge terisi saat Edge foreground. `flutter analyze` bersih, 9 tes Flutter lulus, workspace Rust hijau. Detail di `docs/test-evidence/f2-6-keyboard.txt`.
 
-## F2-7 — Mode trackpad + view-only (V-7, V-11) (belum)
+## F2-7 — Mode trackpad + view-only (V-7, V-11) ✅ (2026-12-16)
 
-- **Tujuan:** dua mode input: sentuh langsung vs trackpad relatif; toggle view-only (host menolak input).
-- **Acceptance:** kedua mode switchable; view-only tidak mengirim input.
+- **Selesai:** `app/lib/src/trackpad_surface.dart` (`TrackpadSurface`: geser satu jari = MOVE_REL dengan gain `hostWidth/lebar surface`, tap = klik di posisi kursor, dua jari = scroll kelipatan 120); toggle mode trackpad & view-only di AppBar; chip status menampilkan `trackpad` / `lihat saja`; guard `_viewOnly` mematikan semua pengiriman input (mouse, trackpad, scroll, keyboard, tombol khusus). API Rust baru `send_move_rel` / `send_scroll` (+ `MobileViewer`, binding FRB).
+- **Bukti:** hook mouse host (hanya event injected) — mode trackpad: tap hanya `BD/BU` di posisi kursor, geser = rangkaian `M` relatif; view-only: tap + swipe = **0 byte** event, lalu normal lagi setelah dimatikan; 3 widget test trackpad lulus; `flutter analyze` bersih, 12 tes Flutter lulus, workspace Rust hijau. Detail di `docs/test-evidence/f2-7-modes.txt`.
+- **Catatan:** view-only ditegakkan di sisi viewer (app tidak mengirim input). Penolakan di sisi host sesuai kalimat PRD butuh pesan protokol baru (mis. `SET_VIEW_ONLY`) — belum dikerjakan, menunggu keputusan Kak.
 
 ## F2-8 — Disconnect & auto-reconnect (V-9) (belum)
 

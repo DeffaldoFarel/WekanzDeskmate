@@ -70,6 +70,12 @@ abstract class MobileViewer implements RustOpaqueInterface {
   /// Move to normalised coordinates (0..=65535) without a click — drag.
   Future<void> sendMove({required int nx, required int ny});
 
+  /// Move the pointer relatively (trackpad mode), in host pixels.
+  Future<void> sendMoveRel({required int dx, required int dy});
+
+  /// Wheel scroll in multiples of 120.
+  Future<void> sendScroll({required int vertical, required int horizontal});
+
   /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
   Future<void> sendText({required String text, required bool enter});
 

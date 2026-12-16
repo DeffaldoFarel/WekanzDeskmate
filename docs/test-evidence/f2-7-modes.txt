@@ -1,0 +1,51 @@
+# F2-7 — Mode trackpad + view-only: bukti uji (2026-12-16)
+
+Lingkungan: emulator Pixel_10_Pro_XL (1344x2992), host Windows 2560x1440,
+server VPS 43.129.52.52 (relay). APK debug + `.so` terbaru. Event mouse host
+direkam dengan WH_MOUSE_LL yang hanya mencatat event ber-flag injected
+(`LLMHF_INJECTED`), jadi gerakan mouse Kak sendiri tidak ikut tercatat.
+
+## Mode trackpad (V-7)
+
+- Ikon trackpad di AppBar (x≈696, y≈243) men-toggle `_trackpad`; chip status
+  berubah menjadi `host 104678989 • terhubung • 2560×1440 • trackpad • frame pertama 13403`.
+- Tap di video pada mode trackpad tidak mengirim gerak absolut, hanya klik di
+  posisi kursor saat ini:
+```
+BD -854,2131
+BU -854,2131
+```
+- Geser satu jari menghasilkan rangkaian event gerak relatif (bukan lompatan
+  absolut), contoh dari hook: `M -356,2118 → M -348,2118 → …`
+- Widget test `trackpad_surface_test.dart` (3 lulus): drag 30 px pada surface
+  400 px dengan host 800 px → total dx antara 30..60 px host, dy 0; tap → hanya
+  tombol `[true, false]` tanpa move; dua jari geser vertikal → event scroll
+  kelipatan 120 (negatif = ke atas).
+- API Rust baru: `ViewerSession::send_move_rel(dx, dy)` (MOVE_REL) dan
+  `send_scroll(vertical, horizontal)` (SCROLL), diekspos di `MobileViewer` +
+  binding FRB; `deskmate-mobile` test memanggil keduanya.
+
+## Mode view-only (V-11)
+
+- Ikon mata di AppBar (x≈840, y≈243) men-toggle `_viewOnly`; chip status
+  menjadi `host 104678989 • terhubung • 2560×1440 • trackpad • lihat saja • …`.
+- Selama view-only aktif: tap dan swipe di video menghasilkan **0 byte** event
+  injected di hook host (tidak ada M/BD/BU/W sama sekali) — tidak ada input
+  yang dikirim, termasuk keyboard/tombol khusus (guard di `_sendMove`,
+  `_sendButton`, `_sendMoveRel`, `_sendScroll`, `_sendKeyTap`, `_onKbdChanged`).
+- Setelah view-only dimatikan, tap kembali menghasilkan `BD/BU` seperti biasa.
+
+## Tes
+
+- `flutter analyze` bersih; `flutter test` → **12 lulus** (3 trackpad, 3
+  remote-surface, 4 key-input, 2 widget).
+- `cargo fmt --check` bersih, `cargo clippy -D warnings` bersih,
+  `cargo test --workspace` hijau (294 + … total 390+).
+
+## Tindak lanjut yang dicatat
+
+V-11 di PRD berbunyi "toggle yang membuat host menolak input injection".
+Implementasi sekarang menegakkannya di sisi viewer (app tidak mengirim input
+sama sekali). Penolakan di sisi host butuh pesan protokol baru (mis.
+`SET_VIEW_ONLY 0x0404` viewer → host) + perubahan docs/protocol.md dan host
+session; belum dikerjakan karena itu perubahan protokol.

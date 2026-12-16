@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1056325862;
+  int get rustContentHash => -20902337;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -119,6 +119,18 @@ abstract class RustLibApi extends BaseApi {
     required MobileViewer that,
     required int nx,
     required int ny,
+  });
+
+  Future<void> crateApiMobileViewerSendMoveRel({
+    required MobileViewer that,
+    required int dx,
+    required int dy,
+  });
+
+  Future<void> crateApiMobileViewerSendScroll({
+    required MobileViewer that,
+    required int vertical,
+    required int horizontal,
   });
 
   Future<void> crateApiMobileViewerSendText({
@@ -467,6 +479,86 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSendMoveRel({
+    required MobileViewer that,
+    required int dx,
+    required int dy,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_i_32(dx, serializer);
+          sse_encode_i_32(dy, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendMoveRelConstMeta,
+        argValues: [that, dx, dy],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendMoveRelConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_move_rel",
+        argNames: ["that", "dx", "dy"],
+      );
+
+  @override
+  Future<void> crateApiMobileViewerSendScroll({
+    required MobileViewer that,
+    required int vertical,
+    required int horizontal,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_i_32(vertical, serializer);
+          sse_encode_i_32(horizontal, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendScrollConstMeta,
+        argValues: [that, vertical, horizontal],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendScrollConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_scroll",
+        argNames: ["that", "vertical", "horizontal"],
+      );
+
+  @override
   Future<void> crateApiMobileViewerSendText({
     required MobileViewer that,
     required String text,
@@ -485,7 +577,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -519,7 +611,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -550,7 +642,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 13,
             port: port_,
           );
         },
@@ -586,7 +678,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 14,
             port: port_,
           );
         },
@@ -619,7 +711,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 15,
             port: port_,
           );
         },
@@ -720,6 +812,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   double dco_decode_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as double;
+  }
+
+  @protected
+  int dco_decode_i_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as int;
   }
 
   @protected
@@ -927,6 +1025,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  int sse_decode_i_32(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getInt32();
+  }
+
+  @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
@@ -1067,12 +1171,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
-  int sse_decode_i_32(SseDeserializer deserializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    return deserializer.buffer.getInt32();
-  }
-
-  @protected
   void
   sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
     MobileViewer self,
@@ -1161,6 +1259,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_f_64(double self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putFloat64(self);
+  }
+
+  @protected
+  void sse_encode_i_32(int self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putInt32(self);
   }
 
   @protected
@@ -1281,12 +1385,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putBigUint64(self);
   }
-
-  @protected
-  void sse_encode_i_32(int self, SseSerializer serializer) {
-    // Codec=Sse (Serialization based), see doc to use other codecs
-    serializer.buffer.putInt32(self);
-  }
 }
 
 @sealed
@@ -1363,6 +1461,20 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
       .instance
       .api
       .crateApiMobileViewerSendMove(that: this, nx: nx, ny: ny);
+
+  /// Move the pointer relatively (trackpad mode), in host pixels.
+  Future<void> sendMoveRel({required int dx, required int dy}) => RustLib
+      .instance
+      .api
+      .crateApiMobileViewerSendMoveRel(that: this, dx: dx, dy: dy);
+
+  /// Wheel scroll in multiples of 120.
+  Future<void> sendScroll({required int vertical, required int horizontal}) =>
+      RustLib.instance.api.crateApiMobileViewerSendScroll(
+        that: this,
+        vertical: vertical,
+        horizontal: horizontal,
+      );
 
   /// Type text on the host (`INPUT_TEXT`); `enter` presses Enter afterwards.
   Future<void> sendText({required String text, required bool enter}) => RustLib

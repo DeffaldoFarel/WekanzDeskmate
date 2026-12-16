@@ -739,6 +739,34 @@ impl ViewerSession {
         )
     }
 
+    /// Move the pointer relatively by `dx`/`dy` host pixels (trackpad mode).
+    pub fn send_move_rel(&mut self, dx: i32, dy: i32) -> Result<(), ViewerError> {
+        let msg = Message::InputMouse(InputMouse {
+            kind: mouse_kind::MOVE_REL,
+            buttons: 0,
+            x: dx,
+            y: dy,
+        });
+        self.send_sealed(
+            msg_type::INPUT_MOUSE,
+            &msg.encode_payload().map_err(protocol)?,
+        )
+    }
+
+    /// Wheel scroll: `vertical`/`horizontal` in multiples of 120.
+    pub fn send_scroll(&mut self, vertical: i32, horizontal: i32) -> Result<(), ViewerError> {
+        let msg = Message::InputMouse(InputMouse {
+            kind: mouse_kind::SCROLL,
+            buttons: 0,
+            x: vertical,
+            y: horizontal,
+        });
+        self.send_sealed(
+            msg_type::INPUT_MOUSE,
+            &msg.encode_payload().map_err(protocol)?,
+        )
+    }
+
     /// Press (`down`) or release the left mouse button. `BUTTON` carries the
     /// button state *after* the event: 1 = down, 0 = up.
     pub fn send_button(&mut self, down: bool) -> Result<(), ViewerError> {

@@ -1,0 +1,77 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'package:deskmate/src/trackpad_surface.dart';
+
+void main() {
+  late List<(int, int)> moves;
+  late List<bool> buttons;
+  late List<int> scrolls;
+
+  Future<void> pump(WidgetTester tester) async {
+    moves = <(int, int)>[];
+    buttons = <bool>[];
+    scrolls = <int>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              height: 400,
+              child: TrackpadSurface(
+                hostWidth: 800,
+                onMoveRel: (dx, dy) => moves.add((dx, dy)),
+                onButton: (down) => buttons.add(down),
+                onScroll: (v) => scrolls.add(v),
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  testWidgets('drag sends relative movement in host pixels', (tester) async {
+    await pump(tester);
+    // Surface is 400 px wide, host is 800 → gain 2 host px per touch px.
+    final gesture = await tester.startGesture(const Offset(400, 300));
+    await gesture.moveBy(const Offset(30, 0));
+    await tester.pump();
+    await gesture.up();
+    await tester.pump();
+
+    expect(buttons, isEmpty, reason: 'a drag is not a click');
+    final sumX = moves.fold<int>(0, (a, m) => a + m.$1);
+    final sumY = moves.fold<int>(0, (a, m) => a + m.$2);
+    expect(sumX, greaterThan(30));
+    expect(sumX, lessThanOrEqualTo(60));
+    expect(sumY, 0);
+  });
+
+  testWidgets('tap clicks without moving', (tester) async {
+    await pump(tester);
+    await tester.tapAt(const Offset(400, 300));
+    await tester.pump();
+
+    expect(moves, isEmpty);
+    expect(buttons, [true, false]);
+  });
+
+  testWidgets('two-finger drag scrolls the wheel', (tester) async {
+    await pump(tester);
+    final a = await tester.startGesture(const Offset(380, 260), pointer: 1);
+    final b = await tester.startGesture(const Offset(420, 260), pointer: 2);
+    await a.moveBy(const Offset(0, 50));
+    await b.moveBy(const Offset(0, 50));
+    await tester.pump();
+    await a.up();
+    await b.up();
+    await tester.pump();
+
+    expect(scrolls, isNotEmpty);
+    expect(scrolls.first % 120, 0);
+    expect(scrolls.first, lessThan(0), reason: 'drag down scrolls up');
+  });
+}

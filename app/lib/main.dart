@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'src/key_input.dart';
 import 'src/remote_surface.dart';
+import 'src/trackpad_surface.dart';
 import 'src/remote_video.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
@@ -76,6 +77,10 @@ class _ConnectPageState extends State<ConnectPage> {
   String _kbdText = '';
   int _mods = 0;
 
+  // --- input mode (F2-7) ---
+  bool _trackpad = false;
+  bool _viewOnly = false;
+
   void _onFrameDecoded(int decodeMs) {
     if (_firstFrameMs != null || _connectedAt == null) return;
     _firstFrameMs = DateTime.now().difference(_connectedAt!).inMilliseconds;
@@ -106,7 +111,7 @@ class _ConnectPageState extends State<ConnectPage> {
   /// sent as a one-shot chord (Ctrl+C), otherwise as press + release.
   void _sendKeyTap(int usage) {
     final viewer = _viewer;
-    if (viewer == null) return;
+    if (viewer == null || _viewOnly) return;
     final mods = _mods;
     if (mods != 0) {
       setState(() => _mods = 0);
@@ -134,7 +139,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final events = diffTypedText(_kbdText, value);
     _kbdText = value;
     final viewer = _viewer;
-    if (viewer == null || events.isEmpty) return;
+    if (viewer == null || events.isEmpty || _viewOnly) return;
     final buffer = StringBuffer();
     void flush() {
       if (buffer.isEmpty) return;
@@ -189,7 +194,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   void _sendMove(int nx, int ny) {
     final viewer = _viewer;
-    if (viewer == null) return;
+    if (viewer == null || _viewOnly) return;
     unawaited(
       viewer.sendMove(nx: nx, ny: ny).catchError((Object _) {}),
     );
@@ -197,9 +202,25 @@ class _ConnectPageState extends State<ConnectPage> {
 
   void _sendButton(bool down) {
     final viewer = _viewer;
-    if (viewer == null) return;
+    if (viewer == null || _viewOnly) return;
     unawaited(
       viewer.sendButton(down: down).catchError((Object _) {}),
+    );
+  }
+
+  void _sendMoveRel(int dx, int dy) {
+    final viewer = _viewer;
+    if (viewer == null || _viewOnly) return;
+    unawaited(
+      viewer.sendMoveRel(dx: dx, dy: dy).catchError((Object _) {}),
+    );
+  }
+
+  void _sendScroll(int vertical) {
+    final viewer = _viewer;
+    if (viewer == null || _viewOnly) return;
+    unawaited(
+      viewer.sendScroll(vertical: vertical, horizontal: 0).catchError((Object _) {}),
     );
   }
 
@@ -388,6 +409,16 @@ class _ConnectPageState extends State<ConnectPage> {
         actions: [
           if (_state == SessionState.connected) ...[
             IconButton(
+              tooltip: _trackpad ? 'Mode sentuh langsung' : 'Mode trackpad',
+              icon: Icon(_trackpad ? Icons.touch_app : Icons.mouse),
+              onPressed: () => setState(() => _trackpad = !_trackpad),
+            ),
+            IconButton(
+              tooltip: _viewOnly ? 'Matikan mode lihat saja' : 'Mode lihat saja',
+              icon: Icon(_viewOnly ? Icons.visibility_off : Icons.visibility),
+              onPressed: () => setState(() => _viewOnly = !_viewOnly),
+            ),
+            IconButton(
               tooltip: _showKeyBar
                   ? 'Sembunyikan tombol keyboard'
                   : 'Tampilkan tombol keyboard',
@@ -474,6 +505,17 @@ class _ConnectPageState extends State<ConnectPage> {
 
   Widget _sessionView(ThemeData theme) {
     final chipStyle = theme.textTheme.bodySmall?.copyWith(color: Colors.white);
+    final video = _frame == null
+        ? const Center(
+            child: Text(
+              'menunggu frame…',
+              style: TextStyle(color: Colors.white70),
+            ),
+          )
+        : RemoteVideo(
+            jpeg: _frame,
+            onDecoded: (_, decodeMs) => _onFrameDecoded(decodeMs),
+          );
     return Column(
       children: [
         Expanded(
@@ -482,24 +524,21 @@ class _ConnectPageState extends State<ConnectPage> {
             child: Stack(
               children: [
                 Positioned.fill(
-                  child: RemoteSurface(
-                    hostWidth: _videoW,
-                    hostHeight: _videoH,
-                    onMove: _sendMove,
-                    onButton: _sendButton,
-                    child: _frame == null
-                        ? const Center(
-                            child: Text(
-                              'menunggu frame…',
-                              style: TextStyle(color: Colors.white70),
-                            ),
-                          )
-                        : RemoteVideo(
-                            jpeg: _frame,
-                            onDecoded: (_, decodeMs) =>
-                                _onFrameDecoded(decodeMs),
-                          ),
-                  ),
+                  child: _trackpad
+                      ? TrackpadSurface(
+                          hostWidth: _videoW,
+                          onMoveRel: _sendMoveRel,
+                          onButton: _sendButton,
+                          onScroll: _sendScroll,
+                          child: video,
+                        )
+                      : RemoteSurface(
+                          hostWidth: _videoW,
+                          hostHeight: _videoH,
+                          onMove: _sendMove,
+                          onButton: _sendButton,
+                          child: video,
+                        ),
                 ),
                 // Hidden input buffer: the soft keyboard types here and the
                 // text diff is forwarded to the host (F2-6).
@@ -564,6 +603,8 @@ class _ConnectPageState extends State<ConnectPage> {
                         child: Text(
                           'host ${_id.text.trim()} • $_stateLabel'
                           '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
+                          '${_trackpad ? ' • trackpad' : ''}'
+                          '${_viewOnly ? ' • lihat saja' : ''}'
                           '${_firstFrameMs == null ? '' : ' • frame pertama $_firstFrameMs ms'}',
                           style: chipStyle,
                         ),
