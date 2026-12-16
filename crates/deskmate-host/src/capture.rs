@@ -617,6 +617,8 @@ mod windows_hybrid {
     pub struct HybridInput {
         local: Box<dyn InputSink + Send>,
         bridge: Box<dyn SecureDesktop>,
+        /// Where the last event went, to log only the changes.
+        on_helper: bool,
     }
 
     impl HybridInput {
@@ -627,12 +629,25 @@ mod windows_hybrid {
             HybridInput {
                 local,
                 bridge: Box::new(bridge),
+                on_helper: false,
             }
         }
     }
 
     impl InputSink for HybridInput {
         fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError> {
+            let to_helper = self.bridge.is_active();
+            if to_helper != self.on_helper {
+                self.on_helper = to_helper;
+                log::info!(
+                    "input: now sent to the {}",
+                    if to_helper {
+                        "lock-screen helper"
+                    } else {
+                        "normal desktop"
+                    }
+                );
+            }
             // Route by what the capture side last saw, never by a flag of our
             // own: after an unlock the capture flips back to the normal desktop
             // and input must follow it.

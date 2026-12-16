@@ -859,6 +859,12 @@ fn run_inner(
     );
     let mut gate = KeyframeGate::default();
     let mut view_only = false;
+    // Input accounting for the end-of-session log line (counts and the last
+    // error text only: never coordinates or keys).
+    let mut input_seen = 0u32;
+    let mut input_failed = 0u32;
+    let mut input_ignored = 0u32;
+    let mut input_last_error = String::new();
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(deps.fps.max(1)));
     let mut next_frame_at = Instant::now();
     let mut ping_at = Instant::now() + PING_INTERVAL;
@@ -913,7 +919,9 @@ fn run_inner(
                         break EndedBy::ViewerBye(bye.code);
                     }
                     Ok(Message::InputMouse(m)) => {
+                        input_seen += 1;
                         if view_only {
+                            input_ignored += 1;
                             log::debug!("input mouse ignored: view-only");
                         } else {
                             log::debug!(
@@ -923,7 +931,10 @@ fn run_inner(
                                 m.x,
                                 m.y
                             );
-                            let _ = input.on_mouse(&m);
+                            if let Err(e) = input.on_mouse(&m) {
+                                input_failed += 1;
+                                input_last_error = e.to_string();
+                            }
                         }
                     }
                     Ok(Message::InputKey(k)) => {
@@ -1068,6 +1079,14 @@ fn run_inner(
         }
     };
 
+    log::info!(
+        "session with {viewer_id}: {input_seen} mouse events, {input_ignored} ignored (view-only), {input_failed} failed{}",
+        if input_last_error.is_empty() {
+            String::new()
+        } else {
+            format!(" (last error: {input_last_error})")
+        }
+    );
     log::info!("session with {viewer_id} ended: {ended:?} after {frames_sent} frames");
     SessionOutcome::Accepted {
         viewer_id: viewer_id.clone(),
