@@ -34,3 +34,7 @@ Tambahan — allowlist (H-7) dengan HP fisik, host asli 104678989, lewat VPS:
     "The host rejected the password. Check it in the host app." (sengaja sama dengan password salah,
     supaya perangkat tak terdaftar tidak bisa membedakannya).
  Setelah uji berkas allowed_ids.txt dihapus (kembali terbuka, seperti semula).
+
+Pesan penolakan di app Android dinetralkan (2026-12-16): "The host refused the connection. Check the password,
+and that this device is allowed on the host." — tampil di HP fisik saat perangkat tidak terdaftar; tidak
+membedakan password salah dari tidak diizinkan. Allowlist dikembalikan ke terbuka setelah uji.

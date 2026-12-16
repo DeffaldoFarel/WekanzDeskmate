@@ -548,7 +548,7 @@ class _ConnectPageState extends State<ConnectPage> {
     if (lower.contains('password') ||
         lower.contains('auth') ||
         lower.contains('denied')) {
-      return 'The host rejected the password. Check it in the host app.';
+      return 'The host refused the connection. Check the password, and that this device is allowed on the host.';
     }
     if (lower.contains('timeout') || lower.contains('timed out')) {
       return 'The server did not respond (timeout). Check your internet connection.';
