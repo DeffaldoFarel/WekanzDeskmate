@@ -521,13 +521,56 @@ pub fn is_access_lost(e: &CaptureError) -> bool {
 mod tests {
     use super::*;
 
+    /// DXGI allows only four duplications of one output at a time, and cargo
+    /// runs the tests in this module in parallel: without a lock the last test
+    /// to open gets `E_ACCESSDENIED` and `reinit` fails even on a live desktop.
+    /// Serialise every test that opens a real duplication.
+    fn dxgi_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A capture opened under the module lock: DXGI allows only four duplications
+    /// of one output at a time and cargo runs these tests in parallel, so the
+    /// duplication (and the lock) live together for the whole test body.
+    struct Guarded {
+        cap: DxgiCapture,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl std::ops::Deref for Guarded {
+        type Target = DxgiCapture;
+        fn deref(&self) -> &DxgiCapture {
+            &self.cap
+        }
+    }
+
+    impl std::ops::DerefMut for Guarded {
+        fn deref_mut(&mut self) -> &mut DxgiCapture {
+            &mut self.cap
+        }
+    }
+
+    impl ScreenCapture for Guarded {
+        fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+            self.cap.next_frame()
+        }
+
+        fn size(&self) -> (u16, u16) {
+            self.cap.size()
+        }
+    }
+
     /// A real capture needs an interactive desktop: in session 0, or while the
     /// secure desktop is up, `DuplicateOutput` is denied. Tests then report
     /// `skipped`, never a failure — the logic above is covered by the mjpeg
     /// tests and by the e2e run on a real desktop.
-    fn open_or_skip(index: u32) -> Option<DxgiCapture> {
+    fn open_or_skip(index: u32) -> Option<Guarded> {
+        let guard = dxgi_guard();
         match DxgiCapture::new_default(index) {
-            Ok(c) => Some(c),
+            Ok(cap) => Some(Guarded { cap, _guard: guard }),
             Err(CaptureError::AccessLost(m)) | Err(CaptureError::Unavailable(m)) => {
                 eprintln!("skipping DXGI test: {m}");
                 None
