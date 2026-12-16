@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1866063513;
+  int get rustContentHash => -1056325862;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -100,6 +100,19 @@ abstract class RustLibApi extends BaseApi {
     required int nx,
     required int ny,
     required bool click,
+  });
+
+  Future<void> crateApiMobileViewerSendCombo({
+    required MobileViewer that,
+    required int hidUsage,
+    required int modifiers,
+  });
+
+  Future<void> crateApiMobileViewerSendKey({
+    required MobileViewer that,
+    required int hidUsage,
+    required int modifiers,
+    required bool down,
   });
 
   Future<void> crateApiMobileViewerSendMove({
@@ -332,6 +345,88 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSendCombo({
+    required MobileViewer that,
+    required int hidUsage,
+    required int modifiers,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_u_16(hidUsage, serializer);
+          sse_encode_u_8(modifiers, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendComboConstMeta,
+        argValues: [that, hidUsage, modifiers],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendComboConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_combo",
+        argNames: ["that", "hidUsage", "modifiers"],
+      );
+
+  @override
+  Future<void> crateApiMobileViewerSendKey({
+    required MobileViewer that,
+    required int hidUsage,
+    required int modifiers,
+    required bool down,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_u_16(hidUsage, serializer);
+          sse_encode_u_8(modifiers, serializer);
+          sse_encode_bool(down, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 7,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSendKeyConstMeta,
+        argValues: [that, hidUsage, modifiers, down],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSendKeyConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_send_key",
+        argNames: ["that", "hidUsage", "modifiers", "down"],
+      );
+
+  @override
   Future<void> crateApiMobileViewerSendMove({
     required MobileViewer that,
     required int nx,
@@ -350,7 +445,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 8,
             port: port_,
           );
         },
@@ -390,7 +485,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 9,
             port: port_,
           );
         },
@@ -424,7 +519,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 10,
             port: port_,
           );
         },
@@ -455,7 +550,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -491,7 +586,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -524,7 +619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 13,
             port: port_,
           );
         },
@@ -1239,6 +1334,28 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
     nx: nx,
     ny: ny,
     click: click,
+  );
+
+  /// One-shot chord, e.g. Ctrl+C (`send_combo(0x06, 0x01)`) or Alt+Tab
+  /// (`send_combo(0x2B, 0x02)`).
+  Future<void> sendCombo({required int hidUsage, required int modifiers}) =>
+      RustLib.instance.api.crateApiMobileViewerSendCombo(
+        that: this,
+        hidUsage: hidUsage,
+        modifiers: modifiers,
+      );
+
+  /// Press or release one key by HID usage id; `modifiers` is the modifier
+  /// mask (bit0 Ctrl, bit1 Alt, bit2 Shift, bit3 Win).
+  Future<void> sendKey({
+    required int hidUsage,
+    required int modifiers,
+    required bool down,
+  }) => RustLib.instance.api.crateApiMobileViewerSendKey(
+    that: this,
+    hidUsage: hidUsage,
+    modifiers: modifiers,
+    down: down,
   );
 
   /// Move to normalised coordinates (0..=65535) without a click — drag.

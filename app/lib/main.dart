@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/key_input.dart';
 import 'src/remote_surface.dart';
 import 'src/remote_video.dart';
 import 'src/rust/api.dart';
@@ -68,6 +69,13 @@ class _ConnectPageState extends State<ConnectPage> {
   DateTime _sampleAt = DateTime.now();
   bool _showQuality = true;
 
+  // --- keyboard (F2-6) ---
+  bool _showKeyBar = true;
+  final _kbd = TextEditingController();
+  final _kbdFocus = FocusNode();
+  String _kbdText = '';
+  int _mods = 0;
+
   void _onFrameDecoded(int decodeMs) {
     if (_firstFrameMs != null || _connectedAt == null) return;
     _firstFrameMs = DateTime.now().difference(_connectedAt!).inMilliseconds;
@@ -89,7 +97,74 @@ class _ConnectPageState extends State<ConnectPage> {
     _restoreSystemUi();
     _id.dispose();
     _password.dispose();
+    _kbd.dispose();
+    _kbdFocus.dispose();
     super.dispose();
+  }
+
+  /// Tap on a special/modifier-combo key: with sticky modifiers active it is
+  /// sent as a one-shot chord (Ctrl+C), otherwise as press + release.
+  void _sendKeyTap(int usage) {
+    final viewer = _viewer;
+    if (viewer == null) return;
+    final mods = _mods;
+    if (mods != 0) {
+      setState(() => _mods = 0);
+      unawaited(
+        viewer.sendCombo(hidUsage: usage, modifiers: mods).catchError((Object _) {}),
+      );
+      return;
+    }
+    unawaited(
+      viewer
+          .sendKey(hidUsage: usage, modifiers: 0, down: true)
+          .then(
+            (_) => viewer.sendKey(
+              hidUsage: usage,
+              modifiers: 0,
+              down: false,
+            ),
+          )
+          .catchError((Object _) {}),
+    );
+  }
+
+  /// Soft-keyboard buffer changed → forward characters/backspaces to the host.
+  void _onKbdChanged(String value) {
+    final events = diffTypedText(_kbdText, value);
+    _kbdText = value;
+    final viewer = _viewer;
+    if (viewer == null || events.isEmpty) return;
+    final buffer = StringBuffer();
+    void flush() {
+      if (buffer.isEmpty) return;
+      final text = buffer.toString();
+      buffer.clear();
+      unawaited(
+        viewer.sendText(text: text, enter: false).catchError((Object _) {}),
+      );
+    }
+
+    for (final ch in events) {
+      if (ch == kBackspace) {
+        flush();
+        _sendKeyTap(KeyUsage.backspace);
+      } else if (ch == '\n' || ch == '\r') {
+        flush();
+        _sendKeyTap(KeyUsage.enter);
+      } else if (_mods != 0) {
+        flush();
+        final usage = hidUsageForChar(ch);
+        if (usage != null) _sendKeyTap(usage);
+      } else {
+        buffer.write(ch);
+      }
+    }
+    flush();
+    if (_kbdText.length > 64) {
+      _kbd.value = TextEditingValue.empty;
+      _kbdText = '';
+    }
   }
 
   /// F2-5 (V-12): the session may be watched in landscape and without the
@@ -313,6 +388,13 @@ class _ConnectPageState extends State<ConnectPage> {
         actions: [
           if (_state == SessionState.connected) ...[
             IconButton(
+              tooltip: _showKeyBar
+                  ? 'Sembunyikan tombol keyboard'
+                  : 'Tampilkan tombol keyboard',
+              icon: Icon(_showKeyBar ? Icons.keyboard_hide : Icons.keyboard),
+              onPressed: () => setState(() => _showKeyBar = !_showKeyBar),
+            ),
+            IconButton(
               tooltip: _showQuality ? 'Sembunyikan kualitas' : 'Tampilkan kualitas',
               icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
               onPressed: () => setState(() => _showQuality = !_showQuality),
@@ -419,6 +501,27 @@ class _ConnectPageState extends State<ConnectPage> {
                           ),
                   ),
                 ),
+                // Hidden input buffer: the soft keyboard types here and the
+                // text diff is forwarded to the host (F2-6).
+                Positioned(
+                  left: -600,
+                  top: 0,
+                  child: SizedBox(
+                    width: 240,
+                    height: 44,
+                    child: TextField(
+                      controller: _kbd,
+                      focusNode: _kbdFocus,
+                      autocorrect: false,
+                      enableSuggestions: false,
+                      keyboardType: TextInputType.multiline,
+                      onChanged: _onKbdChanged,
+                      decoration: const InputDecoration.collapsed(
+                        hintText: '',
+                      ),
+                    ),
+                  ),
+                ),
                 if (_showQuality)
                   Positioned(
                     left: 8,
@@ -472,6 +575,7 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ),
         ),
+        if (_showKeyBar) _keyBar(theme),
         if (_notice.isNotEmpty)
           Padding(
             padding: const EdgeInsets.all(8),
@@ -483,6 +587,64 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ),
       ],
+    );
+  }
+
+  /// F2-6 toolbar: sticky modifiers (Ctrl/Alt/Shift/Win) + special keys.
+  Widget _keyBar(ThemeData theme) {
+    Widget modifier(String label, int bit) => Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: FilterChip(
+        label: Text(label),
+        selected: _mods & bit != 0,
+        onSelected: (on) =>
+            setState(() => _mods = on ? _mods | bit : _mods & ~bit),
+      ),
+    );
+    Widget key(String label, int usage) => Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: OutlinedButton(
+        onPressed: () => _sendKeyTap(usage),
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          minimumSize: const Size(0, 36),
+        ),
+        child: Text(label),
+      ),
+    );
+    return Material(
+      color: theme.colorScheme.surfaceContainerHighest,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                modifier('Ctrl', KeyMods.ctrl),
+                modifier('Alt', KeyMods.alt),
+                modifier('Shift', KeyMods.shift),
+                modifier('Win', KeyMods.win),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Tampilkan keyboard',
+                  icon: const Icon(Icons.keyboard),
+                  onPressed: () => _kbdFocus.requestFocus(),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                key('Esc', KeyUsage.escape),
+                key('Tab', KeyUsage.tab),
+                key('Del', KeyUsage.delete),
+                key('Enter', KeyUsage.enter),
+                key('⌫', KeyUsage.backspace),
+              ],
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

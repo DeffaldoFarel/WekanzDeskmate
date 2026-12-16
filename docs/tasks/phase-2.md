@@ -65,11 +65,10 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Bukti:** kursor host bergerak sesuai regresi linear koordinat (tap 672,1580 → kursor 1280,568; pita video emulator y 1282..2038 = 1440 px host); mouse hook mencatat `WM_LBUTTONDOWN/UP` di (400,301) untuk tap dan down (410,307) → up (1144,701) untuk swipe; 3 widget test gestur lulus; screenshot landscape 2992×1344 immersive dengan chip `21.7 fps • 29.3 Mbps • 966 ms`. Detail di `docs/test-evidence/f2-5-gestures.txt`.
 - **Catatan:** ScaleGestureRecognizer menang atas TapGestureRecognizer → tap dideteksi di `onScaleEnd` (tanpa gerakan) dan tombol baru ditekan setelah jari bergeser, supaya pinch tidak menjadi klik.
 
-## F2-6 — Keyboard & tombol khusus (V-4, V-5, V-6) (belum)
+## F2-6 — Keyboard & tombol khusus (V-4, V-5, V-6) ✅ (2026-12-16)
 
-- **Tujuan:** ketikan teks (termasuk backspace, enter, tab) terkirim ke host; tombol modifier Ctrl/Alt/Shift/Win menempel (sticky); Esc/Tab/Del.
-- **Rencana:** `InputMethod`/`TextField` tersembunyi dengan `TextInputAction` → `send_text`; tombol modifier bar; `INPUT_KEY` dengan HID usage (`input/hid_map.rs`).
-- **Acceptance:** mengetik di kolom teks host persis sama; `Ctrl+C` dan `Alt+Tab` berfungsi; Esc & Tab berfungsi.
+- **Selesai:** `app/lib/src/key_input.dart` (pemetaan HID usage + `diffTypedText`); toolbar keyboard di layar sesi (dua baris: chip sticky Ctrl/Alt/Shift/Win + tombol Esc, Tab, Del, Enter, ⌫ + ikon keyboard) dengan toggle di AppBar; TextField tersembunyi yang di-diff → `INPUT_TEXT` / `INPUT_KEY`; modifier sticky berlaku satu-kali: mengetik huruf saat modifier aktif mengirim `send_combo` (Ctrl+C, Alt+Tab), tombol khusus dengan modifier aktif juga combo. API Rust baru `ViewerSession::send_key`/`send_combo` (+ `MobileViewer`, binding FRB).
+- **Bukti:** teks `halo dunia` diketik lewat keyboard Android masuk persis ke TextBox host (hook host mencatat `VK_PACKET` per karakter); hook mencatat Esc `0x1B`, Tab `0x09`, Alt+Tab (`LMenu 0xA4` + `Tab` down/up, Alt dilepas), Ctrl+C (`LCTRL 0xA2` + `C 0x43`); clipboard Edge terisi saat Edge foreground. `flutter analyze` bersih, 9 tes Flutter lulus, workspace Rust hijau. Detail di `docs/test-evidence/f2-6-keyboard.txt`.
 
 ## F2-7 — Mode trackpad + view-only (V-7, V-11) (belum)
 

@@ -55,6 +55,18 @@ abstract class MobileViewer implements RustOpaqueInterface {
     required bool click,
   });
 
+  /// One-shot chord, e.g. Ctrl+C (`send_combo(0x06, 0x01)`) or Alt+Tab
+  /// (`send_combo(0x2B, 0x02)`).
+  Future<void> sendCombo({required int hidUsage, required int modifiers});
+
+  /// Press or release one key by HID usage id; `modifiers` is the modifier
+  /// mask (bit0 Ctrl, bit1 Alt, bit2 Shift, bit3 Win).
+  Future<void> sendKey({
+    required int hidUsage,
+    required int modifiers,
+    required bool down,
+  });
+
   /// Move to normalised coordinates (0..=65535) without a click — drag.
   Future<void> sendMove({required int nx, required int ny});
 

@@ -1,0 +1,64 @@
+# F2-6 — Keyboard & tombol khusus: bukti uji (2026-12-16)
+
+Lingkungan: emulator Pixel_10_Pro_XL (1344x2992), host Windows 2560x1440,
+server VPS 43.129.52.52 (relay). APK debug + `.so` terbaru.
+
+## Mengetik teks (V-4)
+
+Target uji di host: Form WinForms `Deskmate type target` dengan TextBox
+multiline yang menulis isinya ke `E:\tmp\typetarget.txt` tiap `TextChanged`.
+
+1. Di app: tombol keyboard (ikon ⌨ di toolbar) ditekan → TextField tersembunyi
+   fokus → keyboard Android muncul.
+2. `adb shell input text "halo%sdunia"` → app mem-diff buffer teks dan
+   mengirim `INPUT_TEXT` per potongan.
+3. `typetarget.txt` berisi persis: `halo dunia`.
+4. Keyboard hook host (WH_KEYBOARD_LL) mencatat tiap karakter sebagai
+   `vk=0xE7 (VK_PACKET) scan=<char>` down/up — bukti jalur `KEYEVENTF_UNICODE`.
+
+## Tombol khusus (V-6)
+
+Hook host (hanya event injected, `flags&0x10`):
+
+```
+msg=0x100 vk=0x1B scan=0x01 flags=0x10   Esc down
+msg=0x101 vk=0x1B scan=0x01 flags=0x90   Esc up
+msg=0x100 vk=0x09 scan=0x0F flags=0x10   Tab down
+msg=0x101 vk=0x09 scan=0x0F flags=0x90   Tab up
+```
+
+## Modifier menempel + combo (V-5)
+
+- Alt chip ditekan (sticky) lalu Tab:
+```
+msg=0x104 vk=0xA4 scan=0x38 flags=0x30   LMenu (Alt) down, syskey
+msg=0x104 vk=0x09 scan=0x0F flags=0x30   Tab down (syskey)
+msg=0x105 vk=0x09 scan=0x0F flags=0xB0   Tab up
+msg=0x101 vk=0xA4 scan=0x38 flags=0x90   Alt up  (snapshot: Alt dilepas bersama)
+```
+- Ctrl chip ditekan (sticky) lalu mengetik `c` di keyboard Android:
+```
+msg=0x100 vk=0xA2 scan=0x1D flags=0x10   LCTRL down
+msg=0x100 vk=0x43 scan=0x2E flags=0x10   C down
+msg=0x101 vk=0x43 scan=0x2E flags=0x90   C up
+msg=0x101 vk=0xA2 scan=0x1D flags=0x90   LCTRL up
+```
+  (combo satu-kali; chip kembali tidak aktif setelah dipakai). Pada uji
+  terpisah saat window Edge foreground, Ctrl+C yang sama menyalin teks halaman
+  Edge ke clipboard — combo benar-benar dieksekusi aplikasi foreground.
+
+## Tes unit/widget
+
+- `app/test/key_input_test.dart` — pemetaan HID usage (a-z, 0-9, spasi) dan
+  `diffTypedText` (tambah, hapus = backspace, tulis ulang diabaikan).
+- `flutter test` → 9 lulus; `flutter analyze` bersih; `cargo test --workspace`
+  hijau (390+ tes) termasuk `sends input` di `deskmate-mobile` yang kini juga
+  memanggil `send_key`/`send_combo`.
+
+## Catatan UX
+
+- Toolbar keyboard bisa disembunyikan lewat ikon keyboard di AppBar; saat
+  keyboard Android terbuka, posisi toolbar bergeser ke atas keyboard.
+- Buffer teks tersembunyi di-reset saat melewati 64 karakter agar tidak
+  menumpuk; backspace dan Enter dari keyboard Android dikirim sebagai
+  `INPUT_KEY` (`0x2A` / `0x28`).

@@ -26,11 +26,12 @@ use deskmate_core::ErrorCode;
 use deskmate_core::auth::ViewerAuth;
 use deskmate_core::crypto::{Handshake, Transcript, Transport, key_confirm, tags_match};
 use deskmate_core::identity::{DeviceIdentity, fingerprint};
+use deskmate_core::input::{key_flag, key_state};
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
-    AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputMouse, InputText, Message, Ping, Pong,
-    VideoConfig, auth_mode, decision, mouse_kind, msg_type,
+    AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputKey, InputMouse, InputText, Message, Ping,
+    Pong, VideoConfig, auth_mode, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
@@ -751,6 +752,54 @@ impl ViewerSession {
             msg_type::INPUT_MOUSE,
             &ev.encode_payload().map_err(protocol)?,
         )
+    }
+
+    /// Press (`down`) or release one key by HID usage id (page 0x07).
+    ///
+    /// `modifiers` is the modifier mask (bit0 Ctrl, bit1 Alt, bit2 Shift,
+    /// bit3 Win) that the host applies while the key is held.
+    pub fn send_key(
+        &mut self,
+        hid_usage: u16,
+        modifiers: u8,
+        down: bool,
+    ) -> Result<(), ViewerError> {
+        let msg = Message::InputKey(InputKey {
+            hid_usage,
+            modifiers,
+            state: if down {
+                key_state::PRESS
+            } else {
+                key_state::RELEASE
+            },
+            flags: 0,
+        });
+        self.send_sealed(
+            msg_type::INPUT_KEY,
+            &msg.encode_payload().map_err(protocol)?,
+        )
+    }
+
+    /// One-shot chord (Ctrl+C, Alt+Tab): the modifiers are pressed only for
+    /// that key and released with it (snapshot), leaving host state untouched.
+    pub fn send_combo(&mut self, hid_usage: u16, modifiers: u8) -> Result<(), ViewerError> {
+        let down = Message::InputKey(InputKey {
+            hid_usage,
+            modifiers,
+            state: key_state::PRESS,
+            flags: key_flag::SNAPSHOT,
+        });
+        let up = Message::InputKey(InputKey {
+            hid_usage,
+            modifiers: 0,
+            state: key_state::RELEASE,
+            flags: key_flag::SNAPSHOT,
+        });
+        self.send_sealed(
+            msg_type::INPUT_KEY,
+            &down.encode_payload().map_err(protocol)?,
+        )?;
+        self.send_sealed(msg_type::INPUT_KEY, &up.encode_payload().map_err(protocol)?)
     }
 
     /// Send `BYE` and half-close the stream (the host reads the BYE and closes).

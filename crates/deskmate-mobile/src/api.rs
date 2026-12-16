@@ -146,6 +146,22 @@ impl MobileViewer {
         self.session.send_button(down).map_err(viewer_error)
     }
 
+    /// Press or release one key by HID usage id; `modifiers` is the modifier
+    /// mask (bit0 Ctrl, bit1 Alt, bit2 Shift, bit3 Win).
+    pub fn send_key(&mut self, hid_usage: u16, modifiers: u8, down: bool) -> Result<(), String> {
+        self.session
+            .send_key(hid_usage, modifiers, down)
+            .map_err(viewer_error)
+    }
+
+    /// One-shot chord, e.g. Ctrl+C (`send_combo(0x06, 0x01)`) or Alt+Tab
+    /// (`send_combo(0x2B, 0x02)`).
+    pub fn send_combo(&mut self, hid_usage: u16, modifiers: u8) -> Result<(), String> {
+        self.session
+            .send_combo(hid_usage, modifiers)
+            .map_err(viewer_error)
+    }
+
     /// Send `BYE` and half-close the session.
     pub fn close(&mut self) -> Result<(), String> {
         self.session.close(0, "bye").map_err(viewer_error)
@@ -387,6 +403,9 @@ mod tests {
         viewer.send_move(32768, 16384).unwrap();
         viewer.send_button(true).unwrap();
         viewer.send_button(false).unwrap();
+        viewer.send_key(0x2B, 0, true).unwrap();
+        viewer.send_key(0x2B, 0, false).unwrap();
+        viewer.send_combo(0x06, 0x01).unwrap();
 
         let stats = viewer.stats();
         assert!(stats.frames >= 1);
