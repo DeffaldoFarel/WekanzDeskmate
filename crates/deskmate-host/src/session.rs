@@ -28,14 +28,15 @@ use deskmate_core::ErrorCode;
 use deskmate_core::auth::{HostAuth, RateLimiter, Verdict, auth_mode_for};
 use deskmate_core::capture::{CaptureError, Frame};
 use deskmate_core::crypto::{Handshake, Transcript, Transport, key_confirm, tags_match};
+use deskmate_core::display::{Display, Rect};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::input::{InputPipeline, InputSink};
 use deskmate_core::protocol::ENVELOPE_LEN;
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
 use deskmate_core::protocol::msg::{
-    AuthChallenge, AuthFailed, AuthOk, Bye, ConsentRequest, ConsentResponse, ErrorMsg, Message,
-    Ping, Pong, auth_mode, decision, msg_type,
+    AuthChallenge, AuthFailed, AuthOk, Bye, ConsentRequest, ConsentResponse, DisplayEntry,
+    DisplayList, ErrorMsg, Message, Ping, Pong, auth_mode, caps, decision, msg_type,
 };
 use deskmate_core::transport::tcp::write_frame;
 use deskmate_core::video::{
@@ -52,6 +53,8 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const PING_INTERVAL: Duration = Duration::from_secs(5);
 /// How long the main loop waits for an inbound message before doing housework.
 pub const READ_POLL: Duration = Duration::from_millis(5);
+/// How often a session looks for plugged, unplugged or rearranged displays.
+const DISPLAY_POLL: Duration = Duration::from_secs(2);
 
 /// Where the host takes frames from.
 pub trait FrameSource {
@@ -66,6 +69,52 @@ pub trait FrameSource {
     /// Let go of the screen; the next `next_frame` starts afresh and reports the
     /// whole picture. Called when another source takes over (lock screen).
     fn suspend(&mut self) {}
+    /// The displays to choose from and the one being shown; `None` when the
+    /// source cannot tell. Also notices displays that came or went, so the
+    /// session calls it now and then.
+    fn displays(&mut self) -> Option<Displays> {
+        None
+    }
+    /// Show display `index` of the last [`FrameSource::displays`] from now on.
+    fn select_display(&mut self, _index: usize) {}
+}
+
+/// What [`FrameSource::displays`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Displays {
+    /// Never empty; primary display first.
+    pub all: Vec<Display>,
+    /// Index into `all`.
+    pub current: usize,
+}
+
+impl Displays {
+    /// Where input belongs; `None` = the primary display.
+    fn input_area(&self) -> Option<Rect> {
+        self.all
+            .get(self.current)
+            .filter(|d| !d.primary)
+            .map(|d| d.area)
+    }
+
+    fn to_message(&self) -> DisplayList {
+        let edge = |v: i32| v.clamp(0, i32::from(u16::MAX)) as u16;
+        DisplayList {
+            displays: self
+                .all
+                .iter()
+                .take(usize::from(u8::MAX))
+                .map(|d| DisplayEntry {
+                    width: edge(d.area.w),
+                    height: edge(d.area.h),
+                    x: d.area.x,
+                    y: d.area.y,
+                    flags: if d.primary { DisplayEntry::PRIMARY } else { 0 },
+                })
+                .collect(),
+            current: u8::try_from(self.current).unwrap_or(0),
+        }
+    }
 }
 
 /// The human at the host answering a `CONSENT_REQUEST` (H-4).
@@ -849,11 +898,8 @@ fn run_inner(
         deps.quality,
         deskmate_core::video::estimate_bitrate_kbps(w, h, deps.fps, deps.quality),
     );
-    let config = config_for(w, h, deps.fps, deps.quality);
-    let payload = Message::VideoConfig(config)
-        .encode_payload()
-        .unwrap_or_default();
-    let _ = out.sealed(msg_type::VIDEO_CONFIG, &payload, &mut transport);
+    let mut announced = (w, h);
+    send_video_config(out, &mut transport, deps, announced);
 
     let mut input = InputPipeline::new(
         deps.input
@@ -874,6 +920,9 @@ fn run_inner(
     let mut last_rx = Instant::now();
     let mut frames_sent = 0u64;
     let mut ping_nonce = 0u64;
+    let lists_displays = hello.caps & caps::DISPLAYS != 0;
+    let mut displays: Option<Displays> = None;
+    let mut displays_at = Instant::now();
 
     let ended = loop {
         if stop.load(Ordering::Relaxed) {
@@ -986,11 +1035,17 @@ fn run_inner(
                             opt.quality
                         );
                         if (w, h) != before {
-                            let config = config_for(w, h, deps.fps, deps.quality);
-                            if let Ok(payload) = Message::VideoConfig(config).encode_payload() {
-                                let _ =
-                                    out.sealed(msg_type::VIDEO_CONFIG, &payload, &mut transport);
-                            }
+                            announced = (w, h);
+                            send_video_config(out, &mut transport, deps, announced);
+                        }
+                    }
+                    Ok(Message::DisplaySelect(select)) => {
+                        // Only an index of the list the viewer was given.
+                        let index = usize::from(select.index);
+                        if displays.as_ref().is_some_and(|d| index < d.all.len()) {
+                            log::info!("viewer {viewer_id} selected display {}", index + 1);
+                            deps.capture.select_display(index);
+                            displays_at = Instant::now();
                         }
                     }
                     Ok(_) => {}
@@ -1026,7 +1081,25 @@ fn run_inner(
             break EndedBy::IdleTimeout;
         }
 
-        // 2. Outbound video.
+        // 2. Displays: the viewer's choice, and monitors that came or went.
+        if Instant::now() >= displays_at {
+            displays_at = Instant::now() + DISPLAY_POLL;
+            let now = deps.capture.displays();
+            if now.is_some() && now != displays {
+                displays = now;
+                if let Some(d) = &displays {
+                    input.sink_mut().set_display(d.input_area());
+                    log::info!("display {} of {} is shown", d.current + 1, d.all.len());
+                    if lists_displays
+                        && let Ok(body) = Message::DisplayList(d.to_message()).encode_payload()
+                    {
+                        let _ = out.sealed(msg_type::DISPLAY_LIST, &body, &mut transport);
+                    }
+                }
+            }
+        }
+
+        // 3. Outbound video.
         if Instant::now() >= next_frame_at {
             // Fixed cadence: the next deadline is `previous + interval`, not
             // `now + interval`, so the capture/encode time is taken out of the
@@ -1042,6 +1115,11 @@ fn run_inner(
                     // A pending KEYFRAME_REQUEST is satisfied by the next frame:
                     // MJPEG has no inter-frame prediction (F1-10).
                     let _wants_keyframe = gate.take();
+                    // Another display, the lock screen, a new desktop resolution.
+                    if (frame.width, frame.height) != announced {
+                        announced = (frame.width, frame.height);
+                        send_video_config(out, &mut transport, deps, announced);
+                    }
                     match fragment_frame(&frame) {
                         Ok(fragments) => {
                             for frag in fragments {
@@ -1068,7 +1146,7 @@ fn run_inner(
             }
         }
 
-        // 3. Host PING.
+        // 4. Host PING.
         if Instant::now() >= ping_at {
             ping_at = Instant::now() + PING_INTERVAL;
             ping_nonce = ping_nonce.wrapping_add(1);
@@ -1097,6 +1175,18 @@ fn run_inner(
         auth_mode: mode,
         frames_sent,
         ended,
+    }
+}
+
+fn send_video_config(
+    out: &mut Out,
+    transport: &mut Transport,
+    deps: &SessionDeps,
+    (w, h): (u16, u16),
+) {
+    let config = config_for(w, h, deps.fps, deps.quality);
+    if let Ok(payload) = Message::VideoConfig(config).encode_payload() {
+        let _ = out.sealed(msg_type::VIDEO_CONFIG, &payload, transport);
     }
 }
 

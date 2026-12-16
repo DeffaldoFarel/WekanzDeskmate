@@ -24,6 +24,8 @@
   5. **Secure desktop selalu layar utama.** Saat terkunci gambar dan input
      memakai layar utama, lalu kembali ke pilihan setelah unlock.
   6. **Layar terpilih hilang → layar utama**, dan viewer diberi daftar baru.
+     Pilihan tetap diingat: monitor juga "hilang" saat sekadar tidur, dan
+     begitu muncul lagi tampilan kembali ke sana.
   7. `VIDEO_CONFIG` dikirim setiap kali ukuran frame berubah, apa pun sebabnya
      (ganti layar, lock, resolusi), bukan hanya setelah `VIDEO_OPTIONS`.
 - Konsekuensi:

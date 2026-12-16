@@ -38,7 +38,9 @@ impl crate::session::FrameSource for FailedSource {
 mod windows_source {
     use deskmate_core::capture::{CaptureError, DxgiCapture, Frame, ScreenCapture};
 
-    use crate::session::FrameSource;
+    use deskmate_core::display::{self, Display};
+
+    use crate::session::{Displays, FrameSource};
 
     /// DXGI Desktop Duplication behind the [`FrameSource`] trait.
     pub struct DxgiSource {
@@ -48,6 +50,12 @@ mod windows_source {
         max_edge: u16,
         quality: u8,
         last_size: (u16, u16),
+        /// The last displays Windows reported.
+        displays: Vec<Display>,
+        /// Device name the viewer picked, kept while that display is away.
+        chosen: Option<String>,
+        /// Device name `capture` was last opened for.
+        shown: Option<String>,
     }
 
     impl DxgiSource {
@@ -75,12 +83,40 @@ mod windows_source {
                 max_edge: 0,
                 quality: 0,
                 last_size: (0, 0),
+                displays: Vec::new(),
+                chosen: None,
+                shown: None,
             }
+        }
+
+        /// Index of the display to show.
+        fn wanted(&self) -> usize {
+            display::index_of(&self.displays, self.chosen.as_deref())
+        }
+
+        /// Ask Windows again which displays there are. If another one has to be
+        /// shown now, let go of the current one; true in that case.
+        fn refresh(&mut self) -> bool {
+            let displays = display::list();
+            if !displays.is_empty() {
+                self.displays = displays;
+            }
+            let name = self.displays.get(self.wanted()).map(|d| d.name.clone());
+            let moved = self.shown.is_some() && name != self.shown;
+            if moved {
+                self.suspend();
+            }
+            moved
         }
 
         fn opened(&mut self) -> Result<&mut DxgiCapture, CaptureError> {
             if self.capture.is_none() {
-                let mut capture = DxgiCapture::new_default(0)?;
+                if self.displays.is_empty() {
+                    self.displays = display::list();
+                }
+                let name = self.displays.get(self.wanted()).map(|d| d.name.clone());
+                self.shown = name;
+                let mut capture = DxgiCapture::new_display(self.shown.as_deref())?;
                 capture.set_max_edge(self.max_edge);
                 if self.quality != 0 {
                     capture.set_quality(self.quality);
@@ -96,7 +132,29 @@ mod windows_source {
 
     impl FrameSource for DxgiSource {
         fn next_frame(&mut self) -> Result<Frame, CaptureError> {
-            ScreenCapture::next_frame(self.opened()?)
+            let result = self.opened().and_then(ScreenCapture::next_frame);
+            match result {
+                Ok(frame) => Ok(frame),
+                Err(CaptureError::Timeout) => Err(CaptureError::Timeout),
+                // The display may be gone (unplugged). That is not a lock:
+                // carry on with the one that is left.
+                Err(_) if self.refresh() => ScreenCapture::next_frame(self.opened()?),
+                Err(e) => Err(e),
+            }
+        }
+
+        fn displays(&mut self) -> Option<Displays> {
+            self.refresh();
+            (!self.displays.is_empty()).then(|| Displays {
+                all: self.displays.clone(),
+                current: self.wanted(),
+            })
+        }
+
+        fn select_display(&mut self, index: usize) {
+            if let Some(display) = self.displays.get(index) {
+                self.chosen = Some(display.name.clone());
+            }
         }
 
         fn size(&self) -> (u16, u16) {
@@ -178,7 +236,7 @@ mod windows_hybrid {
     use deskmate_core::input::{InjectedEvent, InputError, InputSink};
     use deskmate_core::protocol::msg::codec;
 
-    use crate::session::FrameSource;
+    use crate::session::{Displays, FrameSource};
 
     /// How often a timing-out helper is double-checked against the normal desktop.
     const PROBE_EVERY: Duration = Duration::from_millis(400);
@@ -696,6 +754,16 @@ mod windows_hybrid {
             self.max_edge = max_edge;
             self.bridge.set_options(max_edge, self.quality);
         }
+
+        // The helper always shows the primary display; the choice waits with
+        // the local capture until the unlock.
+        fn displays(&mut self) -> Option<Displays> {
+            self.local.displays()
+        }
+
+        fn select_display(&mut self, index: usize) {
+            self.local.select_display(index);
+        }
     }
 
     /// InputSink: local SendInput normally, SYSTEM helper while locked.
@@ -720,6 +788,10 @@ mod windows_hybrid {
     }
 
     impl InputSink for HybridInput {
+        fn set_display(&mut self, area: Option<deskmate_core::display::Rect>) {
+            self.local.set_display(area);
+        }
+
         fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError> {
             let to_helper = self.bridge.is_active();
             if to_helper != self.on_helper {
@@ -841,12 +913,16 @@ mod windows_hybrid {
 
         struct FakeInput {
             calls: Arc<AtomicUsize>,
+            area: Arc<Mutex<Option<deskmate_core::display::Rect>>>,
         }
 
         impl InputSink for FakeInput {
             fn send(&mut self, _event: &InjectedEvent) -> Result<(), InputError> {
                 self.calls.fetch_add(1, SeqCst);
                 Ok(())
+            }
+            fn set_display(&mut self, area: Option<deskmate_core::display::Rect>) {
+                *self.area.lock().unwrap() = area;
             }
         }
 
@@ -1043,6 +1119,32 @@ mod windows_hybrid {
             }
         }
 
+        /// Every real display in turn: the first frame after a switch is whole
+        /// and has that display's shape.
+        #[test]
+        fn a_dxgi_source_switches_between_the_real_displays() {
+            let mut source = crate::capture::DxgiSource::open_or_retry();
+            if let Err(e) = source.next_frame() {
+                eprintln!("skipping: {e}");
+                return;
+            }
+            let Some(list) = source.displays() else {
+                eprintln!("skipping: no display list");
+                return;
+            };
+            assert_eq!(list.current, 0, "starts on the primary");
+            for index in (0..list.all.len()).rev() {
+                source.select_display(index);
+                assert_eq!(source.displays().unwrap().current, index);
+                let area = list.all[index].area;
+                let frame = source.next_frame().expect("a full first frame");
+                assert_eq!(
+                    (i32::from(frame.width), i32::from(frame.height)),
+                    (area.w, area.h)
+                );
+            }
+        }
+
         #[test]
         fn a_stale_normal_desktop_frame_does_not_end_the_lock_screen() {
             // The local capture can hand out a frame of the desktop behind the
@@ -1072,14 +1174,24 @@ mod windows_hybrid {
         fn input_follows_the_desktop_the_capture_is_on() {
             let secure = FakeSecure::default();
             let local_calls = Arc::new(AtomicUsize::new(0));
+            let local_area = Arc::new(Mutex::new(None));
             let mut input = HybridInput::new(
                 Box::new(FakeInput {
                     calls: Arc::clone(&local_calls),
+                    area: Arc::clone(&local_area),
                 }),
                 secure.clone(),
             );
 
+            let second = deskmate_core::display::Rect {
+                x: -48,
+                y: 0,
+                w: 48,
+                h: 64,
+            };
+
             secure.set_active(true); // locked
+            input.set_display(Some(second));
             input.send(&click()).unwrap();
             assert_eq!(secure.input_calls.load(SeqCst), 1);
             assert_eq!(local_calls.load(SeqCst), 0);
@@ -1087,6 +1199,7 @@ mod windows_hybrid {
             secure.set_active(false); // unlocked again
             input.send(&click()).unwrap();
             assert_eq!(local_calls.load(SeqCst), 1, "back on the normal desktop");
+            assert_eq!(*local_area.lock().unwrap(), Some(second), "choice kept");
             assert_eq!(secure.input_calls.load(SeqCst), 1);
         }
     }

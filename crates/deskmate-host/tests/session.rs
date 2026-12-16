@@ -17,19 +17,21 @@ use std::time::{Duration, Instant};
 use deskmate_core::auth::{PasswordStore, RateLimiter, ViewerAuth};
 use deskmate_core::capture::{CaptureError, Frame};
 use deskmate_core::crypto::{Handshake, Transcript, Transport, key_confirm, tags_match};
+use deskmate_core::display::{Display, Rect};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::input::{InjectedEvent, InputSink};
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
 use deskmate_core::protocol::msg::{
-    AuthFailed, AuthOk, AuthResponse, Bye, ErrorMsg, Hello, InputText, Message, Ping,
-    VideoFeedback, VideoOptions, ViewOnly, auth_mode, decision, msg_type,
+    AuthFailed, AuthOk, AuthResponse, Bye, DisplayList, DisplaySelect, ErrorMsg, Hello, InputText,
+    Message, Ping, VideoFeedback, VideoOptions, ViewOnly, auth_mode, caps, decision, msg_type,
 };
 use deskmate_core::transport::tcp::{read_frame, write_frame};
 use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
 use deskmate_core::video::{AssembledFrame, Reassembler};
 use deskmate_host::session::{
-    AlwaysAccept, AlwaysDeny, ConsentPrompt, FrameSource, SessionDeps, SessionOutcome, run_session,
+    AlwaysAccept, AlwaysDeny, ConsentPrompt, Displays, FrameSource, SessionDeps, SessionOutcome,
+    run_session,
 };
 use deskmate_host::{CaptureFactory, EndedBy, Host, HostConfig, InputFactory, SessionLog};
 use deskmate_server::relay::Relay;
@@ -48,6 +50,9 @@ struct TestCapture {
     quality: u8,
     native: (u16, u16),
     size: (u16, u16),
+    /// Shared with the test, which unplugs monitors.
+    monitors: Arc<Mutex<Vec<Display>>>,
+    chosen: Option<String>,
 }
 
 impl TestCapture {
@@ -66,6 +71,8 @@ impl TestCapture {
             quality: 70,
             native: size,
             size,
+            monitors: Arc::default(),
+            chosen: None,
         }
     }
 }
@@ -107,12 +114,39 @@ impl FrameSource for TestCapture {
         };
         self.size = (((nw & !1).max(2)) as u16, ((nh & !1).max(2)) as u16);
     }
+
+    fn displays(&mut self) -> Option<Displays> {
+        let all = self.monitors.lock().unwrap().clone();
+        let current = deskmate_core::display::index_of(&all, self.chosen.as_deref());
+        let area = all.get(current)?.area;
+        self.native = (area.w as u16, area.h as u16);
+        self.size = self.native;
+        Some(Displays { all, current })
+    }
+
+    fn select_display(&mut self, index: usize) {
+        self.chosen = Some(self.monitors.lock().unwrap()[index].name.clone());
+    }
+}
+
+/// A landscape primary with a portrait display on its left.
+fn two_monitors() -> Vec<Display> {
+    let display = |name: &str, (x, y, w, h), primary| Display {
+        name: name.to_owned(),
+        area: Rect { x, y, w, h },
+        primary,
+    };
+    vec![
+        display("main", (0, 0, 64, 48), true),
+        display("left", (-48, -8, 48, 64), false),
+    ]
 }
 
 /// An input sink that shares what it recorded with the test.
 #[derive(Clone, Default)]
 struct SharedSink {
     events: Arc<Mutex<Vec<InjectedEvent>>>,
+    areas: Arc<Mutex<Vec<Option<Rect>>>>,
 }
 
 impl SharedSink {
@@ -125,6 +159,10 @@ impl InputSink for SharedSink {
     fn send(&mut self, event: &InjectedEvent) -> Result<(), deskmate_core::input::InputError> {
         self.events.lock().unwrap().push(event.clone());
         Ok(())
+    }
+
+    fn set_display(&mut self, area: Option<Rect>) {
+        self.areas.lock().unwrap().push(area);
     }
 }
 
@@ -158,6 +196,7 @@ struct Viewer {
     stream: TcpStream,
     transport: Option<Transport>,
     seq: u32,
+    caps: u32,
     transcript_hc: Transcript,
     last_m3: Vec<u8>,
     session_key: [u8; 32],
@@ -174,6 +213,7 @@ impl Viewer {
             stream,
             transport: None,
             seq: 0,
+            caps: 7,
             transcript_hc: Transcript::new(),
             last_m3: Vec::new(),
             session_key: [0u8; 32],
@@ -227,7 +267,7 @@ impl Viewer {
             proto_max: 1,
             viewer_id: id_of(&self.identity),
             viewer_pubkey: self.identity.public_key(),
-            caps: 7,
+            caps: self.caps,
             client_version: "0.1.0-test".to_owned(),
         });
         let claimed_id = hello.viewer_id;
@@ -371,6 +411,7 @@ struct HostSpec<'a> {
     allowlist: deskmate_host::Allowlist,
     idle_timeout: Duration,
     frame_len: usize,
+    monitors: Arc<Mutex<Vec<Display>>>,
 }
 
 fn start_host_with(spec: HostSpec<'_>) -> HostSide {
@@ -390,7 +431,8 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
     let busy = spec.busy;
     let allowlist = spec.allowlist.clone();
     let idle_timeout = spec.idle_timeout;
-    let frame_len = spec.frame_len;
+    let mut capture = TestCapture::new(spec.frame_len, (64, 48));
+    capture.monitors = Arc::clone(&spec.monitors);
 
     let join = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -402,7 +444,7 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
             require_consent,
             rate_limiter: limiter,
             consent: consent.as_ref(),
-            capture: Box::new(TestCapture::new(frame_len, (64, 48))),
+            capture: Box::new(capture),
             input: Some(Box::new(sink_thread)),
             display: (1920, 1080),
             fps: 10,
@@ -442,6 +484,7 @@ fn plain_spec<'a>(identity: Arc<DeviceIdentity>, password: Option<&'a str>) -> H
         allowlist: deskmate_host::Allowlist::open(),
         idle_timeout: Duration::from_secs(10),
         frame_len: 3_000,
+        monitors: Arc::default(),
     }
 }
 
@@ -1129,6 +1172,90 @@ fn host_parks_through_a_real_relay_and_a_second_viewer_gets_busy() {
     assert!(!text.contains(PASSWORD), "the password leaked into the log");
     assert!(text.contains(&format!("viewer={v1_id}")), "{text}");
     let _ = host_id_text;
+}
+
+/// What the viewer gets within `ms`: display lists and `VIDEO_CONFIG` sizes.
+fn lists_and_sizes(viewer: &mut Viewer, ms: u64) -> (Vec<DisplayList>, Vec<(u16, u16)>) {
+    let (mut lists, mut sizes) = (Vec::new(), Vec::new());
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        match viewer.recv_message() {
+            Some(Message::DisplayList(list)) => lists.push(list),
+            Some(Message::VideoConfig(cfg)) => sizes.push((cfg.width, cfg.height)),
+            Some(_) => {}
+            None => break,
+        }
+    }
+    (lists, sizes)
+}
+
+#[test]
+fn the_viewer_switches_displays_and_falls_back_when_one_is_unplugged() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let mut spec = plain_spec(Arc::clone(&host_identity), Some(PASSWORD));
+    let monitors = Arc::new(Mutex::new(two_monitors()));
+    spec.monitors = Arc::clone(&monitors);
+    let host = start_host_with(spec);
+    let left = two_monitors()[1].area;
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.caps |= caps::DISPLAYS;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    // 1. The list arrives on its own, primary first and shown.
+    let (lists, _) = lists_and_sizes(&mut viewer, 400);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!((lists[0].displays.len(), lists[0].current), (2, 0));
+    assert_eq!(
+        (lists[0].displays[0].flags, lists[0].displays[1].flags),
+        (1, 0)
+    );
+    assert_eq!((lists[0].displays[1].x, lists[0].displays[1].y), (-48, -8));
+
+    // 2. Out of range: ignored.  In range: new list, new size, input follows.
+    for index in [9, 1] {
+        let select = Message::DisplaySelect(DisplaySelect { index })
+            .encode_payload()
+            .unwrap();
+        viewer.send_sealed(msg_type::DISPLAY_SELECT, &select);
+    }
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 600);
+    assert_eq!(lists.iter().map(|l| l.current).collect::<Vec<_>>(), [1]);
+    assert_eq!(sizes, [(48, 64)]);
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left)]);
+
+    // 3. Unplugged: back to the primary without being asked.
+    monitors.lock().unwrap().truncate(1);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 2_600);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!((lists[0].displays.len(), lists[0].current), (1, 0));
+    assert_eq!(sizes, [(64, 48)]);
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left), None]);
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
+}
+
+#[test]
+fn an_older_viewer_never_gets_a_display_list() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let mut spec = plain_spec(Arc::clone(&host_identity), Some(PASSWORD));
+    spec.monitors = Arc::new(Mutex::new(two_monitors()));
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 600);
+    assert_eq!((lists.len(), sizes), (0, vec![(64, 48)]));
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
 }
 
 #[test]

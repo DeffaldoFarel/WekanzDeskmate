@@ -70,6 +70,15 @@ pub fn sort(displays: &mut [Display]) {
 
 #[cfg(windows)]
 pub(crate) use win::find_output;
+/// Index of the display to show: the chosen one while it exists, otherwise the
+/// first one, which is the primary. The choice itself is not forgotten, because
+/// displays also vanish when a monitor merely sleeps.
+pub fn index_of(displays: &[Display], chosen: Option<&str>) -> usize {
+    chosen
+        .and_then(|name| displays.iter().position(|d| d.name == name))
+        .unwrap_or(0)
+}
+
 #[cfg(windows)]
 pub use win::{DpiGuard, desktop_area, list, primary_area};
 
@@ -277,6 +286,10 @@ mod tests {
         sort(&mut all);
         let names: Vec<&str> = all.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["main", "left", "right"]);
+
+        assert_eq!(index_of(&all, None), 0);
+        assert_eq!(index_of(&all, Some("right")), 2);
+        assert_eq!(index_of(&all[..2], Some("right")), 0, "unplugged");
     }
 
     #[cfg(windows)]
