@@ -116,3 +116,11 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Selesai:** pesan protokol `VIDEO_OPTIONS` (0x0205, ADR-0005) `max_edge: u16` + `quality: u8`; host `capture.set_max_edge` → `scaled_size` (aspek tetap, dimensi genap) + `scale_bgra` bilinear (fixed-point 16.16); host kirim `VIDEO_CONFIG` baru saat ukuran berubah. App: ikon `aspect_ratio` di AppBar → menu `Asli / 1920 × 1080 / 1280 × 720 / 854 × 480`; pilihan dikirim `viewer.setVideoOptions(maxEdge:, quality: 0)`, diulang setelah (re)connect, `_videoW/_videoH` ikut ukuran frame.
 - **Bukti:** pilih 1280×720 → log host `viewer … set video options: max_edge=1280 quality=0 -> 1280x720`; chip `host 645316455 • terhubung • 1280×720`; sapu kursor 3 s → chip `30.0 fps • 16.4 Mbps • 82 ms` (native 2K ~8 fps). Tes: `scale_*` (3), `scaled_size_keeps_the_aspect_and_evens_out`, integrasi `video_options_resizes_the_stream` (64×48 → 32×24 → 64×48). Detail di `docs/test-evidence/f2-11-12-cursor-resolution.txt`.
 - **Status:** `cargo test --workspace` hijau (core 300), `cargo clippy -D warnings` / `cargo fmt --check` bersih, `flutter analyze` bersih, 13 tes Flutter lulus; APK release & `dist/deskmate-host.exe` diperbarui.
+
+## F2-13 — Latensi > 1 s: diagnosis + mitigasi ✅ (2026-12-16)
+
+- **Pertanyaan:** apakah latensi >1000 ms karena performa VPS? **Bukan.** VPS idle (load 0.03, CPU 91% idle, eth0 errors/drops 0, qdisc backlog 0, server <1% CPU).
+- **Akar masalah:** pada 2K, frame 206–300 KiB × 15 fps ⇒ 25–35 Mbit/s, uplink PC→VPS jenuh; PING/PONG berbagi koneksi TCP dengan video → RTT ikut antre (p95 86 → 305 → 961 → **1326 ms**). Di 1280×720: 30 fps 16,4 Mbit/s, rtt 82 ms.
+- **Mitigasi:** default resolusi app = **1280×720** (disimpan di `max_edge.txt`; "Asli" tetap bisa dipilih); relay `TCP_NODELAY` (server Linux di-build ulang di VPS, backup `.bak.*`); host **single-instance** via `CreateMutexW "Local\\WekanzDeskmateHost"` supaya dua proses host tidak berebut slot parkir relay.
+- **Bukti:** `docs/test-evidence/f2-13-latency.txt`; peluncuran host kedua tidak menambah proses (tetap 1); sesi pasca-restart server OK (frame pertama 119 ms, p95 60–80 ms).
+- **Insiden:** sempat menyalin `deskmate-server.exe` (Windows) ke VPS → `Exec format error` ±15 s; dipulihkan dari backup lalu di-build ELF di VPS. Jangan salin exe Windows untuk server.

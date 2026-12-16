@@ -346,6 +346,10 @@ impl Relay {
     /// Handle one inbound connection: read its first frame, then park it (host)
     /// or bridge it (viewer).
     fn handle_connection(&self, mut stream: TcpStream, peer: Option<SocketAddr>) {
+        // Small control frames (PING/PONG) share the bridge with big video
+        // frames; Nagle would hold a short tail behind unacked data, so turn it
+        // off on the relay side too (viewer and host already do this).
+        let _ = stream.set_nodelay(true);
         let peer = peer.unwrap_or_else(|| {
             stream
                 .peer_addr()

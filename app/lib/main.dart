@@ -83,7 +83,10 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _viewOnly = false;
 
   // --- stream resolution (F2-12): 0 = native, else longest edge in pixels ---
-  int _maxEdge = 0;
+  // 1280×720 default: a 2K stream saturates a typical uplink and RTT climbs
+  // past 1 s (bufferbloat), so a phone session starts at 720p unless Kak
+  // picks "Asli" — the choice is stored in max_edge.txt.
+  int _maxEdge = 1280;
 
   // --- auto-reconnect (F2-8) ---
   bool _manualDisconnect = false;
@@ -246,6 +249,10 @@ class _ConnectPageState extends State<ConnectPage> {
       final lastHost = await lastHostFile.exists()
           ? (await lastHostFile.readAsString()).trim()
           : '';
+      final edgeFile = File('$_dir/max_edge.txt');
+      final edge = int.tryParse(
+        await edgeFile.exists() ? (await edgeFile.readAsString()).trim() : '',
+      );
       final cfg = await resolveServerConfig(localConfigToml: _localConfig);
       if (!mounted) return;
       setState(() {
@@ -253,6 +260,9 @@ class _ConnectPageState extends State<ConnectPage> {
             '${cfg.host}  •  rendezvous ${cfg.rendezvousPort}  •  relay ${cfg.relayPort}';
         if (RegExp(r'^\d{9}$').hasMatch(lastHost)) {
           _id.text = lastHost;
+        }
+        if (edge != null && edge >= 0) {
+          _maxEdge = edge;
         }
       });
     } catch (e) {
@@ -449,6 +459,18 @@ class _ConnectPageState extends State<ConnectPage> {
     final viewer = _viewer;
     if (viewer != null) {
       _applyResolution(viewer);
+    }
+    if (_dir.isNotEmpty) {
+      final file = File('$_dir/max_edge.txt');
+      unawaited(
+        () async {
+          try {
+            await file.writeAsString(edge.toString());
+          } catch (_) {
+            // Menyimpan pilihan bukan syarat sesi.
+          }
+        }(),
+      );
     }
   }
 

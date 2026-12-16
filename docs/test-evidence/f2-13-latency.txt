@@ -1,0 +1,64 @@
+# F2-13 — Diagnosis latensi > 1 s (bufferbloat 2K) + mitigasi (2026-12-16)
+
+## Pertanyaan Kak
+
+"Latensinya cukup besar, di atas 1000 ms — apakah itu kendala performa di VPS?"
+
+## Pemeriksaan VPS (43.129.52.52)
+
+| Metrik | Nilai |
+|---|---|
+| load average | 0.03 / 0.17 / 0.17 |
+| CPU | 91–100 % idle |
+| Memori | 3.6 GiB total, ~1.8 GiB available |
+| deskmate-server CPU | < 1 % (RSS ~0,8 MB) |
+| eth0 errors/dropped | 0 / 0 |
+| qdisc backlog / drop | 0 / 0 |
+| ICMP ke IP rumah Kak | diblok (tak bisa diukur dari luar) |
+
+Kesimpulan: VPS tidak sibuk dan tidak ada drop jaringan → **bukan VPS**.
+
+## Reproduksi (CLI viewer di PC → relay VPS → host, layar 2560×1440)
+
+Sambil kursor digerakkan terus (layar berubah ±15 fps):
+
+```
+t=1s  fps=15.6  latensi p95=86.0 ms      bitrate=35220 kbit/s  frame=16
+t=2s  fps=12.0  latensi p95=305.0 ms     bitrate=30922 kbit/s
+t=4s  fps=12.6  latensi p95=961.0 ms     bitrate=29269 kbit/s
+t=5s  fps=14.8  latensi p95=1320.0 ms    bitrate=28958 kbit/s
+t=6..10s      latensi p95=1326 ms        bitrate≈28.5 Mbit/s
+rata: 15.6 fps, 206 KiB/frame, p95 1326 ms, 35.022 fragmen, 0 dibuang
+```
+
+- Frame 2K ≈ 206–300 KiB; 15 fps ⇒ **25–35 Mbit/s** — uplink rumah (PC → VPS)
+  jenuh.
+- PING/PONG berbagi **koneksi TCP yang sama** dengan video, jadi RTT ikut antre
+  di belakang frame → terbaca >1 s (queueing/bufferbloat), lalu frame yang
+  datang juga basi (lag antar-muka terasa).
+- Sesudah relay diberi `TCP_NODELAY` (lihat di bawah), pengukuran ulang 5 s di
+  2K: p95 60–80 ms (fps turun karena layar statis), tanpa lonjakan 1,3 s.
+
+## Perbandingan dengan 1280×720 (dari F2-12, emulator)
+
+`30.0 fps • 16.4 Mbps • 82 ms` — stabil selama kursor disapu.
+
+## Mitigasi yang dikerjakan
+
+1. **Default resolusi app = 1280×720** (`_maxEdge = 1280`), disimpan ke
+   `max_edge.txt` di filesDir; menu "Asli" tetap tersedia untuk 2K.
+2. **Relay `TCP_NODELAY`** di `handle_connection` (viewer & host sudah
+   sebelumnya) — membangun ulang server Linux di VPS dari
+   `~/.cache/deskmate-src` (binary ELF 1.095.224 B), backup lama di
+   `/usr/local/bin/deskmate-server.bak.*`.
+3. **Host single-instance** (`CreateMutexW "Local\WekanzDeskmateHost"`): dua
+   jendela host sebelumnya (dua proses parkir untuk ID 104678989) saling
+   menimpa slot parkir relay dan bisa memicu jawaban `busy`; kini peluncuran
+   kedua langsung keluar (terbukti: peluncuran kedua → tetap 1 proses).
+
+## Catatan insiden deploy
+
+Percobaan pertama menyalin `target/release/deskmate-server.exe` (PE Windows)
+ke `/usr/local/bin/deskmate-server` → systemd `Exec format error`, layanan
+restart-loop ±15 s. Dipulihkan dari backup, lalu server di-build ulang sebagai
+ELF Linux di VPS. Pelajaran: build server di VPS, bukan menyalin exe Windows.

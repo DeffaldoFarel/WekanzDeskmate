@@ -206,7 +206,52 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     })
 }
 
+/// One windowed host per session: a named mutex held for the process lifetime.
+///
+/// `false` = another copy already owns the mutex (the caller must exit).
+#[cfg(windows)]
+fn claim_single_instance() -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::core::PCWSTR;
+
+    let name: Vec<u16> = std::ffi::OsStr::new("Local\\WekanzDeskmateHost")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: NUL-terminated wide name alive for the call; no security attrs.
+    let handle = unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) };
+    match handle {
+        Ok(h) => {
+            // SAFETY: GetLastError directly after a Win32 call is the documented
+            // way to read CreateMutexW's "already exists" result.
+            let exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+            if exists {
+                // SAFETY: closes the handle we just opened; the mutex stays with
+                // the first instance.
+                let _ = unsafe { CloseHandle(h) };
+                false
+            } else {
+                // HANDLE is a plain Copy wrapper (no Drop): not closing it keeps
+                // the mutex held for the whole process lifetime.
+                true
+            }
+        }
+        // If the mutex cannot be created, start anyway rather than refuse to run.
+        Err(_) => true,
+    }
+}
+
 fn run_host(args: &[String], windowed: bool) -> Result<(), String> {
+    // A second windowed host would park a second relay connection for the same
+    // ID and the two copies steal each other's bridges (F2-13). One copy only.
+    #[cfg(windows)]
+    if windowed && !claim_single_instance() {
+        eprintln!("Wekanz Deskmate host sudah berjalan — cek ikonnya di system tray.");
+        return Ok(());
+    }
+    let _ = windowed;
     let options = parse_options(args)?;
     let ident_path = identity_path()?;
     let identity = DeviceIdentity::load_or_create(&ident_path).map_err(|e| e.to_string())?;
