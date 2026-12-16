@@ -115,6 +115,10 @@ pub trait ScreenCapture {
     fn next_frame(&mut self) -> Result<Frame, CaptureError>;
     /// Output size in pixels (post-rotation).
     fn size(&self) -> (u16, u16);
+    /// Limit the streaming resolution to a longest edge in pixels (F2-12).
+    ///
+    /// `0` = native. Sources that cannot scale keep the default no-op.
+    fn set_max_edge(&mut self, _max_edge: u16) {}
 }
 
 /// Microseconds elapsed since `start` (saturating).

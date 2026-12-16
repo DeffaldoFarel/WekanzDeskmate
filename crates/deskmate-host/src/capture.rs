@@ -66,6 +66,10 @@ mod windows_source {
         fn set_quality(&mut self, quality: u8) {
             self.capture.set_quality(quality);
         }
+
+        fn set_max_edge(&mut self, max_edge: u16) {
+            self.capture.set_max_edge(max_edge);
+        }
     }
 }
 
@@ -472,6 +476,10 @@ mod windows_hybrid {
 
         fn set_quality(&mut self, quality: u8) {
             self.local.set_quality(quality);
+        }
+
+        fn set_max_edge(&mut self, max_edge: u16) {
+            self.local.set_max_edge(max_edge);
         }
     }
 

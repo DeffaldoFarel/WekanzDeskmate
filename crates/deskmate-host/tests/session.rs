@@ -23,7 +23,7 @@ use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
 use deskmate_core::protocol::msg::{
     AuthFailed, AuthOk, AuthResponse, Bye, ErrorMsg, Hello, InputText, Message, Ping,
-    VideoFeedback, ViewOnly, auth_mode, decision, msg_type,
+    VideoFeedback, VideoOptions, ViewOnly, auth_mode, decision, msg_type,
 };
 use deskmate_core::transport::tcp::{read_frame, write_frame};
 use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
@@ -46,6 +46,7 @@ struct TestCapture {
     data: Vec<u8>,
     seq: u32,
     quality: u8,
+    native: (u16, u16),
     size: (u16, u16),
 }
 
@@ -63,6 +64,7 @@ impl TestCapture {
             data,
             seq: 0,
             quality: 70,
+            native: size,
             size,
         }
     }
@@ -88,6 +90,22 @@ impl FrameSource for TestCapture {
 
     fn set_quality(&mut self, quality: u8) {
         self.quality = quality;
+    }
+
+    fn set_max_edge(&mut self, max_edge: u16) {
+        let (w, h) = (u32::from(self.native.0), u32::from(self.native.1));
+        let longest = w.max(h);
+        if max_edge == 0 || u32::from(max_edge) >= longest {
+            self.size = self.native;
+            return;
+        }
+        let e = u32::from(max_edge);
+        let (nw, nh) = if w >= h {
+            (e, (h * e / w).max(1))
+        } else {
+            ((w * e / h).max(1), e)
+        };
+        self.size = (((nw & !1).max(2)) as u16, ((nh & !1).max(2)) as u16);
     }
 }
 
@@ -1105,4 +1123,74 @@ fn host_parks_through_a_real_relay_and_a_second_viewer_gets_busy() {
     assert!(!text.contains(PASSWORD), "the password leaked into the log");
     assert!(text.contains(&format!("viewer={v1_id}")), "{text}");
     let _ = host_id_text;
+}
+
+#[test]
+fn video_options_resizes_the_stream() {
+    type Sizes = Vec<(u16, u16)>;
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let host = start_host_with(plain_spec(Arc::clone(&host_identity), Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    /// Collect `VIDEO_CONFIG` sizes and assembled frame sizes for `ms`.
+    fn collect(viewer: &mut Viewer, ms: u64) -> (Sizes, Sizes) {
+        let mut reasm = Reassembler::new();
+        let mut configs = Vec::new();
+        let mut frames = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < deadline {
+            match viewer.recv_message() {
+                Some(Message::VideoConfig(cfg)) => configs.push((cfg.width, cfg.height)),
+                Some(Message::VideoFrame(frag)) => {
+                    if let Some(done) = reasm.push(&frag, Instant::now()) {
+                        frames.push((done.meta.width, done.meta.height));
+                    }
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        (configs, frames)
+    }
+
+    // 1. Native size first: 64×48.
+    let (configs, frames) = collect(&mut viewer, 700);
+    assert!(configs.contains(&(64, 48)), "native config: {configs:?}");
+    assert_eq!(frames.last(), Some(&(64, 48)), "native frames: {frames:?}");
+
+    // 2. Ask for a longest edge of 32 px → the host streams 32×24 and sends a
+    //    fresh VIDEO_CONFIG.
+    let ask = Message::VideoOptions(VideoOptions {
+        max_edge: 32,
+        quality: 0,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::VIDEO_OPTIONS, &ask);
+    let (configs, frames) = collect(&mut viewer, 900);
+    assert!(configs.contains(&(32, 24)), "resized config: {configs:?}");
+    assert_eq!(frames.last(), Some(&(32, 24)), "resized frames: {frames:?}");
+
+    // 3. max_edge = 0 returns to native.
+    let back = Message::VideoOptions(VideoOptions {
+        max_edge: 0,
+        quality: 0,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::VIDEO_OPTIONS, &back);
+    let (configs, frames) = collect(&mut viewer, 900);
+    assert!(
+        configs.contains(&(64, 48)),
+        "native config again: {configs:?}"
+    );
+    assert_eq!(frames.last(), Some(&(64, 48)), "native frames: {frames:?}");
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
 }

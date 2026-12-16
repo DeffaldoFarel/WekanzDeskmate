@@ -102,3 +102,17 @@ Stack (sudah diputuskan, lihat skill brief): **Flutter satu codebase** + **Rust 
 - **Perbaikan:** `app/lib/src/remote_video.dart` — `initState` memulai `_drain()` bila `widget.jpeg != null`; tes regresi `app/test/remote_video_test.dart` (gagal tanpa fix). Instrumentasi `debugPrint` sementara (app + host) sudah dihapus.
 - **Bukti:** `frame arrived 561 ms → decoded 701 ms` (dengan instrumentasi); APK final: chip `frame pertama 620 ms` dan `602 ms` pada dua sesi berturut-turut di emulator. Detail di `docs/test-evidence/f2-10b-first-frame-app.txt`.
 - **APK release:** `app-release.apk` 49,6 MB universal (arm64-v8a + armeabi-v7a + x86_64), `apksigner verify` v2 OK, server default `43.129.52.52:21116/21117` + pubkey ter-pin di-bake lewat `DESKMATE_DEFAULT_*` saat `cargo ndk … build --release -p deskmate-mobile`; install bersih tanpa `config.toml` langsung menampilkan baris server yang benar dan connect sukses. `flutter analyze` bersih, 13 tes Flutter lulus, `cargo fmt/clippy` bersih.
+
+## F2-11 — Kursor terlihat di video (DXGI pointer shape) ✅ (2026-12-16)
+
+- **Masalah:** DXGI Desktop Duplication tidak menyertakan kursor di gambar; di Android kursor tak pernah tampak.
+- **Selesai:** `DxgiCapture` membaca `info.PointerPosition` + `GetFramePointerShape`; `composite_pointer` menggambar shape (COLOR alpha-blend, MONOCHROME AND/XOR, MASKED_COLOR) ke buffer BGRA sebelum encode; perpindahan kursor saja menghasilkan frame (staging di-pack ulang → `pointer_dirty`).
+- **Bukti:** `SetCursorPos (1200,700)` di host → screenshot emulator memperlihatkan panah putih Windows di atas browser; sebelumnya tanpa panah. Tes: `composite_pointer_blends_a_color_shape`, `composite_pointer_draws_a_monochrome_shape`.
+- **Batasan:** compositing di-skip saat rotasi layar ≠ 0.
+
+## F2-12 — Pilih resolusi stream dari Android ✅ (2026-12-16)
+
+- **Masalah:** layar 2560×1440 dikirim penuh (~300 KB/frame) → ~8 fps di HP; Kak minta pilihan resolusi.
+- **Selesai:** pesan protokol `VIDEO_OPTIONS` (0x0205, ADR-0005) `max_edge: u16` + `quality: u8`; host `capture.set_max_edge` → `scaled_size` (aspek tetap, dimensi genap) + `scale_bgra` bilinear (fixed-point 16.16); host kirim `VIDEO_CONFIG` baru saat ukuran berubah. App: ikon `aspect_ratio` di AppBar → menu `Asli / 1920 × 1080 / 1280 × 720 / 854 × 480`; pilihan dikirim `viewer.setVideoOptions(maxEdge:, quality: 0)`, diulang setelah (re)connect, `_videoW/_videoH` ikut ukuran frame.
+- **Bukti:** pilih 1280×720 → log host `viewer … set video options: max_edge=1280 quality=0 -> 1280x720`; chip `host 645316455 • terhubung • 1280×720`; sapu kursor 3 s → chip `30.0 fps • 16.4 Mbps • 82 ms` (native 2K ~8 fps). Tes: `scale_*` (3), `scaled_size_keeps_the_aspect_and_evens_out`, integrasi `video_options_resizes_the_stream` (64×48 → 32×24 → 64×48). Detail di `docs/test-evidence/f2-11-12-cursor-resolution.txt`.
+- **Status:** `cargo test --workspace` hijau (core 300), `cargo clippy -D warnings` / `cargo fmt --check` bersih, `flutter analyze` bersih, 13 tes Flutter lulus; APK release & `dist/deskmate-host.exe` diperbarui.

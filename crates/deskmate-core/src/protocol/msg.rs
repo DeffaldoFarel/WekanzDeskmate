@@ -40,6 +40,8 @@ pub mod msg_type {
     pub const VIDEO_FRAME: u16 = 0x0202;
     pub const VIDEO_FEEDBACK: u16 = 0x0203;
     pub const KEYFRAME_REQUEST: u16 = 0x0204;
+    /// viewer → host: resolution / quality request (F2-12).
+    pub const VIDEO_OPTIONS: u16 = 0x0205;
 
     // 0x03xx input
     pub const INPUT_MOUSE: u16 = 0x0301;
@@ -68,7 +70,7 @@ pub mod msg_type {
 
 /// The full v1 `msg_type` table: `(number, name)`. The test below locks this
 /// against `docs/protocol.md` §3 — adding a message means touching both.
-pub const ALL_MSG_TYPES: [(u16, &str); 28] = [
+pub const ALL_MSG_TYPES: [(u16, &str); 29] = [
     (msg_type::HELLO, "HELLO"),
     (msg_type::AUTH_CHALLENGE, "AUTH_CHALLENGE"),
     (msg_type::AUTH_RESPONSE, "AUTH_RESPONSE"),
@@ -81,6 +83,7 @@ pub const ALL_MSG_TYPES: [(u16, &str); 28] = [
     (msg_type::VIDEO_FRAME, "VIDEO_FRAME"),
     (msg_type::VIDEO_FEEDBACK, "VIDEO_FEEDBACK"),
     (msg_type::KEYFRAME_REQUEST, "KEYFRAME_REQUEST"),
+    (msg_type::VIDEO_OPTIONS, "VIDEO_OPTIONS"),
     (msg_type::INPUT_MOUSE, "INPUT_MOUSE"),
     (msg_type::INPUT_KEY, "INPUT_KEY"),
     (msg_type::INPUT_TEXT, "INPUT_TEXT"),
@@ -372,6 +375,18 @@ pub struct VideoFeedback {
 pub struct KeyframeRequest {
     /// 0 = connect, 1 = loss, 2 = manual.
     pub reason: u8,
+}
+
+/// `VIDEO_OPTIONS` (0x0205): the viewer asks the host to stream at a smaller
+/// resolution (longest edge `max_edge`; 0 = native) and/or a different JPEG
+/// quality (0 = keep the host's current one). The host answers with a fresh
+/// `VIDEO_CONFIG` when the output size changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoOptions {
+    /// Longest edge of the streamed frame in pixels; 0 = native resolution.
+    pub max_edge: u16,
+    /// JPEG quality 25..=85; 0 = keep the host's current setting.
+    pub quality: u8,
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +871,7 @@ pub enum Message {
     VideoFrame(VideoFrame),
     VideoFeedback(VideoFeedback),
     KeyframeRequest(KeyframeRequest),
+    VideoOptions(VideoOptions),
     InputMouse(InputMouse),
     InputKey(InputKey),
     InputText(InputText),
@@ -922,6 +938,7 @@ impl Message {
             Message::VideoFrame(_) => msg_type::VIDEO_FRAME,
             Message::VideoFeedback(_) => msg_type::VIDEO_FEEDBACK,
             Message::KeyframeRequest(_) => msg_type::KEYFRAME_REQUEST,
+            Message::VideoOptions(_) => msg_type::VIDEO_OPTIONS,
             Message::InputMouse(_) => msg_type::INPUT_MOUSE,
             Message::InputKey(_) => msg_type::INPUT_KEY,
             Message::InputText(_) => msg_type::INPUT_TEXT,
@@ -956,6 +973,7 @@ impl Message {
             Message::VideoFrame(m) => Ok(m.encode_body()),
             Message::VideoFeedback(m) => encode_body(m),
             Message::KeyframeRequest(m) => encode_body(m),
+            Message::VideoOptions(m) => encode_body(m),
             Message::InputMouse(m) => encode_body(m),
             Message::InputKey(m) => encode_body(m),
             Message::InputText(m) => encode_body(m),
@@ -990,6 +1008,7 @@ impl Message {
             msg_type::VIDEO_FRAME => Message::VideoFrame(VideoFrame::decode_body(payload)?),
             msg_type::VIDEO_FEEDBACK => Message::VideoFeedback(decode_body(payload)?),
             msg_type::KEYFRAME_REQUEST => Message::KeyframeRequest(decode_body(payload)?),
+            msg_type::VIDEO_OPTIONS => Message::VideoOptions(decode_body(payload)?),
             msg_type::INPUT_MOUSE => Message::InputMouse(decode_body(payload)?),
             msg_type::INPUT_KEY => Message::InputKey(decode_body(payload)?),
             msg_type::INPUT_TEXT => Message::InputText(decode_body(payload)?),
@@ -1113,6 +1132,10 @@ mod tests {
                 reason_text: "host stopped the session".to_owned(),
             }),
             Message::ViewOnly(ViewOnly { enabled: 1 }),
+            Message::VideoOptions(VideoOptions {
+                max_edge: 1280,
+                quality: 60,
+            }),
             Message::Register(Register {
                 id: *b"111222333",
                 pubkey: [0x55; 32],
@@ -1161,8 +1184,8 @@ mod tests {
     }
 
     #[test]
-    fn table_has_28_unique_types() {
-        assert_eq!(ALL_MSG_TYPES.len(), 28);
+    fn table_has_29_unique_types() {
+        assert_eq!(ALL_MSG_TYPES.len(), 29);
         let mut numbers: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();
         numbers.sort_unstable();
         let before = numbers.len();
@@ -1179,7 +1202,7 @@ mod tests {
     #[test]
     fn samples_cover_the_whole_table() {
         let samples = sample_messages();
-        assert_eq!(samples.len(), 28);
+        assert_eq!(samples.len(), 29);
         let mut from_samples: Vec<u16> = samples.iter().map(Message::msg_type).collect();
         from_samples.sort_unstable();
         let mut from_table: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();

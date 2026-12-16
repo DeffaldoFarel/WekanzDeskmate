@@ -137,6 +137,64 @@ pub fn encode_bgra_default(data: &[u8], width: u16, height: u16) -> Result<Vec<u
     encode_bgra(data, width, height, DEFAULT_JPEG_QUALITY)
 }
 
+/// Bilinear downscale of a packed BGRA image (F2-12).
+///
+/// `src` is `sw × sh × 4` bytes; `dst` is resized to `dw × dh × 4`. The same
+/// size copies through unchanged. 16-bit fixed point keeps it integer-only, so
+/// a 2560×1440 → 1280×720 pass costs a few milliseconds.
+pub fn scale_bgra(src: &[u8], sw: u16, sh: u16, dw: u16, dh: u16, dst: &mut Vec<u8>) {
+    let (swi, shi, dwi, dhi) = (sw as usize, sh as usize, dw as usize, dh as usize);
+    assert!(swi > 0 && shi > 0 && dwi > 0 && dhi > 0, "empty scale");
+    assert!(
+        src.len() >= swi * shi * 4,
+        "scale source too short: {} < {}",
+        src.len(),
+        swi * shi * 4
+    );
+    dst.clear();
+    dst.resize(dwi * dhi * 4, 0);
+    if swi == dwi && shi == dhi {
+        dst.copy_from_slice(&src[..dwi * dhi * 4]);
+        return;
+    }
+    // 16.16 fixed-point step: source coordinate = d * step >> 16.
+    let step_x = ((swi as u64) << 16) / dwi as u64;
+    let step_y = ((shi as u64) << 16) / dhi as u64;
+    for dy in 0..dhi {
+        // Centre of the destination pixel in source space, minus half a source
+        // pixel so pixel centres line up (0.5, 1.5, …) instead of edges.
+        let sy = ((dy as u64 * 2 + 1) * step_y / 2).saturating_sub(0x8000);
+        let y0 = ((sy >> 16) as usize).min(shi - 1);
+        let y1 = (y0 + 1).min(shi - 1);
+        let wy = sy & 0xffff;
+        let row0 = y0 * swi * 4;
+        let row1 = y1 * swi * 4;
+        let out_row = dy * dwi * 4;
+        for dx in 0..dwi {
+            let sx = ((dx as u64 * 2 + 1) * step_x / 2).saturating_sub(0x8000);
+            let x0 = ((sx >> 16) as usize).min(swi - 1);
+            let x1 = (x0 + 1).min(swi - 1);
+            let wx = sx & 0xffff;
+            let w00 = (0x10000 - wx) * (0x10000 - wy);
+            let w01 = wx * (0x10000 - wy);
+            let w10 = (0x10000 - wx) * wy;
+            let w11 = wx * wy;
+            let p00 = row0 + x0 * 4;
+            let p01 = row0 + x1 * 4;
+            let p10 = row1 + x0 * 4;
+            let p11 = row1 + x1 * 4;
+            let o = out_row + dx * 4;
+            for c in 0..4 {
+                let v = u64::from(src[p00 + c]) * w00
+                    + u64::from(src[p01 + c]) * w01
+                    + u64::from(src[p10 + c]) * w10
+                    + u64::from(src[p11 + c]) * w11;
+                dst[o + c] = (v >> 32) as u8;
+            }
+        }
+    }
+}
+
 /// `true` when `data` starts with SOI and ends with EOI — a cheap JPEG sanity check.
 pub fn looks_like_jpeg(data: &[u8]) -> bool {
     data.len() > 4
@@ -360,5 +418,38 @@ mod tests {
         let src = vec![0u8; 64];
         let mut out = Vec::new();
         pack_bgra(&src, 4, 4, 4, Rotation::None, &mut out);
+    }
+
+    #[test]
+    fn scale_downsamples_a_solid_colour_and_keeps_it() {
+        let src = surface(8, 6, 32, [40, 80, 120, 255]);
+        let mut dst = Vec::new();
+        scale_bgra(&src, 8, 6, 4, 3, &mut dst);
+        assert_eq!(dst.len(), 4 * 3 * 4);
+        let (pixels, rest) = dst.as_chunks::<4>();
+        assert!(rest.is_empty());
+        for px in pixels {
+            assert_eq!(px, &[40, 80, 120, 255]);
+        }
+    }
+
+    #[test]
+    fn scale_to_the_same_size_is_a_copy() {
+        let src: Vec<u8> = (0..16u8).collect();
+        let mut dst = Vec::new();
+        scale_bgra(&src, 2, 2, 2, 2, &mut dst);
+        assert_eq!(dst, src);
+    }
+
+    #[test]
+    fn scale_blends_four_neighbours() {
+        // 2×2: three 0s and one 255 → the single dest pixel averages to ~64.
+        let mut src = vec![0u8; 2 * 2 * 4];
+        src[0..4].copy_from_slice(&[255, 255, 255, 255]);
+        let mut dst = Vec::new();
+        scale_bgra(&src, 2, 2, 1, 1, &mut dst);
+        assert_eq!(dst[0], 63, "bilinear at the centre averages four pixels");
+        assert_eq!(dst[1], 63);
+        assert_eq!(dst[2], 63);
     }
 }

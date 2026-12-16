@@ -61,6 +61,8 @@ pub trait FrameSource {
     fn size(&self) -> (u16, u16);
     /// Change the JPEG quality for the following frames.
     fn set_quality(&mut self, _quality: u8) {}
+    /// Limit the streamed resolution to a longest edge in pixels (0 = native).
+    fn set_max_edge(&mut self, _max_edge: u16) {}
 }
 
 /// The human at the host answering a `CONSENT_REQUEST` (H-4).
@@ -918,6 +920,27 @@ fn run_inner(
                     }
                     Ok(Message::KeyframeRequest(req)) => {
                         gate.on_request(&req);
+                    }
+                    Ok(Message::VideoOptions(opt)) => {
+                        // F2-12: the viewer picks a lower resolution / quality.
+                        let before = deps.capture.size();
+                        deps.capture.set_max_edge(opt.max_edge);
+                        if (25..=85).contains(&opt.quality) {
+                            deps.capture.set_quality(opt.quality);
+                        }
+                        let (w, h) = deps.capture.size();
+                        log::info!(
+                            "viewer {viewer_id} set video options: max_edge={} quality={} -> {w}x{h}",
+                            opt.max_edge,
+                            opt.quality
+                        );
+                        if (w, h) != before {
+                            let config = config_for(w, h, deps.fps, deps.quality);
+                            if let Ok(payload) = Message::VideoConfig(config).encode_payload() {
+                                let _ =
+                                    out.sealed(msg_type::VIDEO_CONFIG, &payload, &mut transport);
+                            }
+                        }
                     }
                     Ok(_) => {}
                     Err(e) => log::debug!("unknown payload from {viewer_id}: {e}"),

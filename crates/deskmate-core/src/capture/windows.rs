@@ -26,14 +26,30 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_WAIT_TIMEOUT,
-    DXGI_OUTDUPL_FRAME_INFO, IDXGIAdapter, IDXGIDevice, IDXGIOutput, IDXGIOutput1,
-    IDXGIOutputDuplication, IDXGIResource,
+    DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_POINTER_SHAPE_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR, DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR,
+    DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME, IDXGIAdapter, IDXGIDevice, IDXGIOutput,
+    IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
 };
 use windows::core::Interface;
 
-use super::mjpeg::{Rotation, encode_bgra, pack_bgra};
+use super::mjpeg::{Rotation, encode_bgra, pack_bgra, scale_bgra};
 use super::{CaptureError, FRAME_WAIT_MS, Frame, ScreenCapture, TARGET_FPS, micros_since};
 use crate::protocol::msg::codec;
+
+/// One pointer shape (cursor image) as DXGI handed it to us (F2-11).
+struct PointerShape {
+    /// `DXGI_OUTDUPL_POINTER_SHAPE_TYPE_*` value.
+    kind: u32,
+    width: u32,
+    height: u32,
+    /// Bytes per row of `pixels`.
+    pitch: u32,
+    hotspot: (i32, i32),
+    /// `true` when a COLOR shape has no alpha channel (any alpha != 0 wins).
+    has_alpha: bool,
+    pixels: Vec<u8>,
+}
 
 /// An open Desktop Duplication capture on one output (monitor).
 pub struct DxgiCapture {
@@ -45,15 +61,43 @@ pub struct DxgiCapture {
     output_index: u32,
     /// JPEG quality (0–100).
     quality: u8,
-    /// Output geometry after rotation (what the JPEG will be).
+    /// Native output geometry after rotation (what `packed` holds).
+    surface_out: (u16, u16),
+    /// Streamed geometry after rotation and optional downscale (F2-12).
     out_size: (u16, u16),
-    /// Packed BGRA scratch, reused across frames.
+    /// Longest edge requested by the viewer; 0 = native.
+    target_edge: u16,
+    /// Packed BGRA scratch (native size), reused across frames.
     packed: Vec<u8>,
+    /// Downscaled BGRA scratch, reused across frames.
+    scaled: Vec<u8>,
+    /// Latest cursor image, when DXGI gave us one (F2-11).
+    pointer: Option<PointerShape>,
+    /// Latest cursor position in desktop coordinates and its visibility.
+    pointer_pos: (i32, i32),
+    pointer_visible: bool,
+    pointer_seen: bool,
     /// Monotonic origin for `Frame::ts_us`.
     started: Instant,
     frame_seq: u32,
     /// How long `AcquireNextFrame` waits for a change.
     wait_ms: u32,
+}
+
+/// Streamed size for a native size and a longest-edge limit (even dimensions).
+fn scaled_size(native: (u16, u16), max_edge: u16) -> (u16, u16) {
+    let (w, h) = (u32::from(native.0), u32::from(native.1));
+    let longest = w.max(h);
+    if max_edge == 0 || u32::from(max_edge) >= longest || longest == 0 {
+        return native;
+    }
+    let e = u32::from(max_edge);
+    let (nw, nh) = if w >= h {
+        (e, (h * e / w).max(1))
+    } else {
+        ((w * e / h).max(1), e)
+    };
+    (((nw & !1).max(2)) as u16, ((nh & !1).max(2)) as u16)
 }
 
 fn rotation_from(mode: DXGI_MODE_ROTATION) -> Rotation {
@@ -173,16 +217,24 @@ impl DxgiCapture {
     pub fn new(output_index: u32, quality: u8) -> Result<DxgiCapture, CaptureError> {
         let session = open(output_index)?;
         let out = session.rotation.apply(session.surface.0, session.surface.1);
+        let surface_out = (
+            out.0.min(u16::MAX as u32) as u16,
+            out.1.min(u16::MAX as u32) as u16,
+        );
         Ok(DxgiCapture {
             session: Some(session),
             staging: None,
             output_index,
             quality,
-            out_size: (
-                out.0.min(u16::MAX as u32) as u16,
-                out.1.min(u16::MAX as u32) as u16,
-            ),
+            surface_out,
+            out_size: surface_out,
+            target_edge: 0,
             packed: Vec::new(),
+            scaled: Vec::new(),
+            pointer: None,
+            pointer_pos: (0, 0),
+            pointer_visible: false,
+            pointer_seen: false,
             started: Instant::now(),
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
@@ -230,6 +282,26 @@ impl DxgiCapture {
         self.quality = quality;
     }
 
+    /// Limit the streamed frame to a longest edge in pixels (0 = native).
+    ///
+    /// The capture keeps reading the native surface; only the encoded frame is
+    /// downscaled (bilinear) — enough to lift a 2560×1440 stream from ~8 fps to
+    /// 20+ fps on a phone link (F2-12).
+    pub fn set_max_edge(&mut self, max_edge: u16) {
+        self.target_edge = max_edge;
+        self.out_size = scaled_size(self.surface_out, max_edge);
+    }
+
+    /// Longest edge currently requested (0 = native).
+    pub fn max_edge(&self) -> u16 {
+        self.target_edge
+    }
+
+    /// Size of the frames actually encoded (after scale).
+    pub fn streamed_size(&self) -> (u16, u16) {
+        self.out_size
+    }
+
     /// Re-open the duplication, keeping the frame counter and clock.
     ///
     /// Called automatically once per [`DxgiCapture::next_frame`] after
@@ -242,10 +314,11 @@ impl DxgiCapture {
         self.staging = None;
         let session = open(self.output_index)?;
         let out = session.rotation.apply(session.surface.0, session.surface.1);
-        self.out_size = (
+        self.surface_out = (
             out.0.min(u16::MAX as u32) as u16,
             out.1.min(u16::MAX as u32) as u16,
         );
+        self.out_size = scaled_size(self.surface_out, self.target_edge);
         self.session = Some(session);
         Ok(())
     }
@@ -277,6 +350,10 @@ impl ScreenCapture for DxgiCapture {
 
     fn size(&self) -> (u16, u16) {
         self.out_size
+    }
+
+    fn set_max_edge(&mut self, max_edge: u16) {
+        DxgiCapture::set_max_edge(self, max_edge);
     }
 }
 
@@ -330,33 +407,85 @@ impl DxgiCapture {
         info: &DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<IDXGIResource>,
     ) -> Result<Frame, CaptureError> {
-        // Pointer-only updates carry no desktop image (LastPresentTime == 0 and
-        // no accumulated frames): report "nothing new" without touching the GPU.
-        //
-        // Exception: the very first acquisition after the duplication opens.
-        // DXGI hands back the current desktop even when nothing was presented
-        // since `DuplicateOutput` (both counters zero). Dropping it left the
-        // viewer on a placeholder until something on the host moved — seen as
-        // 4–40 s "frame pertama" times on a static desktop.
-        if info.LastPresentTime == 0 && info.AccumulatedFrames == 0 && self.frame_seq > 0 {
+        let first = self.frame_seq == 0;
+        let desktop_changed = info.LastPresentTime != 0 || info.AccumulatedFrames != 0 || first;
+
+        // Pointer state (cursor shape + position) rides on any acquisition:
+        // DXGI reports a cursor-only move as a frame with no new desktop image.
+        let mut pointer_dirty = false;
+        if info.PointerShapeBufferSize != 0
+            && let Some(shape) =
+                read_pointer_shape(&session.duplication, info.PointerShapeBufferSize)
+        {
+            self.pointer = Some(shape);
+            pointer_dirty = true;
+        }
+        let visible = info.PointerPosition.Visible.as_bool();
+        let pos = (
+            info.PointerPosition.Position.x,
+            info.PointerPosition.Position.y,
+        );
+        if !self.pointer_seen || pos != self.pointer_pos || visible != self.pointer_visible {
+            self.pointer_pos = pos;
+            self.pointer_visible = visible;
+            self.pointer_seen = true;
+            pointer_dirty = true;
+        }
+
+        if !desktop_changed && !pointer_dirty {
             return Err(CaptureError::Timeout);
         }
-        let Some(resource) = resource else {
-            return if self.frame_seq == 0 {
-                Err(CaptureError::Timeout)
-            } else {
-                Err(CaptureError::Internal(
-                    "AcquireNextFrame succeeded without a resource".to_owned(),
-                ))
-            };
-        };
-        // SAFETY: the duplication always hands back a texture2d-backed resource.
-        let texture: ID3D11Texture2D = resource
-            .cast()
-            .map_err(|e| win_err("IDXGIResource -> ID3D11Texture2D", e))?;
 
-        // Lazily (re)create the staging texture, because a mode change gives a
-        // new surface size on the same duplication.
+        if desktop_changed {
+            let Some(resource) = resource else {
+                return if first {
+                    Err(CaptureError::Timeout)
+                } else {
+                    Err(CaptureError::Internal(
+                        "AcquireNextFrame succeeded without a resource".to_owned(),
+                    ))
+                };
+            };
+            // SAFETY: the duplication always hands back a texture2d-backed resource.
+            let texture: ID3D11Texture2D = resource
+                .cast()
+                .map_err(|e| win_err("IDXGIResource -> ID3D11Texture2D", e))?;
+            self.ensure_staging(session)?;
+            let staging = self
+                .staging
+                .as_ref()
+                .ok_or_else(|| CaptureError::Internal("staging texture missing".to_owned()))?;
+            let src: ID3D11Resource = texture
+                .cast()
+                .map_err(|e| win_err("texture -> ID3D11Resource", e))?;
+            let dst: ID3D11Resource = staging
+                .cast()
+                .map_err(|e| win_err("staging -> ID3D11Resource", e))?;
+            // SAFETY: valid source and destination resources, both live, same size/format.
+            unsafe { session.context.CopyResource(&dst, &src) };
+        }
+
+        // Pack the staging texture (the fresh desktop, or the one already
+        // copied for a cursor-only move) into the native-size BGRA buffer.
+        self.pack_staging(session)?;
+
+        if self.pointer_visible
+            && session.rotation == Rotation::None
+            && let Some(shape) = &self.pointer
+        {
+            composite_pointer(
+                &mut self.packed,
+                self.surface_out.0,
+                self.surface_out.1,
+                shape,
+                self.pointer_pos,
+            );
+        }
+
+        self.encode_current()
+    }
+
+    fn ensure_staging(&mut self, session: &Session) -> Result<(), CaptureError> {
         if self.staging.is_none() {
             self.staging = Some(create_staging(
                 &session.device,
@@ -364,22 +493,19 @@ impl DxgiCapture {
                 session.surface.1,
             )?);
         }
+        Ok(())
+    }
+
+    /// Map the staging texture (CPU-readable) and pack it into `self.packed`.
+    fn pack_staging(&mut self, session: &Session) -> Result<(), CaptureError> {
+        self.ensure_staging(session)?;
         let staging = self
             .staging
             .as_ref()
             .ok_or_else(|| CaptureError::Internal("staging texture missing".to_owned()))?;
-
-        // SAFETY: both interfaces are live D3D11 resources of the same size and
-        // format; CopyResource requires identical dimensions, which we checked.
-        // SAFETY: `copy_resource` performs the guarded call.
-        let src: ID3D11Resource = texture
-            .cast()
-            .map_err(|e| win_err("texture -> ID3D11Resource", e))?;
         let dst: ID3D11Resource = staging
             .cast()
             .map_err(|e| win_err("staging -> ID3D11Resource", e))?;
-        // SAFETY: valid source and destination resources, both live.
-        unsafe { session.context.CopyResource(&dst, &src) };
 
         // Map the staging texture for CPU read.
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -424,20 +550,206 @@ impl DxgiCapture {
         };
         // SAFETY: the pointer is never used after Unmap.
         unsafe { session.context.Unmap(&dst, 0) };
-        copy_result?;
+        copy_result
+    }
 
-        let data = encode_bgra(&self.packed, self.out_size.0, self.out_size.1, self.quality)?;
+    /// Encode `self.packed` at the streamed size (scaled when a max edge is set).
+    fn encode_current(&mut self) -> Result<Frame, CaptureError> {
+        let (ow, oh) = self.out_size;
+        let data = if (ow, oh) == self.surface_out {
+            encode_bgra(&self.packed, ow, oh, self.quality)?
+        } else {
+            scale_bgra(
+                &self.packed,
+                self.surface_out.0,
+                self.surface_out.1,
+                ow,
+                oh,
+                &mut self.scaled,
+            );
+            encode_bgra(&self.scaled, ow, oh, self.quality)?
+        };
 
         self.frame_seq = self.frame_seq.wrapping_add(1);
         Ok(Frame {
             data,
-            width: self.out_size.0,
-            height: self.out_size.1,
+            width: ow,
+            height: oh,
             ts_us: micros_since(self.started),
             codec: codec::JPEG,
             keyframe: true,
             frame_seq: self.frame_seq,
         })
+    }
+}
+
+/// Grab the latest pointer shape (cursor image) from DXGI (F2-11).
+fn read_pointer_shape(dup: &IDXGIOutputDuplication, buffer_size: u32) -> Option<PointerShape> {
+    let mut buf = vec![0u8; buffer_size as usize];
+    let mut info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+    let mut required: u32 = 0;
+    // SAFETY: `buf` is writable for `buffer_size` bytes; both out-pointers are
+    // live locals.
+    let ok = unsafe {
+        dup.GetFramePointerShape(
+            buffer_size,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut required,
+            &mut info,
+        )
+    }
+    .is_ok();
+    if !ok || info.Width == 0 || info.Height == 0 {
+        return None;
+    }
+    let len = (required.min(buffer_size) as usize).min(buf.len());
+    buf.truncate(len);
+    let has_alpha = info.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32
+        && buf.as_chunks::<4>().0.iter().any(|p| p[3] != 0);
+    Some(PointerShape {
+        kind: info.Type,
+        width: info.Width,
+        height: info.Height,
+        pitch: info.Pitch,
+        hotspot: (info.HotSpot.x, info.HotSpot.y),
+        has_alpha,
+        pixels: buf,
+    })
+}
+
+/// Draw the pointer shape over packed BGRA pixels; `pos` is the hotspot in
+/// desktop coordinates.
+fn composite_pointer(
+    base: &mut [u8],
+    width: u16,
+    height: u16,
+    shape: &PointerShape,
+    pos: (i32, i32),
+) {
+    let (w, h) = (i32::from(width), i32::from(height));
+    let pitch = shape.pitch as usize;
+    if pitch == 0 {
+        return;
+    }
+    let ox = pos.0 - shape.hotspot.0;
+    let oy = pos.1 - shape.hotspot.1;
+    match shape.kind {
+        k if k == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 => {
+            // AND-mask rows first, then XOR-mask rows; every row starts on a
+            // `pitch` boundary and holds `width` bits, most significant first.
+            let rows = shape.height as usize / 2;
+            for sy in 0..rows {
+                let dy = oy + sy as i32;
+                if dy < 0 || dy >= h {
+                    continue;
+                }
+                let and_row = sy * pitch;
+                let xor_row = (rows + sy) * pitch;
+                for sx in 0..shape.width as usize {
+                    let dx = ox + sx as i32;
+                    if dx < 0 || dx >= w {
+                        continue;
+                    }
+                    let byte = sx / 8;
+                    let bit = 0x80u8 >> (sx % 8);
+                    let and = shape
+                        .pixels
+                        .get(and_row + byte)
+                        .is_some_and(|b| b & bit != 0);
+                    let xor = shape
+                        .pixels
+                        .get(xor_row + byte)
+                        .is_some_and(|b| b & bit != 0);
+                    let o = (dy as usize * width as usize + dx as usize) * 4;
+                    let px = &mut base[o..o + 4];
+                    if and {
+                        if xor {
+                            px[0] = !px[0];
+                            px[1] = !px[1];
+                            px[2] = !px[2];
+                        }
+                    } else if xor {
+                        px[0] = 255;
+                        px[1] = 255;
+                        px[2] = 255;
+                    } else {
+                        px[0] = 0;
+                        px[1] = 0;
+                        px[2] = 0;
+                    }
+                    px[3] = 255;
+                }
+            }
+        }
+        k if k == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR.0 as u32 => {
+            for sy in 0..shape.height as i32 {
+                let dy = oy + sy;
+                if dy < 0 || dy >= h {
+                    continue;
+                }
+                for sx in 0..shape.width as i32 {
+                    let dx = ox + sx;
+                    if dx < 0 || dx >= w {
+                        continue;
+                    }
+                    let p = sy as usize * pitch + sx as usize * 4;
+                    let Some(src) = shape.pixels.get(p..p + 4) else {
+                        continue;
+                    };
+                    let o = (dy as usize * width as usize + dx as usize) * 4;
+                    let px = &mut base[o..o + 4];
+                    match src[3] {
+                        0 => {
+                            px[0] = src[0];
+                            px[1] = src[1];
+                            px[2] = src[2];
+                            px[3] = 255;
+                        }
+                        255 => {
+                            px[0] = !px[0];
+                            px[1] = !px[1];
+                            px[2] = !px[2];
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {
+            // COLOR: 32bpp BGRA, alpha-blended. A shape whose alpha byte is 0
+            // everywhere (no alpha channel) is painted fully opaque.
+            for sy in 0..shape.height as i32 {
+                let dy = oy + sy;
+                if dy < 0 || dy >= h {
+                    continue;
+                }
+                for sx in 0..shape.width as i32 {
+                    let dx = ox + sx;
+                    if dx < 0 || dx >= w {
+                        continue;
+                    }
+                    let p = sy as usize * pitch + sx as usize * 4;
+                    let Some(src) = shape.pixels.get(p..p + 4) else {
+                        continue;
+                    };
+                    let a = if shape.has_alpha {
+                        u32::from(src[3])
+                    } else {
+                        255
+                    };
+                    if a == 0 {
+                        continue;
+                    }
+                    let o = (dy as usize * width as usize + dx as usize) * 4;
+                    let px = &mut base[o..o + 4];
+                    for c in 0..3 {
+                        px[c] =
+                            ((u32::from(src[c]) * a + u32::from(px[c]) * (255 - a)) / 255) as u8;
+                    }
+                    px[3] = 255;
+                }
+            }
+        }
     }
 }
 
@@ -672,5 +984,67 @@ mod tests {
             Err(e) if e.is_timeout() => {}
             Err(e) => panic!("capture failed after reinit: {e}"),
         }
+    }
+
+    #[test]
+    fn scaled_size_keeps_the_aspect_and_evens_out() {
+        assert_eq!(scaled_size((2560, 1440), 0), (2560, 1440));
+        assert_eq!(scaled_size((2560, 1440), 4000), (2560, 1440));
+        assert_eq!(scaled_size((2560, 1440), 1280), (1280, 720));
+        assert_eq!(scaled_size((2560, 1440), 854), (854, 480));
+        // Portrait display scales the other way round.
+        assert_eq!(scaled_size((1440, 2560), 720), (404, 720));
+        // Odd results are rounded down to even dimensions.
+        assert_eq!(scaled_size((2560, 1440), 1279), (1278, 718));
+    }
+
+    /// COLOR pointer: one pixel of a 2×2 shape with a semi-transparent alpha
+    /// blends over the desktop; a fully transparent pixel leaves it untouched.
+    #[test]
+    fn composite_pointer_blends_a_color_shape() {
+        let mut base = vec![0u8; 4 * 4 * 4]; // 4×4 black
+        let shape = PointerShape {
+            kind: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR.0 as u32,
+            width: 2,
+            height: 2,
+            pitch: 8,
+            hotspot: (0, 0),
+            has_alpha: true,
+            pixels: vec![
+                255, 0, 0, 255, // row 0 px 0: opaque blue
+                0, 0, 0, 0, // row 0 px 1: fully transparent
+                0, 0, 0, 128, // row 1 px 0: half transparent
+                0, 0, 0, 0,
+            ],
+        };
+        composite_pointer(&mut base, 4, 4, &shape, (1, 1));
+        let px = |b: &[u8], x: usize, y: usize| {
+            let o = (y * 4 + x) * 4;
+            [b[o], b[o + 1], b[o + 2], b[o + 3]]
+        };
+        assert_eq!(px(&base, 1, 1), [255, 0, 0, 255], "opaque blue pixel");
+        assert_eq!(px(&base, 2, 1), [0, 0, 0, 0], "transparent leaves black");
+        assert_eq!(px(&base, 1, 2), [0, 0, 0, 255], "128 alpha over black");
+        assert_eq!(px(&base, 0, 0), [0, 0, 0, 0], "outside the shape untouched");
+    }
+
+    /// MONOCHROME pointer: AND=0/XOR=1 paints white, AND=0/XOR=0 black,
+    /// AND=1/XOR=0 leaves the desktop pixel alone.
+    #[test]
+    fn composite_pointer_draws_a_monochrome_shape() {
+        let mut base = vec![10u8; 3 * 2 * 4]; // 3×2 dark grey (BGRA 10)
+        let shape = PointerShape {
+            kind: DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32,
+            width: 8,
+            height: 2, // 1 row of AND + 1 row of XOR
+            pitch: 1,
+            hotspot: (0, 0),
+            has_alpha: false,
+            pixels: vec![0x80, 0x20],
+        };
+        composite_pointer(&mut base, 3, 2, &shape, (0, 0));
+        assert_eq!(&base[0..3], &[10, 10, 10], "AND=1 XOR=0 keeps desktop");
+        assert_eq!(&base[4..7], &[0, 0, 0], "AND=0 XOR=0 paints black");
+        assert_eq!(&base[8..11], &[255, 255, 255], "AND=0 XOR=1 paints white");
     }
 }

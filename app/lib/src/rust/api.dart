@@ -82,6 +82,10 @@ abstract class MobileViewer implements RustOpaqueInterface {
   /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
   Future<void> sendViewOnly({required bool enabled});
 
+  /// Ask the host for a lower stream resolution / different JPEG quality
+  /// (F2-12). `max_edge` 0 = native; `quality` 0 = keep the host default.
+  Future<void> setVideoOptions({required int maxEdge, required int quality});
+
   /// Current counters + RTT.
   Future<MobileStats> stats();
 

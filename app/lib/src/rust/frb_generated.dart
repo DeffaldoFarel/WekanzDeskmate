@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1891422677;
+  int get rustContentHash => -922681324;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -142,6 +142,12 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiMobileViewerSendViewOnly({
     required MobileViewer that,
     required bool enabled,
+  });
+
+  Future<void> crateApiMobileViewerSetVideoOptions({
+    required MobileViewer that,
+    required int maxEdge,
+    required int quality,
   });
 
   Future<MobileStats> crateApiMobileViewerStats({required MobileViewer that});
@@ -642,6 +648,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerSetVideoOptions({
+    required MobileViewer that,
+    required int maxEdge,
+    required int quality,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          sse_encode_u_16(maxEdge, serializer);
+          sse_encode_u_8(quality, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 13,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerSetVideoOptionsConstMeta,
+        argValues: [that, maxEdge, quality],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerSetVideoOptionsConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_set_video_options",
+        argNames: ["that", "maxEdge", "quality"],
+      );
+
+  @override
   Future<MobileStats> crateApiMobileViewerStats({required MobileViewer that}) {
     return handler.executeNormal(
       NormalTask(
@@ -654,7 +700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -685,7 +731,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -721,7 +767,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -754,7 +800,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -1528,6 +1574,15 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
   /// Ask the host to ignore (`true`) or accept (`false`) input (V-11).
   Future<void> sendViewOnly({required bool enabled}) => RustLib.instance.api
       .crateApiMobileViewerSendViewOnly(that: this, enabled: enabled);
+
+  /// Ask the host for a lower stream resolution / different JPEG quality
+  /// (F2-12). `max_edge` 0 = native; `quality` 0 = keep the host default.
+  Future<void> setVideoOptions({required int maxEdge, required int quality}) =>
+      RustLib.instance.api.crateApiMobileViewerSetVideoOptions(
+        that: this,
+        maxEdge: maxEdge,
+        quality: quality,
+      );
 
   /// Current counters + RTT.
   Future<MobileStats> stats() =>

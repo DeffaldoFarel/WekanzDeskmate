@@ -31,7 +31,7 @@ use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
     AuthFailed, AuthResponse, Bye, ErrorMsg, Hello, InputKey, InputMouse, InputText, Message, Ping,
-    Pong, VideoConfig, ViewOnly, auth_mode, decision, mouse_kind, msg_type,
+    Pong, VideoConfig, VideoOptions, ViewOnly, auth_mode, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
@@ -838,6 +838,17 @@ impl ViewerSession {
         });
         self.send_sealed(
             msg_type::VIEW_ONLY,
+            &msg.encode_payload().map_err(protocol)?,
+        )
+    }
+
+    /// Ask the host to stream at a smaller resolution / different quality
+    /// (F2-12). `max_edge` is the longest edge in pixels (0 = native);
+    /// `quality` is 25..=85 or 0 to keep the host's current setting.
+    pub fn set_video_options(&mut self, max_edge: u16, quality: u8) -> Result<(), ViewerError> {
+        let msg = Message::VideoOptions(VideoOptions { max_edge, quality });
+        self.send_sealed(
+            msg_type::VIDEO_OPTIONS,
             &msg.encode_payload().map_err(protocol)?,
         )
     }

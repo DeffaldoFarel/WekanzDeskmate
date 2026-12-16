@@ -79,6 +79,7 @@ Semua `msg_type` terdaftar di sini. Nomor tidak boleh dipakai ulang.
 | 0x0202 | `VIDEO_FRAME` | host → viewer | **datagram** | header frame + potongan payload |
 | 0x0203 | `VIDEO_FEEDBACK` | viewer → host | **datagram** | packet loss, rtt, fps diterima → host menyesuaikan bitrate |
 | 0x0204 | `KEYFRAME_REQUEST` | viewer → host | reliable | minta keyframe (setelah loss parah / connect baru) |
+| 0x0205 | `VIDEO_OPTIONS` | viewer → host | reliable | `max_edge` u16 + `quality` u8: minta resolusi/quality stream lebih kecil (F2-12) |
 
 ### 3.3 Input — `0x03xx`
 
@@ -290,6 +291,17 @@ Angka langkah yang dipakai implementasi (`video::feedback::QualityController`): 
 | Field | Tipe |
 |---|---|
 | reason | u8 (0=connect, 1=loss, 2=manual) |
+
+### 5.4b `VIDEO_OPTIONS` (0x0205, reliable, viewer → host)
+
+| Field | Tipe | Keterangan |
+|---|---|---|
+| max_edge | u16 | sisi terpanjang frame yang diminta (piksel); 0 = resolusi native |
+| quality | u8 | 25..85; 0 = pakai setelan host saat ini |
+
+Host men-scale (bilinear) frame ke `max_edge` dengan rasio aspek tetap dan
+dimensi genap, lalu mengirim `VIDEO_CONFIG` baru bila ukuran output berubah.
+Default setelah `AUTH_OK`: native (sama dengan `max_edge = 0`).
 
 ### 5.5 `INPUT_MOUSE` (0x0301, reliable, viewer → host)
 

@@ -82,6 +82,9 @@ class _ConnectPageState extends State<ConnectPage> {
   bool _trackpad = false;
   bool _viewOnly = false;
 
+  // --- stream resolution (F2-12): 0 = native, else longest edge in pixels ---
+  int _maxEdge = 0;
+
   // --- auto-reconnect (F2-8) ---
   bool _manualDisconnect = false;
 
@@ -314,6 +317,7 @@ class _ConnectPageState extends State<ConnectPage> {
       });
       _enterSessionUi();
       unawaited(_pump(viewer));
+      _applyResolution(viewer);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -343,6 +347,11 @@ class _ConnectPageState extends State<ConnectPage> {
         }
         setState(() {
           if (frame != null) {
+            if (frame.width != _videoW || frame.height != _videoH) {
+              // F2-12: the host rescaled the stream after VIDEO_OPTIONS.
+              _videoW = frame.width;
+              _videoH = frame.height;
+            }
             _frame = frame.data;
           }
         });
@@ -409,6 +418,7 @@ class _ConnectPageState extends State<ConnectPage> {
         });
         _enterSessionUi();
         unawaited(_pump(viewer));
+        _applyResolution(viewer);
         return;
       } catch (e) {
         if (!mounted) return;
@@ -423,9 +433,27 @@ class _ConnectPageState extends State<ConnectPage> {
     }
   }
 
+  /// F2-12: kirim pilihan resolusi ke host (sesi baru selalu mulai native).
+  void _applyResolution(MobileViewer viewer) {
+    if (_maxEdge == 0) return;
+    unawaited(
+      viewer
+          .setVideoOptions(maxEdge: _maxEdge, quality: 0)
+          .catchError((Object _) {}),
+    );
+  }
+
+  /// Pilih resolusi stream: 0 = asli, atau sisi terpanjang dalam piksel.
+  void _setResolution(int edge) {
+    setState(() => _maxEdge = edge);
+    final viewer = _viewer;
+    if (viewer != null) {
+      _applyResolution(viewer);
+    }
+  }
+
   Future<void> _disconnect() async {
     _manualDisconnect = true;
-
     final viewer = _viewer;
     _viewer = null;
     if (viewer != null) {
@@ -518,6 +546,18 @@ class _ConnectPageState extends State<ConnectPage> {
               tooltip: _showQuality ? 'Sembunyikan kualitas' : 'Tampilkan kualitas',
               icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
               onPressed: () => setState(() => _showQuality = !_showQuality),
+            ),
+            PopupMenuButton<int>(
+              tooltip: 'Resolusi stream',
+              icon: const Icon(Icons.aspect_ratio),
+              initialValue: _maxEdge,
+              onSelected: _setResolution,
+              itemBuilder: (context) => const [
+                PopupMenuItem(value: 0, child: Text('Asli (resolusi layar)')),
+                PopupMenuItem(value: 1920, child: Text('1920 × 1080')),
+                PopupMenuItem(value: 1280, child: Text('1280 × 720')),
+                PopupMenuItem(value: 854, child: Text('854 × 480')),
+              ],
             ),
             IconButton(
               tooltip: 'Disconnect',

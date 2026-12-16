@@ -179,6 +179,14 @@ impl MobileViewer {
         self.session.send_view_only(enabled).map_err(viewer_error)
     }
 
+    /// Ask the host for a lower stream resolution / different JPEG quality
+    /// (F2-12). `max_edge` 0 = native; `quality` 0 = keep the host default.
+    pub fn set_video_options(&mut self, max_edge: u16, quality: u8) -> Result<(), String> {
+        self.session
+            .set_video_options(max_edge, quality)
+            .map_err(viewer_error)
+    }
+
     /// Send `BYE` and half-close the session.
     pub fn close(&mut self) -> Result<(), String> {
         self.session.close(0, "bye").map_err(viewer_error)

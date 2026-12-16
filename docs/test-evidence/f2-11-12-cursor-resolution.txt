@@ -1,0 +1,58 @@
+# F2-11 (kursor) + F2-12 (pilih resolusi) — bukti uji (2026-12-16)
+
+Host uji: `deskmate-host.exe` build 19:16 (dist), dijalankan headless dengan
+`APPDATA=E:\tmp\dmtest` (identitas & password terpisah dari host Kak) supaya
+tidak menyentuh `password.bin` host asli. Emulator `Pixel_10_Pro_XL`, APK
+release baru, lewat relay VPS. ID host uji `645316455`, viewer `467782437`.
+
+## F2-11 — Kursor tampil di video
+
+- `DxgiCapture` kini membaca `info.PointerPosition` + `GetFramePointerShape`
+  (`PointerShape`: kind, width/height, pitch, hotspot, pixels) setiap
+  akuisisi. `composite_pointer` menggambar shape di atas BGRA sebelum encode:
+  - COLOR: alpha blend (shape tanpa alpha → opak),
+  - MONOCHROME: AND/XOR mask,
+  - MASKED_COLOR: replace/invert.
+- Perpindahan kursor saja (tanpa perubahan desktop) menghasilkan frame:
+  staging di-pack ulang lalu di-encode (pointer_dirty).
+- Bukti: setelah konek, `SetCursorPos (1200, 700)` di host → screenshot
+  emulator menampilkan arah panah putih Windows di atas halaman browser
+  (`Allow models hosted in China`), sebelumnya tanpa panah.
+- Batasan: compositing di-skip saat rotasi layar ≠ 0 (belum didukung).
+
+## F2-12 — Pilih resolusi dari Android (`VIDEO_OPTIONS` 0x0205)
+
+- Protokol: `VIDEO_OPTIONS` (viewer → host, reliable): `max_edge: u16`
+  (0 = native), `quality: u8` (0 = host default). ADR-0005, docs/protocol.md
+  §3.2 + §5.4b, `ALL_MSG_TYPES` 28 → 29, `sample_messages` 29.
+- Host: `capture.set_max_edge()` → `scaled_size()` (rasio aspek, dimensi
+  genap) + `scale_bgra` (bilinear fixed-point); bila ukuran berubah host
+  mengirim `VIDEO_CONFIG` baru. `TestCapture` di tes integrasi juga
+  di-scale.
+- App: ikon `aspect_ratio` di AppBar → menu `Asli (resolusi layar)`,
+  `1920 × 1080`, `1280 × 720`, `854 × 480`; pilihan dikirim
+  `viewer.setVideoOptions(maxEdge: edge, quality: 0)` dan diulang setelah
+  (re)connect; `_videoW/_videoH` mengikuti ukuran frame baru.
+
+### Bukti runtime (emulator → relay → host uji)
+
+1. Connect: chip `host 645316455 • terhubung • 2560×1440 • frame pertama 562 ms`.
+2. Menu resolusi dibuka (4 opsi tampil), pilih `1280 × 720`.
+3. Log host: `viewer 467782437 set video options: max_edge=1280 quality=0 -> 1280x720`.
+4. Chip: `host 645316455 • terhubung • 1280×720 • frame pertama 562 ms`;
+   gambar desktop tetap tampil (aspect sama).
+5. Sapu kursor host 120× (25 ms) → chip `30.0 fps • 16.4 Mbps • 82 ms`
+   (sebelumnya di 2560×1440 ~8 fps; enkoding JPEG 2K jadi bottleneck).
+
+### Tes
+
+- `capture::mjpeg::tests::scale_*` (3 tes: warna solid, salinan 1:1, rata-rata
+  bilinear 2×2→1×1 = 63).
+- `capture::windows::tests::scaled_size_keeps_the_aspect_and_evens_out`,
+  `composite_pointer_blends_a_color_shape`,
+  `composite_pointer_draws_a_monochrome_shape`.
+- Integrasi host `video_options_resizes_the_stream`: native 64×48 →
+  `max_edge=32` → `VIDEO_CONFIG 32×24` + frame 32×24 → `max_edge=0` → 64×48.
+- `cargo test --workspace` hijau (core 300 tes), `cargo clippy -D warnings`
+  bersih, `cargo fmt --check` bersih, `flutter analyze` bersih,
+  `flutter test` 13 lulus.
