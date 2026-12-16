@@ -15,8 +15,9 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_JOURNALPLAYBACK, DESKTOP_READOBJECTS,
     DESKTOP_WRITEOBJECTS, HDESK, OpenInputDesktop, SetThreadDesktop,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, SendInput};
 
-use crate::input::windows::{key_input, mouse_inputs, text_inputs};
+use crate::input::windows::{key_input, send_mouse, text_inputs};
 use crate::input::{InjectedEvent, InputError};
 
 /// Rights the thread's desktop handle needs for `SendInput`.
@@ -60,36 +61,36 @@ pub fn send_events_on_desktop(events: &[InjectedEvent]) -> Result<(), InputError
 }
 
 fn inject(events: &[InjectedEvent]) -> Result<(), InputError> {
-    for ev in events {
-        let inputs: Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT> = match ev {
+    for event in events {
+        match event {
             InjectedEvent::Key {
                 scancode,
                 extended,
                 down,
-            } => vec![key_input(*scancode, *extended, *down)],
-            InjectedEvent::Text(text) => text_inputs(text),
-            other => mouse_inputs(other),
-        };
-        if inputs.is_empty() {
-            continue;
+            } => send(&[key_input(*scancode, *extended, *down)])?,
+            InjectedEvent::Text(text) => send(&text_inputs(text))?,
+            // The helper shows the primary display, so the pointer stays there.
+            mouse => send_mouse(mouse, None, send)?,
         }
-        // SAFETY: `inputs` is a valid slice of INPUT structs; SendInput
-        // reads exactly `len` elements and does not retain the pointer.
-        let sent = unsafe {
-            windows::Win32::UI::Input::KeyboardAndMouse::SendInput(
-                &inputs,
-                std::mem::size_of::<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>() as i32,
-            )
-        };
-        if sent as usize != inputs.len() {
-            // SAFETY: reading the thread's last-error value, no pointers.
-            let err = unsafe { GetLastError() };
-            return Err(InputError::Sink(format!(
-                "SendInput (secure desktop) injected {sent} of {} events (error {})",
-                inputs.len(),
-                err.0
-            )));
-        }
+    }
+    Ok(())
+}
+
+fn send(inputs: &[INPUT]) -> Result<(), InputError> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `inputs` is a valid slice of INPUT structs; SendInput reads
+    // exactly `len` elements and does not retain the pointer.
+    let sent = unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32) };
+    if sent as usize != inputs.len() {
+        // SAFETY: reading the thread's last-error value, no pointers.
+        let err = unsafe { GetLastError() };
+        return Err(InputError::Sink(format!(
+            "SendInput (secure desktop) injected {sent} of {} events (error {})",
+            inputs.len(),
+            err.0
+        )));
     }
     Ok(())
 }

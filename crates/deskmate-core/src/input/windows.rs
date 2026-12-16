@@ -6,23 +6,29 @@
 //!
 //! Absolute mouse moves use the protocol's already-normalised `0..=65535`
 //! coordinates with `MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE` over the primary
-//! screen. Keys are sent as **scan codes** (`KEYEVENTF_SCANCODE`), never as
+//! screen, or converted to the virtual desktop (`MOUSEEVENTF_VIRTUALDESK`) when
+//! the viewer watches another display (ADR-0007). Relative moves are kept on the
+//! watched display: a pointer outside the picture is lost for the viewer. Keys are sent as **scan codes** (`KEYEVENTF_SCANCODE`), never as
 //! virtual keys, so they arrive the same as a physical keyboard (games and
 //! DirectInput apps need that). Text uses `KEYEVENTF_UNICODE`, one down/up pair
 //! per UTF-16 code unit.
 
 use windows::Win32::Foundation::GetLastError;
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
     MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
-    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+};
 
 use super::{InjectedEvent, InputError, InputSink, button_bit};
+use crate::display::{DpiGuard, Rect, desktop_area, primary_area};
 
 /// `XBUTTON1` / `XBUTTON2` values for `MOUSEEVENTF_XDOWN` / `XUP`.
 const XBUTTON1: u32 = 0x0001;
@@ -130,6 +136,60 @@ pub fn mouse_inputs(event: &InjectedEvent) -> Vec<INPUT> {
     }
 }
 
+/// Move the pointer to a pixel anywhere on the virtual desktop.
+fn move_to_pixel(desktop: Rect, pixel: (i32, i32)) -> INPUT {
+    let (nx, ny) = desktop.normalised(pixel);
+    mouse_input_raw(
+        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        i32::from(nx),
+        i32::from(ny),
+        0,
+    )
+}
+
+/// Where the pointer is, in physical pixels. `None` when this thread may not
+/// ask (another desktop has the input).
+fn cursor_pos() -> Option<(i32, i32)> {
+    let _dpi = DpiGuard::physical();
+    let mut p = POINT::default();
+    // SAFETY: the out-pointer is a live local.
+    unsafe { GetCursorPos(&mut p) }.ok()?;
+    Some((p.x, p.y))
+}
+
+/// Inject a mouse event for a viewer that watches the display at `area`
+/// (`None` = primary) through `send`, which must be a `SendInput` on the
+/// calling thread.
+///
+/// Relative moves keep Windows' own pointer speed; the pointer is only put back
+/// afterwards when it left the display. If it was elsewhere to begin with (the
+/// viewer just switched displays) it starts from the middle.
+pub(crate) fn send_mouse(
+    event: &InjectedEvent,
+    area: Option<Rect>,
+    send: impl Fn(&[INPUT]) -> Result<(), InputError>,
+) -> Result<(), InputError> {
+    match (event, area) {
+        (InjectedEvent::MouseMoveAbs { x, y }, Some(area)) => {
+            send(&[move_to_pixel(desktop_area(), area.pixel_at(*x, *y))])
+        }
+        (InjectedEvent::MouseMoveRel { .. }, _) => {
+            let bounds = area.unwrap_or_else(primary_area);
+            if cursor_pos().is_some_and(|p| !bounds.contains(p)) {
+                send(&[move_to_pixel(desktop_area(), bounds.center())])?;
+            }
+            send(&mouse_inputs(event))?;
+            match cursor_pos() {
+                Some(p) if !bounds.contains(p) => {
+                    send(&[move_to_pixel(desktop_area(), bounds.clamp(p))])
+                }
+                _ => Ok(()),
+            }
+        }
+        _ => send(&mouse_inputs(event)),
+    }
+}
+
 /// Build the `INPUT`s for typing `text` as Unicode (one down/up pair per UTF-16
 /// code unit).
 pub fn text_inputs(text: &str) -> Vec<INPUT> {
@@ -165,12 +225,15 @@ pub fn text_inputs(text: &str) -> Vec<INPUT> {
 
 /// `SendInput` sink: injects [`InjectedEvent`]s into the interactive desktop.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct WindowsInput;
+pub struct WindowsInput {
+    /// The display the viewer watches; `None` = primary.
+    area: Option<Rect>,
+}
 
 impl WindowsInput {
     /// A sink that injects into the current desktop.
     pub fn new() -> WindowsInput {
-        WindowsInput
+        WindowsInput::default()
     }
 
     /// Inject a batch of `INPUT`s in one `SendInput` call.
@@ -204,8 +267,12 @@ impl InputSink for WindowsInput {
                 down,
             } => self.send_inputs(&[key_input(*scancode, *extended, *down)]),
             InjectedEvent::Text(text) => self.send_inputs(&text_inputs(text)),
-            other => self.send_inputs(&mouse_inputs(other)),
+            other => send_mouse(other, self.area, |inputs| self.send_inputs(inputs)),
         }
+    }
+
+    fn set_display(&mut self, area: Option<Rect>) {
+        self.area = area;
     }
 }
 
@@ -221,6 +288,62 @@ mod tests {
     fn mi(input: &INPUT) -> MOUSEINPUT {
         // SAFETY: same as `ki`.
         unsafe { input.Anonymous.mi }
+    }
+
+    fn sent(event: InjectedEvent, area: Option<Rect>) -> Vec<MOUSEINPUT> {
+        let sent = std::cell::RefCell::new(Vec::new());
+        send_mouse(&event, area, |inputs| {
+            sent.borrow_mut().extend(inputs.iter().map(mi));
+            Ok(())
+        })
+        .unwrap();
+        sent.into_inner()
+    }
+
+    #[test]
+    fn absolute_moves_on_another_display_go_through_the_virtual_desktop() {
+        let desktop = desktop_area();
+        let area = Rect {
+            x: desktop.x,
+            y: desktop.y,
+            w: (desktop.w / 2).max(1),
+            h: (desktop.h / 2).max(1),
+        };
+        let event = InjectedEvent::MouseMoveAbs { x: 65535, y: 65535 };
+        let moves = sent(event, Some(area));
+        assert_eq!(moves.len(), 1);
+        assert!(moves[0].dwFlags.contains(MOUSEEVENTF_VIRTUALDESK));
+        let (nx, ny) = (moves[0].dx as u16, moves[0].dy as u16);
+        assert_eq!(desktop.pixel_at(nx, ny), area.pixel_at(65535, 65535));
+    }
+
+    #[test]
+    fn absolute_moves_on_the_primary_display_stay_as_they_were() {
+        let event = InjectedEvent::MouseMoveAbs { x: 100, y: 200 };
+        let moves = sent(event, None);
+        assert_eq!((moves.len(), moves[0].dx, moves[0].dy), (1, 100, 200));
+        assert!(!moves[0].dwFlags.contains(MOUSEEVENTF_VIRTUALDESK));
+    }
+
+    #[test]
+    fn a_relative_move_from_outside_starts_on_the_watched_display() {
+        if cursor_pos().is_none() {
+            eprintln!("skipping: no pointer on this desktop");
+            return;
+        }
+        // Nothing is injected here, so the pointer stays outside this area.
+        let area = Rect {
+            x: 1_000_000,
+            y: 0,
+            w: 100,
+            h: 100,
+        };
+        let moves = sent(InjectedEvent::MouseMoveRel { dx: 5, dy: 0 }, Some(area));
+        assert_eq!(moves.len(), 3, "to the middle, the move, back inside");
+        assert!(moves[0].dwFlags.contains(MOUSEEVENTF_ABSOLUTE));
+        assert!(!moves[1].dwFlags.contains(MOUSEEVENTF_ABSOLUTE));
+        assert_eq!((moves[1].dx, moves[1].dy), (5, 0));
+        assert!(moves[2].dwFlags.contains(MOUSEEVENTF_ABSOLUTE));
     }
 
     #[test]

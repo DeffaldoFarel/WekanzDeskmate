@@ -7,6 +7,7 @@ pub mod capture;
 pub mod config;
 pub mod crypto;
 pub mod device_id;
+pub mod display;
 pub mod error;
 #[cfg(windows)]
 pub mod helper_link;

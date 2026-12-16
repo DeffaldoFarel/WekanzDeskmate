@@ -189,11 +189,19 @@ impl std::error::Error for InputError {}
 pub trait InputSink {
     /// Inject one event.
     fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError>;
+
+    /// The display the viewer is looking at; `None` = the primary one.
+    /// Absolute coordinates are relative to it and the pointer stays on it.
+    fn set_display(&mut self, _area: Option<crate::display::Rect>) {}
 }
 
 impl<T: InputSink + ?Sized> InputSink for Box<T> {
     fn send(&mut self, event: &InjectedEvent) -> Result<(), InputError> {
         (**self).send(event)
+    }
+
+    fn set_display(&mut self, area: Option<crate::display::Rect>) {
+        (**self).set_display(area);
     }
 }
 

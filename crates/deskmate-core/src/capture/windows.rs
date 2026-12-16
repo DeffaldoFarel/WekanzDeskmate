@@ -17,7 +17,8 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_11_0,
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_0,
+    D3D_FEATURE_LEVEL_11_0,
 };
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -58,7 +59,7 @@ pub struct DxgiCapture {
     session: Option<Session>,
     staging: Option<ID3D11Texture2D>,
     /// Which output of the adapter to duplicate (0 = primary).
-    output_index: u32,
+    target: Target,
     /// JPEG quality (0–100).
     quality: u8,
     /// Native output geometry after rotation (what `packed` holds).
@@ -73,10 +74,8 @@ pub struct DxgiCapture {
     scaled: Vec<u8>,
     /// Latest cursor image, when DXGI gave us one (F2-11).
     pointer: Option<PointerShape>,
-    /// Latest cursor position in desktop coordinates and its visibility.
-    pointer_pos: (i32, i32),
-    pointer_visible: bool,
-    pointer_seen: bool,
+    /// Latest cursor position on this display and its visibility.
+    pointer_place: PointerPlace,
     /// Monotonic origin for `Frame::ts_us`.
     started: Instant,
     frame_seq: u32,
@@ -85,6 +84,37 @@ pub struct DxgiCapture {
     force_next: bool,
     /// How long `AcquireNextFrame` waits for a change.
     wait_ms: u32,
+}
+
+/// Where the cursor is, as far as DXGI has told.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PointerPlace {
+    pos: (i32, i32),
+    visible: bool,
+    seen: bool,
+}
+
+impl PointerPlace {
+    /// Take over what a frame says about the cursor; true when it changed.
+    ///
+    /// Without a mouse update the position fields are zero, not the last known
+    /// ones: taking them would wipe the cursor off the picture.
+    fn note(&mut self, info: &DXGI_OUTDUPL_FRAME_INFO) -> bool {
+        if info.LastMouseUpdateTime == 0 {
+            return false;
+        }
+        let place = PointerPlace {
+            pos: (
+                info.PointerPosition.Position.x,
+                info.PointerPosition.Position.y,
+            ),
+            visible: info.PointerPosition.Visible.as_bool(),
+            seen: true,
+        };
+        let changed = place != *self;
+        *self = place;
+        changed
+    }
 }
 
 /// Streamed size for a native size and a longest-edge limit (even dimensions).
@@ -130,7 +160,38 @@ struct Session {
     rotation: Rotation,
 }
 
-fn open(output_index: u32) -> Result<Session, CaptureError> {
+/// Which display a capture is bound to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    /// Output number on the default adapter (0 = primary).
+    Index(u32),
+    /// GDI device name, on whichever adapter owns it.
+    Name(String),
+}
+
+fn open(target: &Target) -> Result<Session, CaptureError> {
+    let named = match target {
+        Target::Index(_) => None,
+        Target::Name(name) => Some(
+            crate::display::find_output(name)
+                .ok_or_else(|| CaptureError::Unavailable(format!("no display named {name}")))?,
+        ),
+    };
+    // DuplicateOutput needs a device on the adapter that drives the display;
+    // an explicit adapter requires the UNKNOWN driver type.
+    let wanted: Option<IDXGIAdapter> = match &named {
+        Some((adapter, _)) => Some(
+            adapter
+                .cast()
+                .map_err(|e| win_err("IDXGIAdapter cast", e))?,
+        ),
+        None => None,
+    };
+    let driver = if wanted.is_some() {
+        D3D_DRIVER_TYPE_UNKNOWN
+    } else {
+        D3D_DRIVER_TYPE_HARDWARE
+    };
     let mut device: Option<ID3D11Device> = None;
     let mut context: Option<ID3D11DeviceContext> = None;
     let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0];
@@ -140,8 +201,8 @@ fn open(output_index: u32) -> Result<Session, CaptureError> {
     // "pick the default". All arguments match the documented signature.
     unsafe {
         D3D11CreateDevice(
-            None::<&IDXGIAdapter>,
-            D3D_DRIVER_TYPE_HARDWARE,
+            wanted.as_ref(),
+            driver,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             Some(&levels),
@@ -167,15 +228,24 @@ fn open(output_index: u32) -> Result<Session, CaptureError> {
     let adapter: IDXGIAdapter =
         unsafe { dxgi_device.GetAdapter() }.map_err(|e| win_err("IDXGIDevice::GetAdapter", e))?;
 
-    // SAFETY: EnumOutputs takes a plain u32 index and writes a fresh reference.
-    // DXGI_ERROR_NOT_FOUND here means "that monitor does not exist".
-    let output: IDXGIOutput = unsafe { adapter.EnumOutputs(output_index) }.map_err(|e| {
-        if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND {
-            CaptureError::Unavailable(format!("no display output #{output_index}"))
-        } else {
-            win_err("EnumOutputs", e)
+    let output: IDXGIOutput = match (named, target) {
+        (Some((_, output)), _) => output,
+        (None, Target::Name(name)) => {
+            return Err(CaptureError::Unavailable(format!(
+                "no display named {name}"
+            )));
         }
-    })?;
+        // SAFETY: EnumOutputs takes a plain u32 index and writes a fresh reference.
+        // DXGI_ERROR_NOT_FOUND here means "that monitor does not exist".
+        (None, Target::Index(output_index)) => unsafe { adapter.EnumOutputs(*output_index) }
+            .map_err(|e| {
+                if e.code() == windows::Win32::Graphics::Dxgi::DXGI_ERROR_NOT_FOUND {
+                    CaptureError::Unavailable(format!("no display output #{output_index}"))
+                } else {
+                    win_err("EnumOutputs", e)
+                }
+            })?,
+    };
 
     // SAFETY: `output` is a valid IDXGIOutput; the cast is a QueryInterface.
     let output1: IDXGIOutput1 = output.cast().map_err(|e| win_err("IDXGIOutput1 cast", e))?;
@@ -193,11 +263,13 @@ fn open(output_index: u32) -> Result<Session, CaptureError> {
             }
         })?;
 
-    // The duplicated surface is in the display's native orientation; the mode
-    // descriptor tells us its size and `Rotation` what the desktop does with it.
+    // The duplicated surface is in the panel's native orientation, but the mode
+    // descriptor gives the size of the desktop, after rotation. Copying into a
+    // staging texture of the wrong shape fails silently (a black picture).
     // SAFETY: `GetDesc` fills a Copy struct by value.
     let desc = unsafe { duplication.GetDesc() };
-    let surface = (desc.ModeDesc.Width, desc.ModeDesc.Height);
+    let rotation = rotation_from(desc.Rotation);
+    let surface = rotation.apply(desc.ModeDesc.Width, desc.ModeDesc.Height);
     if surface.0 == 0 || surface.1 == 0 {
         return Err(CaptureError::Unavailable(format!(
             "duplication reported a {}x{} surface",
@@ -210,7 +282,7 @@ fn open(output_index: u32) -> Result<Session, CaptureError> {
         context,
         duplication,
         surface,
-        rotation: rotation_from(desc.Rotation),
+        rotation,
     })
 }
 
@@ -218,7 +290,21 @@ impl DxgiCapture {
     /// Open a Desktop Duplication capture on `output_index` (0 = primary) with
     /// the given JPEG `quality` (see [`super::DEFAULT_JPEG_QUALITY`]).
     pub fn new(output_index: u32, quality: u8) -> Result<DxgiCapture, CaptureError> {
-        let session = open(output_index)?;
+        DxgiCapture::with_target(Target::Index(output_index), quality)
+    }
+
+    /// Open the display with this GDI device name (see [`crate::display`]), or
+    /// the primary one for `None`, with the default quality.
+    pub fn new_display(name: Option<&str>) -> Result<DxgiCapture, CaptureError> {
+        let target = match name {
+            Some(name) => Target::Name(name.to_owned()),
+            None => Target::Index(0),
+        };
+        DxgiCapture::with_target(target, super::DEFAULT_JPEG_QUALITY)
+    }
+
+    fn with_target(target: Target, quality: u8) -> Result<DxgiCapture, CaptureError> {
+        let session = open(&target)?;
         let out = session.rotation.apply(session.surface.0, session.surface.1);
         let surface_out = (
             out.0.min(u16::MAX as u32) as u16,
@@ -227,7 +313,7 @@ impl DxgiCapture {
         Ok(DxgiCapture {
             session: Some(session),
             staging: None,
-            output_index,
+            target,
             quality,
             surface_out,
             out_size: surface_out,
@@ -235,9 +321,7 @@ impl DxgiCapture {
             packed: Vec::new(),
             scaled: Vec::new(),
             pointer: None,
-            pointer_pos: (0, 0),
-            pointer_visible: false,
-            pointer_seen: false,
+            pointer_place: PointerPlace::default(),
             started: Instant::now(),
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
@@ -316,7 +400,7 @@ impl DxgiCapture {
         // again, or DuplicateOutput fails with E_INVALIDARG (0x80070057).
         self.session = None;
         self.staging = None;
-        let session = open(self.output_index)?;
+        let session = open(&self.target)?;
         let out = session.rotation.apply(session.surface.0, session.surface.1);
         self.surface_out = (
             out.0.min(u16::MAX as u32) as u16,
@@ -426,17 +510,7 @@ impl DxgiCapture {
             self.pointer = Some(shape);
             pointer_dirty = true;
         }
-        let visible = info.PointerPosition.Visible.as_bool();
-        let pos = (
-            info.PointerPosition.Position.x,
-            info.PointerPosition.Position.y,
-        );
-        if !self.pointer_seen || pos != self.pointer_pos || visible != self.pointer_visible {
-            self.pointer_pos = pos;
-            self.pointer_visible = visible;
-            self.pointer_seen = true;
-            pointer_dirty = true;
-        }
+        pointer_dirty |= self.pointer_place.note(info);
 
         if !desktop_changed && !pointer_dirty {
             return Err(CaptureError::Timeout);
@@ -476,8 +550,8 @@ impl DxgiCapture {
         // copied for a cursor-only move) into the native-size BGRA buffer.
         self.pack_staging(session)?;
 
-        if self.pointer_visible
-            && session.rotation == Rotation::None
+        // Position and shape are in desktop orientation, like `packed`.
+        if self.pointer_place.visible
             && let Some(shape) = &self.pointer
         {
             composite_pointer(
@@ -485,7 +559,7 @@ impl DxgiCapture {
                 self.surface_out.0,
                 self.surface_out.1,
                 shape,
-                self.pointer_pos,
+                self.pointer_place.pos,
             );
         }
 
@@ -895,6 +969,60 @@ mod tests {
                 None
             }
             Err(e) => panic!("unexpected open error: {e}"),
+        }
+    }
+
+    #[test]
+    fn a_frame_without_a_mouse_update_keeps_the_cursor_where_it_was() {
+        let mut moved = DXGI_OUTDUPL_FRAME_INFO {
+            LastMouseUpdateTime: 1,
+            ..Default::default()
+        };
+        moved.PointerPosition.Position.x = 781;
+        moved.PointerPosition.Position.y = 360;
+        moved.PointerPosition.Visible = true.into();
+
+        let mut place = PointerPlace::default();
+        assert!(place.note(&moved));
+        assert!(!place.note(&moved), "same place, nothing new");
+        assert!(!place.note(&DXGI_OUTDUPL_FRAME_INFO::default()));
+        assert_eq!((place.pos, place.visible), ((781, 360), true));
+    }
+
+    /// Covers rotated displays when the machine has one: a surface size that does
+    /// not match the texture makes the copy fail silently (a black picture).
+    #[test]
+    fn every_display_streams_its_desktop_size_from_a_matching_surface() {
+        let _guard = dxgi_guard();
+        for display in crate::display::list() {
+            let Ok(mut cap) = DxgiCapture::new_display(Some(&display.name)) else {
+                eprintln!("skipping {} (not capturable here)", display.name);
+                continue;
+            };
+            let (w, h) = ScreenCapture::size(&cap);
+            assert_eq!(
+                (i32::from(w), i32::from(h)),
+                (display.area.w, display.area.h)
+            );
+
+            let session = cap.session.take().unwrap();
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource: Option<IDXGIResource> = None;
+            // SAFETY: both out-pointers are live locals.
+            let got = unsafe {
+                session
+                    .duplication
+                    .AcquireNextFrame(500, &mut info, &mut resource)
+            };
+            let Some(resource) = got.ok().and(resource) else {
+                eprintln!("skipping {} (no frame)", display.name);
+                continue;
+            };
+            let texture: ID3D11Texture2D = resource.cast().unwrap();
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: the out-pointer is a live local.
+            unsafe { texture.GetDesc(&mut desc) };
+            assert_eq!((desc.Width, desc.Height), session.surface, "{display:?}");
         }
     }
 
