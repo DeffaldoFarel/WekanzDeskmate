@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use deskmate_core::identity::DeviceIdentity;
-use deskmate_core::protocol::msg::codec;
+use deskmate_core::protocol::msg::{DisplayEntry, codec};
 use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
 use deskmate_viewer::{VERSION, ViewerError, ViewerSession};
 
@@ -250,19 +250,30 @@ fn select_display(
     let mut asked = false;
     while Instant::now() < deadline {
         let list = session.displays();
-        let count = list.displays.len();
-        if count > 0 {
+        let real = list
+            .displays
+            .iter()
+            .filter(|d| d.flags & DisplayEntry::ALL == 0)
+            .count();
+        if !list.displays.is_empty() {
             let index = match choice {
                 DisplayChoice::Number(n) => {
-                    let Some(_) = list.displays.get(usize::from(n - 1)) else {
-                        return Err(format!("the host has {count} display(s), not {n}"));
+                    let Some(entry) = list.displays.get(usize::from(n - 1)) else {
+                        return Err(format!("the host has {real} display(s), not {n}"));
                     };
+                    if entry.flags & DisplayEntry::ALL != 0 {
+                        return Err(format!(
+                            "display {n} is the `all displays` picture; use --display all"
+                        ));
+                    }
                     n - 1
                 }
                 DisplayChoice::All => {
-                    match list.displays.iter().position(|d| {
-                        d.flags & deskmate_core::protocol::msg::DisplayEntry::ALL != 0
-                    }) {
+                    match list
+                        .displays
+                        .iter()
+                        .position(|d| d.flags & DisplayEntry::ALL != 0)
+                    {
                         Some(i) => i as u8,
                         None => {
                             return Err("the host has no `all displays` entry (needs 2+ monitors)"

@@ -129,17 +129,34 @@ impl Displays {
         }
     }
 
-    /// One log line for a change of the shown display.
+    /// Number of real displays (the synthetic "all displays" entry is not a
+    /// display of its own).
+    fn real_count(&self) -> usize {
+        self.all.iter().filter(|d| d.name != ALL_DISPLAYS).count()
+    }
+
+    /// One log line for a change of the shown display. The synthetic "all
+    /// displays" entry is called by its name, never "display N".
     fn shown_line(&self) -> String {
         match self.all.get(self.current) {
             Some(d) if d.name == ALL_DISPLAYS => {
                 "all displays are shown (one picture around every monitor)".to_owned()
             }
-            _ => format!(
+            Some(_) => format!(
                 "display {} of {} is shown",
                 self.current + 1,
-                self.all.len()
+                self.real_count()
             ),
+            None => "no display is shown".to_owned(),
+        }
+    }
+
+    /// Log label of the entry at `index`: "display N" for a real display,
+    /// "all displays" for the synthetic entry.
+    fn select_label(&self, index: usize) -> String {
+        match self.all.get(index) {
+            Some(d) if d.name == ALL_DISPLAYS => "all displays".to_owned(),
+            _ => format!("display {}", index + 1),
         }
     }
 }
@@ -1070,7 +1087,11 @@ fn run_inner(
                         // Only an index of the list the viewer was given.
                         let index = usize::from(select.index);
                         if displays.as_ref().is_some_and(|d| index < d.all.len()) {
-                            log::info!("viewer {viewer_id} selected display {}", index + 1);
+                            let label = displays
+                                .as_ref()
+                                .map(|d| d.select_label(index))
+                                .unwrap_or_else(|| format!("display {}", index + 1));
+                            log::info!("viewer {viewer_id} selected {label}");
                             deps.capture.select_display(index);
                             // The answer is a DISPLAY_LIST with the new
                             // current right away, not on the next poll.
@@ -1280,5 +1301,43 @@ fn recv_until(rx: &Receiver<Incoming>, timeout: Duration) -> Option<Incoming> {
             Ok(item) => return Some(item),
             Err(_) => return None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_monitors_with_all() -> Displays {
+        let display = |name: &str, x, y, w, h, primary| Display {
+            name: name.to_owned(),
+            area: Rect { x, y, w, h },
+            primary,
+        };
+        let real = vec![
+            display("main", 0, 0, 64, 48, true),
+            display("left", -48, -8, 48, 64, false),
+        ];
+        Displays {
+            all: deskmate_core::display::choices(&real),
+            current: 0,
+        }
+    }
+
+    #[test]
+    fn the_all_entry_is_never_called_display_three() {
+        let mut displays = two_monitors_with_all();
+        assert_eq!(displays.real_count(), 2);
+        assert_eq!(displays.shown_line(), "display 1 of 2 is shown");
+        displays.current = 1;
+        assert_eq!(displays.shown_line(), "display 2 of 2 is shown");
+        displays.current = 2;
+        assert_eq!(
+            displays.shown_line(),
+            "all displays are shown (one picture around every monitor)"
+        );
+        assert_eq!(displays.select_label(0), "display 1");
+        assert_eq!(displays.select_label(1), "display 2");
+        assert_eq!(displays.select_label(2), "all displays");
     }
 }
