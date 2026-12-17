@@ -1,0 +1,47 @@
+Audit log server VPS — 2026-12-17 (PRD §10, S-4)
+
+Target : VPS 43.129.52.52, unit systemd deskmate-server (journald)
+Binary : /usr/local/bin/deskmate-server
+         sha256 dde5157b3bea28376c4c0343db8da0826a04bef5743911bb1c11d06ba1876873
+         (build ulang 2026-12-17 21:17 WIB dari HEAD, lihat commit dist/README)
+Env    : DESKMATE_LOG=info (/etc/deskmate/server.env)
+
+## Metode
+
+    journalctl -u deskmate-server --since '3 days ago' > /tmp/dm-journal.txt
+    wc -l < /tmp/dm-journal.txt                                   -> 2598
+    grep -Eci 'password|passwd|secret|auth|hello|frame|jpeg|base64'  -> 0
+    grep -Ece '[0-9a-fA-F]{32,}'                                   -> 0
+    baris terpanjang (awk length)                                  -> 209 karakter
+
+## Isi log (2.598 baris, 15-17 Des 2026)
+
+| jumlah | jenis pesan |
+|---|---|
+| 1423 | registered id=… addr=… local_port=… peers=… |
+| 811  | relay: host … parked from … (parked=…) |
+| 130  | relay: bridging session … (addr ↔ addr) via addr |
+| 124  | relay: session … closed |
+| 26   | relay: host … went away while parked |
+| 14/7 | systemd: Started/Stopped deskmate-server.service |
+| 7    | relay mendengarkan di … (tcp) / rendezvous mendengarkan di … (udp) |
+| sisa | bind error, "host did not attach in time", restart counter, CPU/mem |
+
+Semua baris hanya berisi: ID perangkat 9 digit, SocketAddr (IP:port), nomor sesi
+numerik, jumlah host parked, pesan error io, dan status systemd.
+
+## Audit kode (crates/deskmate-server/src)
+
+- main.rs — log hanya: bind/listener addr, error io, level/konfigurasi.
+- rendezvous.rs — log hanya: id, addr, code/reason penolakan, error balasan.
+- relay.rs — log hanya: String::from_utf8_lossy(&id), peer SocketAddr,
+  session id, jumlah parked, error io, "signature invalid" (bool, bukan isi).
+
+Tidak ada `log::` yang mencetak payload pesan, frame video, password, token,
+signature, atau isi sesi. Relay hanya meneruskan byte tanpa parse isi.
+
+## Kesimpulan
+
+Log server di VPS tidak mengandung plaintext payload — hanya metadata koneksi
+(ID, alamat, sesi, jumlah). PRD §10 item "Tidak ada plaintext payload di log
+server" terpenuhi.

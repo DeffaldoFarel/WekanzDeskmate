@@ -198,7 +198,7 @@ MVP dianggap selesai bila **semua** ini terpenuhi:
 - [x] Host tetap bisa diakses saat layar terkunci. _(2026-12-16: diuji pemilik dari HP, layar password menerima input dan desktop kembali; `docs/tasks/ui.md`)_
 - [ ] Relay menyala bila P2P gagal (diuji dengan simulasi NAT simetris). _(sebagian: relay terbukti; NAT simetris sungguhan belum)_
 - [x] Koneksi ditolak bila password salah, dan percobaan berulang kena rate limit.
-- [ ] Tidak ada plaintext payload di log server. _(lokal terbukti; log VPS belum diperiksa)_
+- [x] Tidak ada plaintext payload di log server. _(diperiksa di VPS 2026-12-17: 2.598 baris journal 3 hari — 0 pola payload/rahasia, hanya metadata; `docs/test-evidence/server-log-audit-2026-12-17.txt`)_
 - [x] Sesi bisa dihentikan dari sisi host < 1 detik.
 
 **Fase 2 selesai bila:** aplikasi Android bisa connect ke host Windows dengan fungsionalitas setara viewer Windows (V-2..V-7).
