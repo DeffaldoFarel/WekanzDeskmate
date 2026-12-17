@@ -16,7 +16,7 @@ pub mod mjpeg;
 pub mod windows;
 
 #[cfg(windows)]
-pub use windows::DxgiCapture;
+pub use windows::{DxgiAll, DxgiCapture};
 
 use std::fmt;
 use std::time::{Duration, Instant};

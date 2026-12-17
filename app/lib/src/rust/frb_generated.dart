@@ -998,12 +998,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileDisplay dco_decode_mobile_display(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return MobileDisplay(
       width: dco_decode_u_16(arr[0]),
       height: dco_decode_u_16(arr[1]),
       primary: dco_decode_bool(arr[2]),
+      all: dco_decode_bool(arr[3]),
     );
   }
 
@@ -1240,10 +1241,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_width = sse_decode_u_16(deserializer);
     var var_height = sse_decode_u_16(deserializer);
     var var_primary = sse_decode_bool(deserializer);
+    var var_all = sse_decode_bool(deserializer);
     return MobileDisplay(
       width: var_width,
       height: var_height,
       primary: var_primary,
+      all: var_all,
     );
   }
 
@@ -1509,6 +1512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_16(self.width, serializer);
     sse_encode_u_16(self.height, serializer);
     sse_encode_bool(self.primary, serializer);
+    sse_encode_bool(self.all, serializer);
   }
 
   @protected

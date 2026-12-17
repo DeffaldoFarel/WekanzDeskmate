@@ -137,6 +137,68 @@ pub fn encode_bgra_default(data: &[u8], width: u16, height: u16) -> Result<Vec<u
     encode_bgra(data, width, height, DEFAULT_JPEG_QUALITY)
 }
 
+/// Streamed size for a native size and a longest-edge limit (even dimensions).
+pub fn scaled_size(native: (u16, u16), max_edge: u16) -> (u16, u16) {
+    let (w, h) = (u32::from(native.0), u32::from(native.1));
+    let longest = w.max(h);
+    if max_edge == 0 || u32::from(max_edge) >= longest || longest == 0 {
+        return native;
+    }
+    let e = u32::from(max_edge);
+    let (nw, nh) = if w >= h {
+        (e, (h * e / w).max(1))
+    } else {
+        ((w * e / h).max(1), e)
+    };
+    (((nw & !1).max(2)) as u16, ((nh & !1).max(2)) as u16)
+}
+
+/// Copy a tightly packed BGRA tile into a bigger tightly packed BGRA picture
+/// at (`ox`, `oy`), clipping whatever falls outside (ADR-0008: one picture
+/// around several monitors).
+///
+/// The destination is `dw × dh` pixels, the source `tw × th`; both are BGRA
+/// with no row padding. Pixels outside the tile are left untouched.
+#[allow(clippy::too_many_arguments)] // one call site; grouping would hide the geometry
+pub fn blit_bgra(
+    dst: &mut [u8],
+    dw: u16,
+    dh: u16,
+    tile: &[u8],
+    tw: u16,
+    th: u16,
+    ox: i32,
+    oy: i32,
+) {
+    let (dwi, dhi) = (i32::from(dw), i32::from(dh));
+    let (twi, thi) = (usize::from(tw), usize::from(th));
+    if twi == 0 || thi == 0 || dwi <= 0 || dhi <= 0 {
+        return;
+    }
+    // Visible rows and columns of the tile.
+    let x0 = ox.max(0);
+    let y0 = oy.max(0);
+    let x1 = (ox + twi as i32).min(dwi);
+    let y1 = (oy + thi as i32).min(dhi);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let run = (x1 - x0) as usize * 4;
+    for y in y0..y1 {
+        let src_row = (y - oy) as usize;
+        let dst_row = y as usize;
+        let src_at = src_row * twi * 4 + (x0 - ox) as usize * 4;
+        let dst_at = (dst_row * dwi as usize + x0 as usize) * 4;
+        let (Some(src), Some(dst)) = (
+            tile.get(src_at..src_at + run),
+            dst.get_mut(dst_at..dst_at + run),
+        ) else {
+            return;
+        };
+        dst.copy_from_slice(src);
+    }
+}
+
 /// Bilinear downscale of a packed BGRA image (F2-12).
 ///
 /// `src` is `sw × sh × 4` bytes; `dst` is resized to `dw × dh × 4`. The same
@@ -410,6 +472,26 @@ mod tests {
         assert!(matches!(e, CaptureError::Internal(_)), "{e}");
         let e = encode_bgra(&[], 0, 10, 70).unwrap_err();
         assert!(matches!(e, CaptureError::Internal(_)), "{e}");
+    }
+
+    #[test]
+    fn blit_places_a_tile_at_its_offset_and_clips() {
+        // 4x3 black destination; a 2x2 tile of 9s at (1, 1).
+        let mut dst = vec![0u8; 4 * 3 * 4];
+        let tile = vec![9u8; 2 * 2 * 4];
+        blit_bgra(&mut dst, 4, 3, &tile, 2, 2, 1, 1);
+        let px = |x: usize, y: usize| dst[(y * 4 + x) * 4];
+        assert_eq!((px(1, 1), px(2, 2), px(0, 0), px(3, 2)), (9, 9, 0, 0));
+
+        // Negative offset: only the tile's bottom-right pixel survives, at (0,0).
+        let mut dst = vec![0u8; 2 * 2 * 4];
+        let tile: Vec<u8> = (0u8..4).flat_map(|i| [i, i, i, 255]).collect();
+        blit_bgra(&mut dst, 2, 2, &tile, 2, 2, -1, -1);
+        assert_eq!(dst[..4], [3, 3, 3, 255]);
+        assert_eq!(dst[4..8], [0, 0, 0, 0]);
+
+        // Off the picture entirely: nothing happens, no panic.
+        blit_bgra(&mut dst, 2, 2, &tile, 2, 2, 99, 99);
     }
 
     #[test]

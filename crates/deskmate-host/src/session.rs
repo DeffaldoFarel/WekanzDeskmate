@@ -28,7 +28,7 @@ use deskmate_core::ErrorCode;
 use deskmate_core::auth::{HostAuth, RateLimiter, Verdict, auth_mode_for};
 use deskmate_core::capture::{CaptureError, Frame};
 use deskmate_core::crypto::{Handshake, Transcript, Transport, key_confirm, tags_match};
-use deskmate_core::display::{Display, Rect};
+use deskmate_core::display::{ALL_DISPLAYS, Display, Rect};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::input::{InputPipeline, InputSink};
 use deskmate_core::protocol::ENVELOPE_LEN;
@@ -108,15 +108,38 @@ impl Displays {
                 .all
                 .iter()
                 .take(usize::from(u8::MAX))
-                .map(|d| DisplayEntry {
-                    width: edge(d.area.w),
-                    height: edge(d.area.h),
-                    x: d.area.x,
-                    y: d.area.y,
-                    flags: if d.primary { DisplayEntry::PRIMARY } else { 0 },
+                .map(|d| {
+                    let mut flags = 0u8;
+                    if d.primary {
+                        flags |= DisplayEntry::PRIMARY;
+                    }
+                    if d.name == ALL_DISPLAYS {
+                        flags |= DisplayEntry::ALL;
+                    }
+                    DisplayEntry {
+                        width: edge(d.area.w),
+                        height: edge(d.area.h),
+                        x: d.area.x,
+                        y: d.area.y,
+                        flags,
+                    }
                 })
                 .collect(),
             current: u8::try_from(self.current).unwrap_or(0),
+        }
+    }
+
+    /// One log line for a change of the shown display.
+    fn shown_line(&self) -> String {
+        match self.all.get(self.current) {
+            Some(d) if d.name == ALL_DISPLAYS => {
+                "all displays are shown (one picture around every monitor)".to_owned()
+            }
+            _ => format!(
+                "display {} of {} is shown",
+                self.current + 1,
+                self.all.len()
+            ),
         }
     }
 }
@@ -1056,11 +1079,7 @@ fn run_inner(
                                 displays = now;
                                 if let Some(d) = &displays {
                                     input.sink_mut().set_display(d.input_area());
-                                    log::info!(
-                                        "display {} of {} is shown",
-                                        d.current + 1,
-                                        d.all.len()
-                                    );
+                                    log::info!("{}", d.shown_line());
                                     if lists_displays
                                         && let Ok(body) =
                                             Message::DisplayList(d.to_message()).encode_payload()
@@ -1117,7 +1136,7 @@ fn run_inner(
                 displays = now;
                 if let Some(d) = &displays {
                     input.sink_mut().set_display(d.input_area());
-                    log::info!("display {} of {} is shown", d.current + 1, d.all.len());
+                    log::info!("{}", d.shown_line());
                     if lists_displays
                         && let Ok(body) = Message::DisplayList(d.to_message()).encode_payload()
                     {

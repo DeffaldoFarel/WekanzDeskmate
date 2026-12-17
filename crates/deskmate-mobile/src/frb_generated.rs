@@ -29,7 +29,7 @@
 
 use crate::api::*;
 use flutter_rust_bridge::for_generated::byteorder::{NativeEndian, ReadBytesExt, WriteBytesExt};
-use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
+use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
 use flutter_rust_bridge::{Handler, IntoIntoDart};
 
 // Section: boilerplate
@@ -1087,10 +1087,12 @@ impl SseDecode for crate::api::MobileDisplay {
         let mut var_width = <u16>::sse_decode(deserializer);
         let mut var_height = <u16>::sse_decode(deserializer);
         let mut var_primary = <bool>::sse_decode(deserializer);
+        let mut var_all = <bool>::sse_decode(deserializer);
         return crate::api::MobileDisplay {
             width: var_width,
             height: var_height,
             primary: var_primary,
+            all: var_all,
         };
     }
 }
@@ -1307,6 +1309,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobileDisplay {
             self.width.into_into_dart().into_dart(),
             self.height.into_into_dart().into_dart(),
             self.primary.into_into_dart().into_dart(),
+            self.all.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1455,6 +1458,7 @@ impl SseEncode for crate::api::MobileDisplay {
         <u16>::sse_encode(self.width, serializer);
         <u16>::sse_encode(self.height, serializer);
         <bool>::sse_encode(self.primary, serializer);
+        <bool>::sse_encode(self.all, serializer);
     }
 }
 
@@ -1587,7 +1591,7 @@ mod io {
     use flutter_rust_bridge::for_generated::byteorder::{
         NativeEndian, ReadBytesExt, WriteBytesExt,
     };
-    use flutter_rust_bridge::for_generated::{Lifetimeable, Lockable, transform_result_dco};
+    use flutter_rust_bridge::for_generated::{transform_result_dco, Lifetimeable, Lockable};
     use flutter_rust_bridge::{Handler, IntoIntoDart};
 
     // Section: boilerplate

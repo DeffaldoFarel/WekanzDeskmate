@@ -34,7 +34,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-use super::mjpeg::{Rotation, encode_bgra, pack_bgra, scale_bgra};
+use super::mjpeg::{Rotation, blit_bgra, encode_bgra, pack_bgra, scale_bgra, scaled_size};
 use super::{CaptureError, FRAME_WAIT_MS, Frame, ScreenCapture, TARGET_FPS, micros_since};
 use crate::protocol::msg::codec;
 
@@ -115,22 +115,6 @@ impl PointerPlace {
         *self = place;
         changed
     }
-}
-
-/// Streamed size for a native size and a longest-edge limit (even dimensions).
-fn scaled_size(native: (u16, u16), max_edge: u16) -> (u16, u16) {
-    let (w, h) = (u32::from(native.0), u32::from(native.1));
-    let longest = w.max(h);
-    if max_edge == 0 || u32::from(max_edge) >= longest || longest == 0 {
-        return native;
-    }
-    let e = u32::from(max_edge);
-    let (nw, nh) = if w >= h {
-        (e, (h * e / w).max(1))
-    } else {
-        ((w * e / h).max(1), e)
-    };
-    (((nw & !1).max(2)) as u16, ((nh & !1).max(2)) as u16)
 }
 
 fn rotation_from(mode: DXGI_MODE_ROTATION) -> Rotation {
@@ -446,6 +430,208 @@ impl ScreenCapture for DxgiCapture {
     }
 }
 
+/// One picture around every display (ADR-0008): one sub-capture per real
+/// display, composed at their places on the virtual desktop, then scaled
+/// and encoded once. Displays are given as `(GDI device name, area)` in
+/// `display::list()` order; the union rectangle comes from
+/// `display::union_area`.
+pub struct DxgiAll {
+    /// One duplication per real display, native size, packed pixels kept.
+    parts: Vec<DxgiCapture>,
+    /// Places of the parts inside the union (pixels from its top-left).
+    offsets: Vec<(i32, i32)>,
+    /// Union size in native pixels.
+    native: (u16, u16),
+    /// Streamed size after the longest-edge limit.
+    out_size: (u16, u16),
+    /// Longest edge requested by the viewer; 0 = native.
+    target_edge: u16,
+    /// JPEG quality (0–100).
+    quality: u8,
+    /// Composed BGRA at native size, reused across frames.
+    composed: Vec<u8>,
+    /// Downscaled BGRA scratch, reused across frames.
+    scaled: Vec<u8>,
+    /// Monotonic origin for `Frame::ts_us`.
+    started: Instant,
+    /// Frames handed out so far; 0 also means "nothing composed yet".
+    frame_seq: u32,
+    /// The frame counter clock, shared with the parts.
+    wait_ms: u32,
+}
+
+impl DxgiAll {
+    /// Open one duplication per `(name, area)` display. The areas describe
+    /// where each display sits on the virtual desktop; their union is the
+    /// picture size. Fails when there are no displays or any part cannot
+    /// be opened.
+    pub fn open(displays: &[(String, crate::display::Rect)]) -> Result<DxgiAll, CaptureError> {
+        if displays.is_empty() {
+            return Err(CaptureError::Unavailable(
+                "no displays to capture".to_owned(),
+            ));
+        }
+        let union = {
+            let all: Vec<crate::display::Display> = displays
+                .iter()
+                .map(|(name, area)| crate::display::Display {
+                    name: name.clone(),
+                    area: *area,
+                    primary: false,
+                })
+                .collect();
+            crate::display::union_area(&all)
+        };
+        if union.w <= 0 || union.h <= 0 {
+            return Err(CaptureError::Unavailable(
+                "display union is empty".to_owned(),
+            ));
+        }
+        let mut parts = Vec::with_capacity(displays.len());
+        for (name, _) in displays {
+            let mut cap = DxgiCapture::new_display(Some(name))?;
+            cap.set_wait_ms(0);
+            parts.push(cap);
+        }
+        let offsets: Vec<(i32, i32)> = displays
+            .iter()
+            .map(|(_, area)| (area.x - union.x, area.y - union.y))
+            .collect();
+        let native = (
+            union.w.min(i32::from(u16::MAX)) as u16,
+            union.h.min(i32::from(u16::MAX)) as u16,
+        );
+        Ok(DxgiAll {
+            parts,
+            offsets,
+            native,
+            out_size: native,
+            target_edge: 0,
+            quality: super::DEFAULT_JPEG_QUALITY,
+            composed: Vec::new(),
+            scaled: Vec::new(),
+            started: Instant::now(),
+            frame_seq: 0,
+            wait_ms: FRAME_WAIT_MS,
+        })
+    }
+
+    /// Native union size (before scaling).
+    pub fn native_size(&self) -> (u16, u16) {
+        self.native
+    }
+
+    /// Current JPEG quality.
+    pub fn quality(&self) -> u8 {
+        self.quality
+    }
+
+    /// Change the JPEG quality for the following frames.
+    pub fn set_quality(&mut self, quality: u8) {
+        self.quality = quality;
+    }
+
+    /// Longest edge currently requested (0 = native).
+    pub fn max_edge(&self) -> u16 {
+        self.target_edge
+    }
+
+    /// Override the wait budget for the first part queried per frame.
+    pub fn set_wait_ms(&mut self, wait_ms: u32) {
+        self.wait_ms = wait_ms;
+    }
+
+    /// Has a picture been composed yet?
+    pub fn has_frame(&self) -> bool {
+        self.frame_seq > 0
+    }
+
+    fn encode_composed(&mut self) -> Result<Frame, CaptureError> {
+        let (ow, oh) = self.out_size;
+        let data = if (ow, oh) == self.native {
+            encode_bgra(&self.composed, ow, oh, self.quality)?
+        } else {
+            scale_bgra(
+                &self.composed,
+                self.native.0,
+                self.native.1,
+                ow,
+                oh,
+                &mut self.scaled,
+            );
+            encode_bgra(&self.scaled, ow, oh, self.quality)?
+        };
+        self.frame_seq = self.frame_seq.wrapping_add(1);
+        Ok(Frame {
+            data,
+            width: ow,
+            height: oh,
+            ts_us: micros_since(self.started),
+            codec: codec::JPEG,
+            keyframe: true,
+            frame_seq: self.frame_seq,
+        })
+    }
+}
+
+impl ScreenCapture for DxgiAll {
+    fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+        // Poll every part without waiting, then once more with the budget
+        // on the first part if nothing changed (a change on any display
+        // yields a frame). Parts keep their last packed picture, so a
+        // change on one display re-composes the whole union correctly.
+        let mut changed = false;
+        for part in &mut self.parts {
+            match part.refresh_bgra(0) {
+                Ok(true) => changed = true,
+                Ok(false) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if !changed && !self.parts.iter().all(|p| p.has_frame()) {
+            // Nothing from some display yet: wait briefly on the first part
+            // that has never reported, so the first frame is whole.
+            let missing = self.parts.iter().position(|p| !p.has_frame());
+            if let Some(i) = missing {
+                match self.parts[i].refresh_bgra(self.wait_ms) {
+                    Ok(true) => changed = true,
+                    Ok(false) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        if !changed && self.frame_seq > 0 {
+            return Err(CaptureError::Timeout);
+        }
+        if !changed && !self.parts.iter().all(|p| p.has_frame()) {
+            // Still nothing from some display (static desktop hesitating):
+            // keep polling rather than encoding a half-black union.
+            return Err(CaptureError::Timeout);
+        }
+        // Compose: black, then each display at its place.
+        let (nw, nh) = self.native;
+        self.composed.clear();
+        self.composed.resize(nw as usize * nh as usize * 4, 0);
+        for (part, &(ox, oy)) in self.parts.iter().zip(&self.offsets) {
+            if part.packed.is_empty() {
+                continue;
+            }
+            let (tw, th) = part.native_size();
+            blit_bgra(&mut self.composed, nw, nh, &part.packed, tw, th, ox, oy);
+        }
+        self.encode_composed()
+    }
+
+    fn size(&self) -> (u16, u16) {
+        self.out_size
+    }
+
+    fn set_max_edge(&mut self, max_edge: u16) {
+        self.target_edge = max_edge;
+        self.out_size = scaled_size(self.native, max_edge);
+    }
+}
+
 impl DxgiCapture {
     /// One acquire → copy → map → pack → encode cycle. Always releases the frame.
     fn grab(&mut self, wait_ms: u32) -> Result<Frame, CaptureError> {
@@ -459,7 +645,9 @@ impl DxgiCapture {
         outcome
     }
 
-    fn grab_with(&mut self, session: &Session, wait_ms: u32) -> Result<Frame, CaptureError> {
+    /// Acquire one frame on `session` (waiting up to `wait_ms`) and leave the
+    /// native BGRA pixels in `packed`. `Ok(false)` when nothing changed.
+    fn grab_with_bgra(&mut self, session: &Session, wait_ms: u32) -> Result<bool, CaptureError> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
 
@@ -471,7 +659,7 @@ impl DxgiCapture {
                 .AcquireNextFrame(wait_ms, &mut info, &mut resource)
         } {
             Ok(()) => {}
-            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Err(CaptureError::Timeout),
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
             Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
                 return Err(CaptureError::AccessLost(e.to_string()));
             }
@@ -482,7 +670,7 @@ impl DxgiCapture {
         }
 
         // From here on the frame is acquired: every path must ReleaseFrame.
-        let outcome = self.copy_and_encode(session, &info, resource);
+        let outcome = self.copy_and_pack(session, &info, resource);
         // SAFETY: matches the successful AcquireNextFrame above.
         if let Err(e) = unsafe { session.duplication.ReleaseFrame() } {
             log::debug!("ReleaseFrame failed: {e}");
@@ -490,13 +678,21 @@ impl DxgiCapture {
         outcome
     }
 
-    fn copy_and_encode(
+    fn grab_with(&mut self, session: &Session, wait_ms: u32) -> Result<Frame, CaptureError> {
+        if self.grab_with_bgra(session, wait_ms)? {
+            self.encode_current()
+        } else {
+            Err(CaptureError::Timeout)
+        }
+    }
+
+    fn copy_and_pack(
         &mut self,
         session: &Session,
         info: &DXGI_OUTDUPL_FRAME_INFO,
         resource: Option<IDXGIResource>,
-    ) -> Result<Frame, CaptureError> {
-        let first = self.frame_seq == 0;
+    ) -> Result<bool, CaptureError> {
+        let first = self.packed.is_empty();
         let desktop_changed =
             info.LastPresentTime != 0 || info.AccumulatedFrames != 0 || first || self.force_next;
 
@@ -513,13 +709,13 @@ impl DxgiCapture {
         pointer_dirty |= self.pointer_place.note(info);
 
         if !desktop_changed && !pointer_dirty {
-            return Err(CaptureError::Timeout);
+            return Ok(false);
         }
 
         if desktop_changed {
             let Some(resource) = resource else {
                 return if first || self.force_next {
-                    Err(CaptureError::Timeout)
+                    Ok(false)
                 } else {
                     Err(CaptureError::Internal(
                         "AcquireNextFrame succeeded without a resource".to_owned(),
@@ -563,7 +759,40 @@ impl DxgiCapture {
             );
         }
 
-        self.encode_current()
+        Ok(true)
+    }
+
+    /// Wait up to `wait_ms` for a change on this display and refresh `packed`
+    /// without encoding a JPEG (`Ok(true)` = the picture changed, `Ok(false)`
+    /// = timeout). Used by [`DxgiAll`], which encodes the combined picture.
+    fn refresh_bgra(&mut self, wait_ms: u32) -> Result<bool, CaptureError> {
+        match self.grab_bgra(wait_ms) {
+            Ok(changed) => Ok(changed),
+            Err(CaptureError::AccessLost(_)) => {
+                self.reinit()?;
+                self.grab_bgra(wait_ms)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn grab_bgra(&mut self, wait_ms: u32) -> Result<bool, CaptureError> {
+        let Some(session) = self.session.take() else {
+            return Err(CaptureError::AccessLost("capture is not open".to_owned()));
+        };
+        let outcome = self.grab_with_bgra(&session, wait_ms);
+        self.session = Some(session);
+        outcome
+    }
+
+    /// Native output size after rotation (what `packed` holds).
+    fn native_size(&self) -> (u16, u16) {
+        self.surface_out
+    }
+
+    /// Has a picture been packed yet?
+    fn has_frame(&self) -> bool {
+        !self.packed.is_empty()
     }
 
     fn ensure_staging(&mut self, session: &Session) -> Result<(), CaptureError> {

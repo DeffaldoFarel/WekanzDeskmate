@@ -5,6 +5,7 @@
 - [x] **MM-3** Host: pilih layar per sesi, layar utama saat terkunci, kembali ke layar utama bila monitor dicabut, `VIDEO_CONFIG` saat ukuran berubah.
 - [x] **MM-4** Viewer: CLI `--display`, API mobile, tombol layar di Android.
 - [ ] **MM-5** Uji nyata: dua monitor (2560×1440 utama + 1440×2560 di kiri), HP fisik.
+- [ ] **MM-6** Semua layar dalam satu gambar (ADR-0008): entri sintetis bit1 di `DISPLAY_LIST`, capture gabungan host, menu Android "All displays", CLI `--display all`.
 
 ## Catatan
 
@@ -23,3 +24,7 @@
   Resolusi penuh, jadi fps dibatasi jaringan. APK debug terpasang di HP.
 - **MM-5, belum diuji:** tombol layar dan klik dari HP fisik, kunci/buka PC saat
   layar kedua dipilih, dan mencabut kabel monitor (baru lewat tes otomatis).
+- **MM-6 (2026-12-17), permintaan pemilik:** selain Display 1/2, ada pilihan
+  "semua layar" — satu gambar berisi semua monitor pada tempatnya. Jalur uji:
+  tes otomatis gabungan + `--display all` lewat viewer CLI/host rilis, lalu HP
+  fisik (menu "All displays", klik pada gambar gabungan, kunci/buka).

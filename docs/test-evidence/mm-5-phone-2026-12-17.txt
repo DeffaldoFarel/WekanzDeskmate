@@ -1,0 +1,34 @@
+MM-5 sebagian — uji HP fisik + kunci layar — 2026-12-17
+
+Diuji oleh pemilik pada PC dua monitor (Display 1 utama 2560x1440,
+Display 2 potret 1440x2560 di kiri), host rilis dari dist/, HP Android
+dengan APK debug.
+
+## Layar kunci dengan Display 2 terpilih (sebelum fix 23175f7)
+
+- Dengan Display 2 dipilih lalu PC dikunci, HP tetap di Display 2 (hitam),
+  padahal layar kunci ada di layar utama. Host tetap melaporkan Display 2
+  sebagai current. (Ini bug yang diperbaiki 23175f7.)
+- Dari HP, pemilik bisa masuk ke layar password dan memasukkan password
+  dengan normal sampai PC terbuka; setelah unlock tampilan berada di
+  Display 1 karena tadi pindah ke Display 1 untuk memasukkan password.
+- Navigasi trackpad masih bisa di lockscreen; saat masuk ke screen
+  password, layar tidak bisa diakses dari HP (helper SYSTEM tidak
+  menangkap secure desktop password pada saat itu) — dilaporkan pemilik,
+  path password-screen dari HP belum terverifikasi sesudah fix.
+
+## Auto-switch ke layar utama saat terkunci
+
+- Setelah fix 23175f7 pemilik mengunci lagi dan melaporkan "tidak auto
+  switch ke layar 1". Host yang berjalan saat itu adalah
+  dist/deskmate-host.exe build 13:07 (sebelum fix), bukan
+  target/release build 14:42 dari fix. dist/ belum diperbarui.
+- Pemilik menyatakan tidak masalah dengan itu; fokus berpindah ke
+  fitur "semua layar" (MM-6).
+
+## Belum diuji (fisik)
+
+- Tombol layar + klik dari HP pada Display 2 (tes otomatis lolos).
+- Mencabut kabel monitor (tes otomatis lolos).
+- Auto-switch lock→primary dengan binary fix sesudah host direstart
+  dari build baru.

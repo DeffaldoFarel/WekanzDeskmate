@@ -112,14 +112,20 @@ class MobileDisplay {
   /// The host's primary display.
   final bool primary;
 
+  /// The synthetic "all displays" entry: one picture around every
+  /// monitor (ADR-0008). Height/width are the union of the real displays.
+  final bool all;
+
   const MobileDisplay({
     required this.width,
     required this.height,
     required this.primary,
+    required this.all,
   });
 
   @override
-  int get hashCode => width.hashCode ^ height.hashCode ^ primary.hashCode;
+  int get hashCode =>
+      width.hashCode ^ height.hashCode ^ primary.hashCode ^ all.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -128,7 +134,8 @@ class MobileDisplay {
           runtimeType == other.runtimeType &&
           width == other.width &&
           height == other.height &&
-          primary == other.primary;
+          primary == other.primary &&
+          all == other.all;
 }
 
 /// One assembled video frame (JPEG, codec=3 MJPEG).

@@ -79,6 +79,57 @@ pub fn index_of(displays: &[Display], chosen: Option<&str>) -> usize {
         .unwrap_or(0)
 }
 
+/// Rectangle around every display (the virtual desktop they form together).
+/// `w == 0 && h == 0` when there are none.
+pub fn union_area(displays: &[Display]) -> Rect {
+    let Some(first) = displays.first() else {
+        return Rect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        };
+    };
+    let (mut left, mut top) = (first.area.x, first.area.y);
+    let (mut right, mut bottom) = (first.area.x + first.area.w, first.area.y + first.area.h);
+    for d in &displays[1..] {
+        left = left.min(d.area.x);
+        top = top.min(d.area.y);
+        right = right.max(d.area.x + d.area.w);
+        bottom = bottom.max(d.area.y + d.area.h);
+    }
+    Rect {
+        x: left,
+        y: top,
+        w: right - left,
+        h: bottom - top,
+    }
+}
+
+/// Device name of the synthetic "All displays" entry (ADR-0008). It is never a
+/// real GDI name (those look like `\\.\DISPLAY1`), so it cannot collide.
+pub const ALL_DISPLAYS: &str = "all-displays";
+
+/// The synthetic "All displays" entry: one picture around every monitor, at
+/// its place on the virtual desktop. `None` with fewer than two displays.
+pub fn all_entry(displays: &[Display]) -> Option<Display> {
+    (displays.len() >= 2).then(|| Display {
+        name: ALL_DISPLAYS.to_owned(),
+        area: union_area(displays),
+        primary: false,
+    })
+}
+
+/// The real displays plus the synthetic "all" entry at the end when there are
+/// at least two of them. This is the list a viewer chooses from.
+pub fn choices(displays: &[Display]) -> Vec<Display> {
+    let mut out = displays.to_vec();
+    if let Some(all) = all_entry(displays) {
+        out.push(all);
+    }
+    out
+}
+
 #[cfg(windows)]
 pub use win::{DpiGuard, desktop_area, list, primary_area};
 
@@ -290,6 +341,68 @@ mod tests {
         assert_eq!(index_of(&all, None), 0);
         assert_eq!(index_of(&all, Some("right")), 2);
         assert_eq!(index_of(&all[..2], Some("right")), 0, "unplugged");
+    }
+
+    #[test]
+    fn the_union_area_wraps_every_display() {
+        let display = |name: &str, area, primary| Display {
+            name: name.to_owned(),
+            area,
+            primary,
+        };
+        let main = display("main", PRIMARY, true);
+        let left = display("left", PORTRAIT_LEFT, false);
+        assert_eq!(
+            union_area(&[main.clone(), left.clone()]),
+            Rect {
+                x: -1440,
+                y: -325,
+                w: 4000,
+                h: 2560,
+            }
+        );
+        assert_eq!(union_area(std::slice::from_ref(&main)), PRIMARY);
+        assert_eq!(
+            union_area(&[]),
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0
+            }
+        );
+        let _ = (main, left);
+    }
+
+    #[test]
+    fn the_all_entry_needs_two_displays_and_comes_last() {
+        let display = |name: &str, area, primary| Display {
+            name: name.to_owned(),
+            area,
+            primary,
+        };
+        assert!(all_entry(&[]).is_none());
+        let main = display("main", PRIMARY, true);
+        assert!(
+            all_entry(std::slice::from_ref(&main)).is_none(),
+            "one monitor: no all"
+        );
+        let all = choices(&[main.clone(), display("left", PORTRAIT_LEFT, false)]);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[2].name, ALL_DISPLAYS);
+        assert!(!all[2].primary);
+        assert_eq!(
+            all[2].area,
+            Rect {
+                x: -1440,
+                y: -325,
+                w: 4000,
+                h: 2560,
+            }
+        );
+        // The pick is found by name, like a real display.
+        assert_eq!(index_of(&all, Some(ALL_DISPLAYS)), 2);
+        assert_eq!(index_of(&all, None), 0);
     }
 
     #[cfg(windows)]

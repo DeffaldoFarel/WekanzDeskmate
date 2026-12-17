@@ -36,16 +36,52 @@ impl crate::session::FrameSource for FailedSource {
 
 #[cfg(windows)]
 mod windows_source {
-    use deskmate_core::capture::{CaptureError, DxgiCapture, Frame, ScreenCapture};
+    use deskmate_core::capture::{CaptureError, DxgiAll, DxgiCapture, Frame, ScreenCapture};
 
     use deskmate_core::display::{self, Display};
 
     use crate::session::{Displays, FrameSource};
 
+    /// Which capture is open: one display, or every display combined (ADR-0008).
+    enum OpenCapture {
+        One(DxgiCapture),
+        All(DxgiAll),
+    }
+
+    impl OpenCapture {
+        fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+            match self {
+                OpenCapture::One(c) => ScreenCapture::next_frame(c),
+                OpenCapture::All(c) => ScreenCapture::next_frame(c),
+            }
+        }
+
+        fn size(&self) -> (u16, u16) {
+            match self {
+                OpenCapture::One(c) => ScreenCapture::size(c),
+                OpenCapture::All(c) => ScreenCapture::size(c),
+            }
+        }
+
+        fn set_max_edge(&mut self, max_edge: u16) {
+            match self {
+                OpenCapture::One(c) => c.set_max_edge(max_edge),
+                OpenCapture::All(c) => c.set_max_edge(max_edge),
+            }
+        }
+
+        fn set_quality(&mut self, quality: u8) {
+            match self {
+                OpenCapture::One(c) => c.set_quality(quality),
+                OpenCapture::All(c) => c.set_quality(quality),
+            }
+        }
+    }
+
     /// DXGI Desktop Duplication behind the [`FrameSource`] trait.
     pub struct DxgiSource {
         /// `None` while suspended, or when the display could not be opened yet.
-        capture: Option<DxgiCapture>,
+        capture: Option<OpenCapture>,
         /// Viewer options, replayed on every (re-)open (0 = not set).
         max_edge: u16,
         quality: u8,
@@ -56,6 +92,9 @@ mod windows_source {
         chosen: Option<String>,
         /// Device name `capture` was last opened for.
         shown: Option<String>,
+        /// Geometry `capture` was opened for; a rearranged desktop (same
+        /// names, new union) must reopen the "all displays" picture.
+        shown_area: Option<display::Rect>,
         /// The session is locked: primary only, whatever `chosen` says.
         locked: bool,
     }
@@ -88,16 +127,26 @@ mod windows_source {
                 displays: Vec::new(),
                 chosen: None,
                 shown: None,
+                shown_area: None,
                 locked: false,
             }
         }
 
-        /// Index of the display to show.
+        /// The choices the viewer gets: the real displays plus the synthetic
+        /// "all displays" entry when there are at least two (ADR-0008).
+        fn choices(&self) -> Vec<Display> {
+            display::choices(&self.displays)
+        }
+
+        /// Index of the display to show in [`DxgiSource::choices`]: the
+        /// primary while locked, else the viewer's pick (`index_of` finds the
+        /// synthetic entry by its name too).
         fn wanted(&self) -> usize {
+            let choices = self.choices();
             if self.locked {
-                self.displays.iter().position(|d| d.primary).unwrap_or(0)
+                choices.iter().position(|d| d.primary).unwrap_or(0)
             } else {
-                display::index_of(&self.displays, self.chosen.as_deref())
+                display::index_of(&choices, self.chosen.as_deref())
             }
         }
 
@@ -108,28 +157,49 @@ mod windows_source {
             if !displays.is_empty() {
                 self.displays = displays;
             }
-            let name = self.displays.get(self.wanted()).map(|d| d.name.clone());
-            let moved = self.shown.is_some() && name != self.shown;
+            let (name, area) = self
+                .choices()
+                .get(self.wanted())
+                .map(|d| (Some(d.name.clone()), Some(d.area)))
+                .unwrap_or((None, None));
+            let union_moved = name.as_deref() == Some(display::ALL_DISPLAYS)
+                && area.is_some()
+                && area != self.shown_area;
+            let moved = self.shown.is_some() && (name != self.shown || union_moved);
             if moved {
                 self.suspend();
             }
             moved
         }
 
-        fn opened(&mut self) -> Result<&mut DxgiCapture, CaptureError> {
+        fn opened(&mut self) -> Result<&mut OpenCapture, CaptureError> {
             if self.capture.is_none() {
                 if self.displays.is_empty() {
                     self.displays = display::list();
                 }
-                let name = self.displays.get(self.wanted()).map(|d| d.name.clone());
-                self.shown = name;
-                let mut capture = DxgiCapture::new_display(self.shown.as_deref())?;
-                capture.set_max_edge(self.max_edge);
+                let choices = self.choices();
+                let (name, area) = choices
+                    .get(self.wanted())
+                    .map(|d| (Some(d.name.clone()), Some(d.area)))
+                    .unwrap_or((None, None));
+                self.shown = name.clone();
+                self.shown_area = area;
+                let mut opened = if name.as_deref() == Some(display::ALL_DISPLAYS) {
+                    let parts: Vec<(String, display::Rect)> = self
+                        .displays
+                        .iter()
+                        .map(|d| (d.name.clone(), d.area))
+                        .collect();
+                    OpenCapture::All(DxgiAll::open(&parts)?)
+                } else {
+                    OpenCapture::One(DxgiCapture::new_display(name.as_deref())?)
+                };
+                opened.set_max_edge(self.max_edge);
                 if self.quality != 0 {
-                    capture.set_quality(self.quality);
+                    opened.set_quality(self.quality);
                 }
-                self.last_size = ScreenCapture::size(&capture);
-                self.capture = Some(capture);
+                self.last_size = opened.size();
+                self.capture = Some(opened);
             }
             self.capture
                 .as_mut()
@@ -139,27 +209,28 @@ mod windows_source {
 
     impl FrameSource for DxgiSource {
         fn next_frame(&mut self) -> Result<Frame, CaptureError> {
-            let result = self.opened().and_then(ScreenCapture::next_frame);
+            let result = self.opened().and_then(OpenCapture::next_frame);
             match result {
                 Ok(frame) => Ok(frame),
                 Err(CaptureError::Timeout) => Err(CaptureError::Timeout),
                 // The display may be gone (unplugged). That is not a lock:
                 // carry on with the one that is left.
-                Err(_) if self.refresh() => ScreenCapture::next_frame(self.opened()?),
+                Err(_) if self.refresh() => OpenCapture::next_frame(self.opened()?),
                 Err(e) => Err(e),
             }
         }
 
         fn displays(&mut self) -> Option<Displays> {
             self.refresh();
-            (!self.displays.is_empty()).then(|| Displays {
-                all: self.displays.clone(),
+            let all = self.choices();
+            (!all.is_empty()).then(|| Displays {
                 current: self.wanted(),
+                all,
             })
         }
 
         fn select_display(&mut self, index: usize) {
-            if let Some(display) = self.displays.get(index) {
+            if let Some(display) = self.choices().get(index) {
                 self.chosen = Some(display.name.clone());
             }
         }
@@ -174,7 +245,7 @@ mod windows_source {
         fn size(&self) -> (u16, u16) {
             self.capture
                 .as_ref()
-                .map_or(self.last_size, ScreenCapture::size)
+                .map_or(self.last_size, OpenCapture::size)
         }
 
         fn set_quality(&mut self, quality: u8) {

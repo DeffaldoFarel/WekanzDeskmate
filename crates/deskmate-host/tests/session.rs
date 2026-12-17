@@ -119,7 +119,8 @@ impl FrameSource for TestCapture {
     }
 
     fn displays(&mut self) -> Option<Displays> {
-        let all = self.monitors.lock().unwrap().clone();
+        let real = self.monitors.lock().unwrap().clone();
+        let all = deskmate_core::display::choices(&real);
         let picked = deskmate_core::display::index_of(&all, self.chosen.as_deref());
         // ADR-0007 §5: while locked the primary is what is shown.
         let current = if self.locked.load(Ordering::SeqCst) {
@@ -134,7 +135,9 @@ impl FrameSource for TestCapture {
     }
 
     fn select_display(&mut self, index: usize) {
-        self.chosen = Some(self.monitors.lock().unwrap()[index].name.clone());
+        let real = self.monitors.lock().unwrap().clone();
+        let all = deskmate_core::display::choices(&real);
+        self.chosen = Some(all[index].name.clone());
     }
 }
 
@@ -1220,12 +1223,26 @@ fn the_viewer_switches_displays_and_falls_back_when_one_is_unplugged() {
     // 1. The list arrives on its own, primary first and shown.
     let (lists, _) = lists_and_sizes(&mut viewer, 400);
     assert_eq!(lists.len(), 1, "{lists:?}");
-    assert_eq!((lists[0].displays.len(), lists[0].current), (2, 0));
+    assert_eq!((lists[0].displays.len(), lists[0].current), (3, 0));
     assert_eq!(
-        (lists[0].displays[0].flags, lists[0].displays[1].flags),
-        (1, 0)
+        (
+            lists[0].displays[0].flags,
+            lists[0].displays[1].flags,
+            lists[0].displays[2].flags
+        ),
+        (1, 0, 2)
     );
     assert_eq!((lists[0].displays[1].x, lists[0].displays[1].y), (-48, -8));
+    // The synthetic entry is the union: (-48,-8) to (64,56).
+    assert_eq!(
+        (
+            lists[0].displays[2].x,
+            lists[0].displays[2].y,
+            lists[0].displays[2].width,
+            lists[0].displays[2].height
+        ),
+        (-48, -8, 112, 64)
+    );
 
     // 2. Out of range: ignored.  In range: new list, new size, input follows.
     for index in [9, 1] {
@@ -1305,6 +1322,68 @@ fn a_lock_shows_the_primary_and_the_choice_returns_after_the_unlock() {
     assert_eq!(
         *host.sink.areas.lock().unwrap(),
         [None, Some(left), None, Some(left)]
+    );
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
+}
+
+#[test]
+fn all_displays_shows_the_union_and_returns_to_it_after_the_unlock() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let mut spec = plain_spec(Arc::clone(&host_identity), Some(PASSWORD));
+    spec.monitors = Arc::new(Mutex::new(two_monitors()));
+    let locked = Arc::clone(&spec.locked);
+    let host = start_host_with(spec);
+    let union = Rect {
+        x: -48,
+        y: -8,
+        w: 112,
+        h: 64,
+    };
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.caps |= caps::DISPLAYS;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+    let (lists, _) = lists_and_sizes(&mut viewer, 400);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].displays.len(), 3, "two real + the synthetic entry");
+    assert_eq!(lists[0].displays[2].flags, 2, "bit1 marks the all entry");
+
+    let select = |viewer: &mut Viewer, index| {
+        let select = Message::DisplaySelect(DisplaySelect { index })
+            .encode_payload()
+            .unwrap();
+        viewer.send_sealed(msg_type::DISPLAY_SELECT, &select);
+    };
+
+    // Pick "all displays" (the last entry): size and input area are the union.
+    select(&mut viewer, 2);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 600);
+    assert_eq!(lists.iter().map(|l| l.current).collect::<Vec<_>>(), [2]);
+    assert_eq!(sizes, [(112, 64)], "the union size");
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(union)]);
+
+    // Lock: the primary comes back, even though "all" was picked.
+    locked.store(true, Ordering::SeqCst);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 2_600);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].current, 0, "locked: primary reported");
+    assert_eq!(sizes, [(64, 48)], "locked: primary size");
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(union), None]);
+
+    // Unlock: the all-displays choice is back on its own.
+    locked.store(false, Ordering::SeqCst);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 2_600);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].current, 2, "unlocked: all displays is back");
+    assert_eq!(sizes, [(112, 64)]);
+    assert_eq!(
+        *host.sink.areas.lock().unwrap(),
+        [None, Some(union), None, Some(union)]
     );
 
     viewer.send_bye(0, "done");

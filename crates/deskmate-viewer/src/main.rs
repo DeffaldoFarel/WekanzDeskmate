@@ -48,7 +48,8 @@ OPTIONS:\n\
   --relay <ip:port>        relay server (default: same host, relay port)\n\
   --type <text>            type this text on the host once the session opens\n\
   --enter                  press Enter after --type\n\
-  --display <n>            show display n of the host (1 = primary)\n\
+  --display <n|all>      show display n of the host (1 = primary), or\n\
+                           `all` for one picture around every monitor\n\
   --click <x> <y>          move the mouse to pixel (x, y) of that display and\n\
                            left-click once\n\
   --out <path>             where to write the newest frame (default frame.jpg)\n\
@@ -78,7 +79,24 @@ struct Options {
     type_text: Option<String>,
     enter: bool,
     click: Option<(i32, i32)>,
-    display: Option<u8>,
+    display: Option<DisplayChoice>,
+}
+
+/// `--display`: a 1-based number, or `all` (the synthetic entry, ADR-0008).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DisplayChoice {
+    Number(u8),
+    All,
+}
+
+fn parse_display(text: &str) -> Result<DisplayChoice, String> {
+    if text == "all" {
+        return Ok(DisplayChoice::All);
+    }
+    match text.parse() {
+        Ok(n) if n >= 1 => Ok(DisplayChoice::Number(n)),
+        _ => Err("--display must be 1..255 or `all`".to_owned()),
+    }
 }
 
 fn parse_addr(text: &str) -> Result<SocketAddr, String> {
@@ -112,7 +130,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut type_text: Option<String> = None;
     let mut enter = false;
     let mut click: Option<(i32, i32)> = None;
-    let mut display: Option<u8> = None;
+    let mut display: Option<DisplayChoice> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -186,10 +204,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 i += 3;
             }
             "--display" => {
-                display = match next(i, "--display")?.parse() {
-                    Ok(n) if n >= 1 => Some(n),
-                    _ => return Err("--display must be 1..255".to_owned()),
-                };
+                display = Some(parse_display(&next(i, "--display")?)?);
                 i += 2;
             }
             "--identity" => {
@@ -225,23 +240,44 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     })
 }
 
-/// Switch to display `n` (1-based) and wait until the host confirms it.
-fn select_display(session: &mut ViewerSession, n: u8) -> Result<(u16, u16), String> {
+/// Switch to display `n` (1-based), or to `all`, and wait until the host
+/// confirms it.
+fn select_display(
+    session: &mut ViewerSession,
+    choice: DisplayChoice,
+) -> Result<(u16, u16), String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut asked = false;
     while Instant::now() < deadline {
         let list = session.displays();
         let count = list.displays.len();
         if count > 0 {
-            let Some(entry) = list.displays.get(usize::from(n - 1)) else {
-                return Err(format!("the host has {count} display(s), not {n}"));
+            let index = match choice {
+                DisplayChoice::Number(n) => {
+                    let Some(_) = list.displays.get(usize::from(n - 1)) else {
+                        return Err(format!("the host has {count} display(s), not {n}"));
+                    };
+                    n - 1
+                }
+                DisplayChoice::All => {
+                    match list.displays.iter().position(|d| {
+                        d.flags & deskmate_core::protocol::msg::DisplayEntry::ALL != 0
+                    }) {
+                        Some(i) => i as u8,
+                        None => {
+                            return Err("the host has no `all displays` entry (needs 2+ monitors)"
+                                .to_owned());
+                        }
+                    }
+                }
             };
-            if list.current == n - 1 {
+            let entry = &list.displays[usize::from(index)];
+            if list.current == index {
                 return Ok((entry.width, entry.height));
             }
             if !asked {
                 asked = true;
-                session.select_display(n - 1).map_err(|e| e.to_string())?;
+                session.select_display(index).map_err(|e| e.to_string())?;
             }
         }
         session
@@ -334,11 +370,18 @@ fn run(args: &[String]) -> Result<(), String> {
     );
 
     let mut shown = session.display();
-    if let Some(n) = options.display {
-        match select_display(&mut session, n) {
+    if let Some(choice) = options.display {
+        match select_display(&mut session, choice) {
             Ok(size) => {
                 shown = size;
-                println!("display   : {n} ({}×{} px)", size.0, size.1);
+                match choice {
+                    DisplayChoice::Number(n) => {
+                        println!("display   : {n} ({}×{} px)", size.0, size.1)
+                    }
+                    DisplayChoice::All => {
+                        println!("display   : all ({}×{} px)", size.0, size.1)
+                    }
+                }
             }
             Err(e) => {
                 eprintln!("deskmate-viewer: {e}");

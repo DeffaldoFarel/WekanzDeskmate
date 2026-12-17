@@ -46,6 +46,11 @@ oleh rect saran seperti yang dilakukan Windows saat monitor pindah DPI.
 
 ## Belum diuji / catatan
 
-- HP fisik (MM-5: tombol layar + klik dari HP, kunci/buka saat layar kedua dipilih,
-  cabut kabel monitor) — menunggu HP tersambung ke adb.
+- HP fisik: diuji sebagian oleh pemilik 2026-12-17 (lihat
+  mm-5-phone-2026-12-17.txt): kunci dengan Display 2 terpilih lama sebelum
+  fix 23175f7; auto-switch sesudah fix belum terverifikasi ulang karena
+  host fisik masih binary dist/ 13:07. Tombol layar + klik dari HP dan
+  cabut kabel monitor masih baru lewat tes otomatis.
+- Fitur "semua layar" (MM-6, ADR-0008) menunggu uji HP fisik: menu
+  "All displays", klik pada gambar gabungan, kunci/buka saat terpilih.
 - APK release tidak dibangun ulang (keputusan pemilik: build release hanya di akhir).

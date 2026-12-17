@@ -317,7 +317,13 @@ ukuran baru.
 | current | u8 | indeks layar yang dipilih (0-based) |
 
 `Display`: `width` u16, `height` u16 (piksel, setelah rotasi), `x` i32, `y` i32
-(posisi di desktop virtual; layar utama di 0,0), `flags` u8 (bit0 = layar utama).
+(posisi di desktop virtual; layar utama di 0,0), `flags` u8 (bit0 = layar utama;
+bit1 = entri sintetis "semua layar", ADR-0008).
+
+Bila host punya sekurang-kurangnya dua layar nyata, `displays` diakhiri satu
+entri sintetis "semua layar" (bit1 menyala, tidak pernah bit0): `width`/`height`/
+`x`/`y` adalah persegi panjang gabungan (union) semua layar nyata. Memilihnya
+mengirim satu gambar yang berisi semua monitor pada tempatnya di desktop virtual.
 
 Dikirim setelah `VIDEO_CONFIG` pertama dan setiap kali isinya berubah. **Hanya**
 untuk viewer yang menyalakan `HELLO.caps` bit4: viewer lama menutup sesi saat
@@ -330,7 +336,9 @@ menerima `msg_type` yang tidak dikenalnya.
 | index | u8 | indeks di `DISPLAY_LIST` terakhir; di luar rentang diabaikan |
 
 Jawabannya `DISPLAY_LIST` dengan `current` baru. Selama PC terkunci gambar dan
-input tetap di layar utama; pilihan berlaku lagi setelah unlock.
+input tetap di layar utama; pilihan berlaku lagi setelah unlock. Itu termasuk
+pilihan entri "semua layar" (bit1): gambar gabungan hanya ada di desktop normal,
+dan pilihan itu kembali setelah unlock.
 
 ### 5.5 `INPUT_MOUSE` (0x0301, reliable, viewer → host)
 
@@ -601,7 +609,8 @@ Pesan `0x05xx` (ke server) tidak terenkripsi, tetapi **selalu** ditandatangani d
 ## 12. Hal yang sengaja tidak ada di v1
 
 - Clipboard sync, file transfer, audio (non-goal PRD §4 → Fase 4)
-- Beberapa layar dalam satu gambar (satu layar per waktu, §5.4c; `display_w/h` tetap ukuran layar utama)
+- Beberapa layar dalam satu gambar **kecuali** lewat entri sintetis bit1 (§5.4c,
+  ADR-0008); `display_w/h` di `AUTH_OK` tetap ukuran layar utama
 - Kompresi tambahan di atas codec video
 - Enkripsi per-field (semua enkripsi di level kanal)
 - Server-side account / token auth (server hanya mengenal ID perangkat)

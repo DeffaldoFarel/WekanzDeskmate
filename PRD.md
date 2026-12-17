@@ -117,7 +117,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | H-9 | Autostart saat login Windows + jalan di tray | M | Setelah reboot & login, host aktif tanpa membuka jendela; ikon tray menampilkan status |
 | H-10 | Indikator visual di sisi remote saat sesi aktif | S | Overlay kecil/tray icon berubah warna saat dikendalikan |
 | H-11 | Host mendukung layar terkunci (input tidak "hilang" saat lock screen) | M | Sesi unattended saat lock screen tetap menerima keyboard/mouse setelah unlock via password Windows |
-| H-12 | Host mengirim layar yang dipilih viewer; input dipetakan ke layar itu | S | Di PC dua monitor, klik di gambar monitor kedua mengenai titik yang sama di monitor itu |
+| H-12 | Host mengirim layar yang dipilih viewer; input dipetakan ke layar itu; termasuk pilihan "semua layar" dalam satu gambar (ADR-0008) | S | Di PC dua monitor, klik di gambar monitor kedua mengenai titik yang sama di monitor itu; pada pilihan "semua layar" klik mengenai titik yang sama di monitor aslinya |
 
 ### 7.2 Viewer (Android, dan viewer Windows untuk pengujian)
 
@@ -135,7 +135,7 @@ Prioritas: **M** = wajib MVP, **S** = seharusnya ada, **C** = bisa nanti.
 | V-10 | Riwayat koneksi (ID terakhir) | C | ID terakhir tersimpan di daftar |
 | V-11 | Mode view-only (tanpa input) | S | Toggle yang membuat host menolak input injection |
 | V-12 | Orientasi landscape & fullscreen | M | Layar penuh tanpa toolbar, kembali via swipe gesture |
-| V-13 | Pilih monitor host bila ada lebih dari satu | S | Ganti monitor dari HP menampilkan monitor itu; bila dicabut, tampilan kembali ke monitor utama |
+| V-13 | Pilih monitor host bila ada lebih dari satu, termasuk "semua layar" dalam satu gambar | S | Ganti monitor dari HP menampilkan monitor itu; bila dicabut, tampilan kembali ke monitor utama; "semua layar" menampilkan semua monitor sekaligus |
 
 ### 7.3 Server (rendezvous + relay)
 

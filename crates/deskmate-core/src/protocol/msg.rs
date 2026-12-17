@@ -407,13 +407,16 @@ pub struct DisplayEntry {
     /// Position on the virtual desktop; the primary display sits at (0, 0).
     pub x: i32,
     pub y: i32,
-    /// bit0 = primary display.
+    /// bit0 = primary display; bit1 = the synthetic "all displays" entry.
     pub flags: u8,
 }
 
 impl DisplayEntry {
     /// `flags` bit of the primary display.
     pub const PRIMARY: u8 = 1;
+    /// `flags` bit of the synthetic "all displays" entry (ADR-0008): one
+    /// picture around every monitor; `width`/`height`/`x`/`y` are its union.
+    pub const ALL: u8 = 2;
 }
 
 /// `DISPLAY_LIST` (0x0206): every display of the host, primary first, and the

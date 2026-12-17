@@ -68,6 +68,9 @@ pub struct MobileDisplay {
     pub height: u16,
     /// The host's primary display.
     pub primary: bool,
+    /// The synthetic "all displays" entry: one picture around every
+    /// monitor (ADR-0008). Height/width are the union of the real displays.
+    pub all: bool,
 }
 
 /// Session quality counters for the debug overlay.
@@ -128,6 +131,7 @@ impl MobileViewer {
                     width: d.width,
                     height: d.height,
                     primary: d.flags & DisplayEntry::PRIMARY != 0,
+                    all: d.flags & DisplayEntry::ALL != 0,
                 })
                 .collect(),
             current_display: list.current,
@@ -379,16 +383,30 @@ mod tests {
         }
 
         fn displays(&mut self) -> Option<Displays> {
-            let display = |name: &str, x, w, h, primary| Display {
-                name: name.to_owned(),
-                area: Rect { x, y: 0, w, h },
-                primary,
-            };
+            let real = vec![
+                Display {
+                    name: "main".to_owned(),
+                    area: Rect {
+                        x: 0,
+                        y: 0,
+                        w: 64,
+                        h: 48,
+                    },
+                    primary: true,
+                },
+                Display {
+                    name: "left".to_owned(),
+                    area: Rect {
+                        x: -48,
+                        y: 0,
+                        w: 48,
+                        h: 64,
+                    },
+                    primary: false,
+                },
+            ];
             Some(Displays {
-                all: vec![
-                    display("main", 0, 64, 48, true),
-                    display("left", -48, 48, 64, false),
-                ],
+                all: deskmate_core::display::choices(&real),
                 current: self.display,
             })
         }
@@ -514,11 +532,18 @@ mod tests {
         assert!(stats.frames >= 1);
         assert_eq!(stats.width, 64);
         assert_eq!(stats.height, 48);
-        assert_eq!((stats.displays.len(), stats.current_display), (2, 0));
-        assert!(stats.displays[0].primary && !stats.displays[1].primary);
+        assert_eq!((stats.displays.len(), stats.current_display), (3, 0));
+        assert!(stats.displays[0].primary && !stats.displays[0].all);
+        assert!(!stats.displays[1].primary && !stats.displays[1].all);
+        assert!(stats.displays[2].all && !stats.displays[2].primary);
         assert_eq!(
             (stats.displays[1].width, stats.displays[1].height),
             (48, 64)
+        );
+        // The union of (-48..0, 0..64) and (0..64, 0..48) is 112x64.
+        assert_eq!(
+            (stats.displays[2].width, stats.displays[2].height),
+            (112, 64)
         );
 
         viewer.select_display(1).unwrap();
@@ -527,6 +552,14 @@ mod tests {
             viewer.next_frame(50).unwrap();
         }
         assert_eq!(viewer.stats().current_display, 1);
+
+        // The synthetic entry is selectable like any other.
+        viewer.select_display(2).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while viewer.stats().current_display != 2 && Instant::now() < deadline {
+            viewer.next_frame(50).unwrap();
+        }
+        assert_eq!(viewer.stats().current_display, 2);
 
         viewer.close().unwrap();
         join.join().unwrap();
