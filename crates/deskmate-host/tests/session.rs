@@ -53,6 +53,8 @@ struct TestCapture {
     /// Shared with the test, which unplugs monitors.
     monitors: Arc<Mutex<Vec<Display>>>,
     chosen: Option<String>,
+    /// Shared with the test: true while the PC is locked.
+    locked: Arc<AtomicBool>,
 }
 
 impl TestCapture {
@@ -73,6 +75,7 @@ impl TestCapture {
             size,
             monitors: Arc::default(),
             chosen: None,
+            locked: Arc::default(),
         }
     }
 }
@@ -117,7 +120,13 @@ impl FrameSource for TestCapture {
 
     fn displays(&mut self) -> Option<Displays> {
         let all = self.monitors.lock().unwrap().clone();
-        let current = deskmate_core::display::index_of(&all, self.chosen.as_deref());
+        let picked = deskmate_core::display::index_of(&all, self.chosen.as_deref());
+        // ADR-0007 §5: while locked the primary is what is shown.
+        let current = if self.locked.load(Ordering::SeqCst) {
+            0
+        } else {
+            picked
+        };
         let area = all.get(current)?.area;
         self.native = (area.w as u16, area.h as u16);
         self.size = self.native;
@@ -412,6 +421,7 @@ struct HostSpec<'a> {
     idle_timeout: Duration,
     frame_len: usize,
     monitors: Arc<Mutex<Vec<Display>>>,
+    locked: Arc<AtomicBool>,
 }
 
 fn start_host_with(spec: HostSpec<'_>) -> HostSide {
@@ -433,6 +443,7 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
     let idle_timeout = spec.idle_timeout;
     let mut capture = TestCapture::new(spec.frame_len, (64, 48));
     capture.monitors = Arc::clone(&spec.monitors);
+    capture.locked = Arc::clone(&spec.locked);
 
     let join = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -485,6 +496,7 @@ fn plain_spec<'a>(identity: Arc<DeviceIdentity>, password: Option<&'a str>) -> H
         idle_timeout: Duration::from_secs(10),
         frame_len: 3_000,
         monitors: Arc::default(),
+        locked: Arc::default(),
     }
 }
 
@@ -1234,6 +1246,66 @@ fn the_viewer_switches_displays_and_falls_back_when_one_is_unplugged() {
     assert_eq!((lists[0].displays.len(), lists[0].current), (1, 0));
     assert_eq!(sizes, [(64, 48)]);
     assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left), None]);
+
+    viewer.send_bye(0, "done");
+    host.join.join().unwrap();
+}
+
+#[test]
+fn a_lock_shows_the_primary_and_the_choice_returns_after_the_unlock() {
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let mut spec = plain_spec(Arc::clone(&host_identity), Some(PASSWORD));
+    spec.monitors = Arc::new(Mutex::new(two_monitors()));
+    let locked = Arc::clone(&spec.locked);
+    let host = start_host_with(spec);
+    let left = two_monitors()[1].area;
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.caps |= caps::DISPLAYS;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+    let (lists, _) = lists_and_sizes(&mut viewer, 400);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+
+    // Pick the second display, then Win+L.
+    let select = |viewer: &mut Viewer, index| {
+        let select = Message::DisplaySelect(DisplaySelect { index })
+            .encode_payload()
+            .unwrap();
+        viewer.send_sealed(msg_type::DISPLAY_SELECT, &select);
+    };
+    select(&mut viewer, 1);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 600);
+    assert_eq!(lists.iter().map(|l| l.current).collect::<Vec<_>>(), [1]);
+    assert_eq!(sizes, [(48, 64)]);
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left)]);
+
+    locked.store(true, Ordering::SeqCst);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 2_600);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].current, 0, "locked: primary reported");
+    assert_eq!(sizes, [(64, 48)], "locked: primary size");
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left), None]);
+
+    // A select during the lock does not move the picture off the primary.
+    select(&mut viewer, 1);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 600);
+    assert!(lists.is_empty(), "still the primary: {lists:?}");
+    assert!(sizes.is_empty(), "{sizes:?}");
+    assert_eq!(*host.sink.areas.lock().unwrap(), [None, Some(left), None]);
+
+    // Unlock: the viewer's choice is back on its own.
+    locked.store(false, Ordering::SeqCst);
+    let (lists, sizes) = lists_and_sizes(&mut viewer, 2_600);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(lists[0].current, 1, "unlocked: the choice is back");
+    assert_eq!(sizes, [(48, 64)]);
+    assert_eq!(
+        *host.sink.areas.lock().unwrap(),
+        [None, Some(left), None, Some(left)]
+    );
 
     viewer.send_bye(0, "done");
     host.join.join().unwrap();

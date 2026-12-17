@@ -77,6 +77,10 @@ pub trait FrameSource {
     }
     /// Show display `index` of the last [`FrameSource::displays`] from now on.
     fn select_display(&mut self, _index: usize) {}
+    /// While `on`, show the primary display whatever the viewer picked; the
+    /// choice is remembered and applies again when this is turned off
+    /// (ADR-0007 §5: the lock screen lives on the primary).
+    fn lock_to_primary(&mut self, _on: bool) {}
 }
 
 /// What [`FrameSource::displays`] reports.
@@ -1045,7 +1049,31 @@ fn run_inner(
                         if displays.as_ref().is_some_and(|d| index < d.all.len()) {
                             log::info!("viewer {viewer_id} selected display {}", index + 1);
                             deps.capture.select_display(index);
-                            displays_at = Instant::now();
+                            // The answer is a DISPLAY_LIST with the new
+                            // current right away, not on the next poll.
+                            let now = deps.capture.displays();
+                            if now.is_some() && now != displays {
+                                displays = now;
+                                if let Some(d) = &displays {
+                                    input.sink_mut().set_display(d.input_area());
+                                    log::info!(
+                                        "display {} of {} is shown",
+                                        d.current + 1,
+                                        d.all.len()
+                                    );
+                                    if lists_displays
+                                        && let Ok(body) =
+                                            Message::DisplayList(d.to_message()).encode_payload()
+                                    {
+                                        let _ = out.sealed(
+                                            msg_type::DISPLAY_LIST,
+                                            &body,
+                                            &mut transport,
+                                        );
+                                    }
+                                }
+                            }
+                            displays_at = Instant::now() + DISPLAY_POLL;
                         }
                     }
                     Ok(_) => {}

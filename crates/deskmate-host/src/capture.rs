@@ -56,6 +56,8 @@ mod windows_source {
         chosen: Option<String>,
         /// Device name `capture` was last opened for.
         shown: Option<String>,
+        /// The session is locked: primary only, whatever `chosen` says.
+        locked: bool,
     }
 
     impl DxgiSource {
@@ -86,12 +88,17 @@ mod windows_source {
                 displays: Vec::new(),
                 chosen: None,
                 shown: None,
+                locked: false,
             }
         }
 
         /// Index of the display to show.
         fn wanted(&self) -> usize {
-            display::index_of(&self.displays, self.chosen.as_deref())
+            if self.locked {
+                self.displays.iter().position(|d| d.primary).unwrap_or(0)
+            } else {
+                display::index_of(&self.displays, self.chosen.as_deref())
+            }
         }
 
         /// Ask Windows again which displays there are. If another one has to be
@@ -154,6 +161,13 @@ mod windows_source {
         fn select_display(&mut self, index: usize) {
             if let Some(display) = self.displays.get(index) {
                 self.chosen = Some(display.name.clone());
+            }
+        }
+
+        fn lock_to_primary(&mut self, on: bool) {
+            if self.locked != on {
+                self.locked = on;
+                self.refresh();
             }
         }
 
@@ -240,6 +254,11 @@ mod windows_hybrid {
 
     /// How often a timing-out helper is double-checked against the normal desktop.
     const PROBE_EVERY: Duration = Duration::from_millis(400);
+
+    /// Index of the primary display in a sorted list (normally 0).
+    fn primary_index(list: &Displays) -> usize {
+        list.all.iter().position(|d| d.primary).unwrap_or(0)
+    }
 
     /// Pixel size parsed from a JPEG SOF segment (helper frames carry no
     /// explicit dimensions on the wire).
@@ -355,6 +374,11 @@ mod windows_hybrid {
         }
         /// How the secure desktop should encode its frames (0 = leave as is).
         fn set_options(&self, _max_edge: u16, _quality: u8) {}
+        /// Is the interactive session locked (Win+L)? True already on the
+        /// lock screen, before the secure desktop takes over.
+        fn session_locked(&self) -> bool {
+            false
+        }
     }
 
     impl SecureDesktop for HelperBridge {
@@ -378,6 +402,9 @@ mod windows_hybrid {
         }
         fn normal_desktop(&self) -> bool {
             deskmate_core::lock_capture::input_desktop_is_default()
+        }
+        fn session_locked(&self) -> bool {
+            deskmate_core::lock_capture::session_is_locked()
         }
     }
 
@@ -590,6 +617,8 @@ mod windows_hybrid {
         quality: u8,
         /// Why the last probe of the normal desktop failed (logged on change).
         probe_error: String,
+        /// What the capture side last told the local source about the lock.
+        forced_primary: bool,
     }
 
     impl HybridCapture {
@@ -606,6 +635,7 @@ mod windows_hybrid {
                 max_edge: 0,
                 quality: 0,
                 probe_error: String::new(),
+                forced_primary: false,
             }
         }
 
@@ -755,14 +785,49 @@ mod windows_hybrid {
             self.bridge.set_options(max_edge, self.quality);
         }
 
-        // The helper always shows the primary display; the choice waits with
-        // the local capture until the unlock.
+        // The helper and the lock screen show the primary display; the
+        // viewer's choice stays with the local capture and applies again
+        // after the unlock (ADR-0007 §5, protocol §5.4d). The session calls
+        // this every DISPLAY_POLL, which also brings the local capture back
+        // to the picked display once the lock is over.
         fn displays(&mut self) -> Option<Displays> {
-            self.local.displays()
+            let on_primary =
+                self.bridge.session_locked() || self.helper_active || self.bridge.is_active();
+            if on_primary != self.forced_primary {
+                self.forced_primary = on_primary;
+                if on_primary {
+                    self.local.suspend();
+                    self.probe_error.clear();
+                }
+                self.local.lock_to_primary(on_primary);
+                log::info!(
+                    "capture: {}",
+                    if on_primary {
+                        "PC is locked, streaming the lock screen on the primary display"
+                    } else {
+                        "PC is unlocked, back to the picked display"
+                    }
+                );
+            }
+            let mut list = self.local.displays()?;
+            if on_primary {
+                list.current = primary_index(&list);
+            }
+            Some(list)
         }
 
         fn select_display(&mut self, index: usize) {
+            // The choice is remembered while locked, but input and picture
+            // stay on the primary until the unlock. A select can arrive
+            // before the next DISPLAY_POLL has noticed the lock.
             self.local.select_display(index);
+            if self.forced_primary
+                || self.bridge.session_locked()
+                || self.helper_active
+                || self.bridge.is_active()
+            {
+                self.local.lock_to_primary(true);
+            }
         }
     }
 
@@ -848,6 +913,8 @@ mod windows_hybrid {
             options: Arc<std::sync::Mutex<(u16, u8)>>,
             /// What `input_desktop_is_default` would say.
             normal: Arc<AtomicBool>,
+            /// What `session_is_locked` would say.
+            locked: Arc<AtomicBool>,
         }
 
         impl SecureDesktop for FakeSecure {
@@ -883,6 +950,9 @@ mod windows_hybrid {
             fn normal_desktop(&self) -> bool {
                 self.normal.load(SeqCst)
             }
+            fn session_locked(&self) -> bool {
+                self.locked.load(SeqCst)
+            }
         }
 
         /// The normal desktop: no frames (access lost) while the PC is locked.
@@ -908,6 +978,66 @@ mod windows_hybrid {
             }
             fn size(&self) -> (u16, u16) {
                 (64, 48)
+            }
+        }
+
+        /// A local source with two displays that records what it is asked to
+        /// show: `wanted` is the display its frames come from (primary while
+        /// forced to the primary by a lock).
+        struct TwoDisplayLocal {
+            shows: Arc<Mutex<Vec<usize>>>,
+            wanted: usize,
+            chosen: usize,
+            locked: bool,
+        }
+
+        fn two_displays() -> Vec<deskmate_core::display::Display> {
+            let display = |name: &str, x, y, w, h, primary| deskmate_core::display::Display {
+                name: name.to_owned(),
+                area: deskmate_core::display::Rect { x, y, w, h },
+                primary,
+            };
+            vec![
+                display("main", 0, 0, 64, 48, true),
+                display("left", -48, -8, 48, 64, false),
+            ]
+        }
+
+        impl FrameSource for TwoDisplayLocal {
+            fn next_frame(&mut self) -> Result<Frame, CaptureError> {
+                self.shows.lock().unwrap().push(self.wanted);
+                let area = two_displays()[self.wanted].area;
+                Ok(Frame {
+                    data: vec![9],
+                    width: area.w as u16,
+                    height: area.h as u16,
+                    ts_us: 0,
+                    codec: codec::JPEG,
+                    keyframe: true,
+                    frame_seq: 1,
+                })
+            }
+            fn size(&self) -> (u16, u16) {
+                let area = two_displays()[self.wanted].area;
+                (area.w as u16, area.h as u16)
+            }
+            fn displays(&mut self) -> Option<Displays> {
+                Some(Displays {
+                    all: two_displays(),
+                    current: self.wanted,
+                })
+            }
+            fn select_display(&mut self, index: usize) {
+                if index < 2 {
+                    self.chosen = index;
+                    if !self.locked {
+                        self.wanted = index;
+                    }
+                }
+            }
+            fn lock_to_primary(&mut self, on: bool) {
+                self.locked = on;
+                self.wanted = if on { 0 } else { self.chosen };
             }
         }
 
@@ -1168,6 +1298,55 @@ mod windows_hybrid {
                 std::thread::sleep(PROBE_EVERY + Duration::from_millis(20));
             }
             assert!(secure.is_active(), "still on the lock screen");
+        }
+
+        #[test]
+        fn the_lock_screen_reports_and_shows_the_primary_then_restores_the_choice() {
+            let secure = FakeSecure::default();
+            let shows = Arc::new(Mutex::new(Vec::new()));
+            let mut cap = HybridCapture::new(
+                Box::new(TwoDisplayLocal {
+                    shows: Arc::clone(&shows),
+                    wanted: 0,
+                    chosen: 0,
+                    locked: false,
+                }),
+                secure.clone(),
+            );
+
+            // The viewer picks the portrait display on the left.
+            cap.select_display(1);
+            assert_eq!(cap.displays().unwrap().current, 1);
+            let frame = cap.next_frame().unwrap();
+            assert_eq!((frame.width, frame.height), (48, 64));
+
+            // Win+L: the lock screen is on the primary, even before the
+            // secure desktop takes over (helper not active yet).
+            secure.locked.store(true, SeqCst);
+            let list = cap.displays().unwrap();
+            assert_eq!(list.current, 0, "locked: primary reported");
+            assert!(list.all[list.current].primary);
+            let frame = cap.next_frame().unwrap();
+            assert_eq!(
+                (frame.width, frame.height),
+                (64, 48),
+                "locked: the primary display is captured"
+            );
+            assert_eq!(*shows.lock().unwrap(), vec![1, 0]);
+
+            // A DISPLAY_SELECT during the lock is remembered but does not move
+            // the picture off the primary.
+            cap.select_display(1);
+            assert_eq!(cap.displays().unwrap().current, 0);
+            let frame = cap.next_frame().unwrap();
+            assert_eq!((frame.width, frame.height), (64, 48));
+
+            // Unlock: the viewer's pick comes back.
+            secure.locked.store(false, SeqCst);
+            let list = cap.displays().unwrap();
+            assert_eq!(list.current, 1, "unlocked: the choice is back");
+            let frame = cap.next_frame().unwrap();
+            assert_eq!((frame.width, frame.height), (48, 64));
         }
 
         #[test]
