@@ -1,35 +1,146 @@
 # Wekanz Deskmate
 
-Remote desktop internal: kendalikan PC Windows dari Android (dan antar-Windows untuk pengujian), dengan akses unattended lewat ID + password. Server sendiri di `deskmate.wekanz.id` (default build; bisa diganti lewat config).
+Remote desktop internal: kendalikan PC Windows dari HP Android (dan antar-Windows untuk pengujian), dengan akses unattended lewat ID 9 digit + password tetap. Semua trafik terenkripsi end-to-end; server rendezvous/relay milik sendiri (default build: `deskmate.wekanz.id`, bisa diganti lewat config).
 
 ## Status
 
-**Fase 0 — Fondasi selesai.** Belum ada fitur remote desktop (listener UDP/TCP masuk Fase 1). Lihat `docs/tasks/phase-0.md`.
+- **Fase 0 — Fondasi**: selesai.
+- **Fase 1 — Windows↔Windows**: selesai (host + viewer CLI).
+- **Fase 2 — Viewer Android**: selesai.
+- **Multi-monitor**: selesai — pilih satu layar atau "All displays" dalam satu gambar (ADR-0007, ADR-0008).
+- Belum: Fase 3 (Android sebagai host), file transfer/clipboard/audio (Fase 4).
 
-## Dokumen
+## Komponen
 
-| File | Isi |
-|---|---|
-| `PRD.md` | kebutuhan, non-goals, Definition of Success |
-| `AGENTS.md` | aturan kerja untuk coding agent |
-| `docs/adr/0001-server-architecture.md` | server rendezvous+relay, konfigurasi tidak hardcoded |
-| `docs/adr/0002-serialization-crypto.md` | postcard, Noise XX, SPAKE2, DPAPI |
-| `docs/protocol.md` | kontrak pesan v1 (26 tipe pesan, envelope 24 byte) |
-| `docs/tasks/phase-0.md` | task breakdown fase fondasi (selesai) |
-| `docs/tasks/phase-1.md` | task breakdown fase 1 — Windows↔Windows end-to-end (15 task) |
+| Komponen | Jalan di | Fungsi |
+|---|---|---|
+| `deskmate-server` | VPS Linux | rendezvous UDP 21116 + relay TCP 21117 (buta isi, hanya meneruskan ciphertext) |
+| `deskmate-host` (`.exe`) | PC Windows | menampilkan layar, menerima input, jendela + tray |
+| `deskmate-viewer` | CLI Windows | viewer untuk pengujian Windows↔Windows |
+| aplikasi Android (Flutter) | HP | viewer utama: video, sentuhan, keyboard |
 
-## Perintah
+## Cara pakai
+
+### 1. Di PC Windows (host)
+
+1. Jalankan `deskmate-host.exe` tanpa argumen → jendela host + ikon tray muncul.
+2. Catat **ID 9 digit** di jendela — permanen untuk instalasi ini. Bagikan ID itu ke orang yang berhak.
+3. Isi password di kartu **Password** → **Save** (disarankan ≥ 8 karakter). Tanpa password, semua koneksi ditolak.
+4. Opsional:
+   - **Start with Windows** — autostart saat login, jalan di tray tanpa jendela (H-9).
+   - **Allowed devices** — batasi hanya ID viewer tertentu yang boleh connect. Daftar kosong = semua ID dengan password benar.
+5. Tombol ✕ menyembunyikan jendela ke tray (host tetap jalan). Keluar lewat tray → **Quit**.
+
+Default-nya **unattended**: ID + password benar langsung masuk, tanpa dialog di PC — termasuk saat layar terkunci. Kalau mau **mode approval**, jalankan host dengan `--consent`: dialog 30 detik Terima/Tolak muncul di PC setelah password benar.
+
+Sesi aktif ditandai lencana merah "Remote control active" di layar + ikon tray berubah merah. **Stop session** (jendela atau menu tray) memutus sesi < 1 detik.
+
+### 2. Di HP Android (viewer)
+
+1. Pasang `app-release.apk` (dari `dist/` atau build sendiri — lihat bagian Build).
+2. Buka app: masukkan **Host ID** (9 digit) dan **Password** → **Connect**.
+3. Layar host tampil. Sentuhan: tap = klik kiri, geser = gerak kursor, pinch = zoom tampilan di HP. **Mode trackpad** tersedia di toolbar.
+4. Toolbar: keyboard + modifier (Ctrl/Alt/Shift/Win, Esc/Tab/Del), pilih layar host (Display 1, Display 2, **All displays**), view-only mode, resolusi stream, kualitas (fps/bitrate/latensi), **Disconnect**.
+5. ID terakhir tersimpan di riwayat (maks 5). Kartu **This device** menampilkan ID HP ini — masukkan ke "Allowed devices" host bila memakai allowlist.
+
+### 3. Viewer Windows (CLI, untuk uji / tanpa HP)
 
 ```bash
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --all -- --check
-
-cargo run -p deskmate-server -- --version
-cargo run -p deskmate-server -- --check-config   # butuh DESKMATE_SERVER_PUBKEY
+cargo run -p deskmate-viewer -- --connect 104678989 --password <pw> \
+  --display all --duration 10 --out frame.jpg
 ```
 
-## Konfigurasi server
+| Opsi | Fungsi |
+|---|---|
+| `--connect <id>` | ID host 9 digit (wajib) |
+| `--password <pw>` | password host (atau env `DESKMATE_PASSWORD`) |
+| `--display <n\|all>` | layar yang ditampilkan: 1 = utama, atau `all` |
+| `--frames <n>` / `--duration <sec>` | berhenti setelah n frame / n detik |
+| `--out <path>` | file frame terbaru (default `frame.jpg`) |
+| `--type <text>` / `--enter` | ketik teks di host (opsional Enter) |
+| `--click <x> <y>` | klik kiri di piksel (x, y) layar terpilih |
+| `--rendezvous <ip:port>` / `--relay <ip:port>` | server untuk sesi ini saja |
+| `--punch` | coba hole punching dulu (default: relay) |
+| `--identity <path>` | file identity viewer |
+
+## Self-host server sendiri
+
+Kamu bisa menjalankan server rendezvous + relay sendiri di VPS Linux dan mengarahkan host/viewer/APK ke sana. Server tidak bisa membaca isi sesi (hanya ciphertext), dan **server pubkey kamu dipin** di klien (X-7): kalau kuncinya beda, klien menolak dengan `server_key_mismatch`.
+
+### Yang perlu disiapkan
+
+- VPS Linux dengan sudo (mis. Ubuntu) + Rust 1.98+ untuk build di sana. Boleh juga build ELF di mesin Linux lain lalu salin binernya — **jangan** salin `.exe` Windows ke VPS.
+- Port di firewall VPS / panel provider dibuka:
+
+| Port | Protokol | Untuk |
+|---|---|---|
+| 21116 | UDP | rendezvous (heartbeat host, lookup ID) |
+| 21117 | TCP | relay (fallback saat P2P gagal) |
+
+### Langkah
+
+**1. Build dan pasang biner**
+
+```bash
+cargo build --release -p deskmate-server
+sudo install -m 0755 target/release/deskmate-server /usr/local/bin/deskmate-server
+deskmate-server --version
+```
+
+**2. User, folder, dan seed identitas server** (rahasia — jangan di-commit/dilog)
+
+```bash
+sudo useradd --system --home /var/lib/deskmate --shell /usr/sbin/nologin deskmate
+sudo mkdir -p /etc/deskmate /var/lib/deskmate
+sudo chown deskmate:deskmate /var/lib/deskmate
+sudo sh -c 'openssl rand -hex 32 > /etc/deskmate/server-seed'
+sudo chown deskmate:deskmate /etc/deskmate/server-seed
+sudo chmod 600 /etc/deskmate/server-seed
+```
+
+**3. Turunkan pubkey server** (64 hex — inilah yang nanti di-pin di klien)
+
+```bash
+printf %s 302e020100300506032b657004220420 > /tmp/k.hex
+sudo cat /etc/deskmate/server-seed >> /tmp/k.hex
+xxd -r -p /tmp/k.hex > /tmp/k.der
+openssl pkey -inform DER -in /tmp/k.der -pubout -outform DER 2>/dev/null \
+  | tail -c 32 | od -An -tx1 | tr -d ' \n'; echo
+rm -f /tmp/k.hex /tmp/k.der
+```
+
+**4. Env server** — `/etc/deskmate/server.env`
+
+```bash
+sudo tee /etc/deskmate/server.env >/dev/null <<'EOF'
+DESKMATE_LOG=info
+DESKMATE_SERVER_PUBKEY=<64 hex pubkey dari langkah 3>
+EOF
+sudo chown deskmate:deskmate /etc/deskmate/server.env
+sudo chmod 600 /etc/deskmate/server.env
+```
+
+**5. Unit systemd**
+
+```bash
+sudo cp deploy/deskmate-server.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now deskmate-server
+```
+
+**6. Buka port di firewall** — panel provider VPS (kalau `ufw` aktif: `sudo ufw allow 21116/udp && sudo ufw allow 21117/tcp`). Port ini yang paling sering lupa dibuka: gejalanya host selalu `peer_offline`.
+
+**7. Verifikasi**
+
+```bash
+systemctl status deskmate-server
+journalctl -u deskmate-server -f     # host online → "registered id=… addr=…"
+nc -vz <ip-vps> 21117                # TCP relay terbuka
+```
+
+Detail tambahan ada di `docs/deploy-server.md`.
+
+### Arahkan klien ke server kamu
 
 Tangga prioritas (tertinggi menang), per field — detail di `docs/adr/0001-server-architecture.md`:
 
@@ -40,7 +151,7 @@ Tangga prioritas (tertinggi menang), per field — detail di `docs/adr/0001-serv
 | 3 | default build | `DESKMATE_DEFAULT_SERVER`, `DESKMATE_DEFAULT_SERVER_PUBKEY`, `DESKMATE_DEFAULT_RELAY_PORT` saat compile |
 | 4 | fallback | `deskmate.wekanz.id`, 21116, 21117 |
 
-`server_pubkey` **wajib** (64 hex, X-7) — tanpa itu klien menolak jalan. Log: `DESKMATE_LOG=error|warn|info|debug|trace` (default `info`).
+`server_pubkey` **wajib** (64 hex, X-7) — tanpa itu klien menolak jalan. Untuk host/viewer CLI sekali jalan: flag `--rendezvous` / `--relay` (pubkey tetap dari config/env). Log server: `DESKMATE_LOG=error|warn|info|debug|trace` (default `info`); host/viewer CLI memakai konvensi `RUST_LOG`.
 
 Contoh `config.toml` (self-host di VPS sendiri):
 
@@ -52,6 +163,45 @@ relay_port = 21117
 server_pubkey = "0123…cdef"   # 64 karakter hex, kunci publik server kamu
 ```
 
+Untuk APK Android, alamat + pubkey di-bake saat compile lewat `DESKMATE_DEFAULT_SERVER` / `DESKMATE_DEFAULT_SERVER_PUBKEY` / `DESKMATE_DEFAULT_RELAY_PORT` (lihat bagian Build APK). Kalau server kamu pakai IP (bukan domain), isi `DESKMATE_DEFAULT_SERVER=<ip>`.
+
+## Referensi host Windows
+
+| Perintah / opsi | Fungsi |
+|---|---|
+| `deskmate-host` | jendela host + tray (ID, Password, Stop, Autostart, Quit) |
+| `deskmate-host --headless` | mesin yang sama tanpa jendela (log ke konsol) |
+| `deskmate-host --id` | cetak ID 9 digit lalu keluar |
+| `deskmate-host --set-password <pw>` / `--clear-password` | set / hapus password unattended (DPAPI) |
+| `--consent` | mode approval: dialog 30 detik setelah password benar |
+| `--fps <n>` / `--quality <n>` | stream rate (default 30) / JPEG quality 25..85 (default 70) |
+| `--rendezvous <ip:port>` / `--relay <ip:port>` | override server untuk sesi ini |
+| `--local-port <n>` | port yang diiklankan di LOOKUP_OK (default 21116) |
+| `--log-file <path>` | lokasi logbook sesi (default di sebelah identity) |
+| `--version` / `-h`, `--help` | versi / bantuan |
+
+File di `%APPDATA%\Wekanz\Deskmate\`:
+
+| File | Isi |
+|---|---|
+| `identity.key` | seed Ed25519 perangkat (rahasia; ID diturunkan dari sini) |
+| `password.bin` | password unattended terenkripsi DPAPI (bukan plaintext/hash) |
+| `config.toml` | alamat server + `server_pubkey` |
+| `allowed_ids.txt` | allowlist ID viewer (kosong/tidak ada = terbuka; rusak = tolak semua) |
+| `sessions.log` | logbook sesi masuk (waktu, ID, hasil, durasi) |
+| `host.log` | log host (dipotong tiap start; tidak berisi password/gambar) |
+
+## Perintah dev
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+
+cargo run -p deskmate-server -- --version
+cargo run -p deskmate-server -- --check-config   # butuh DESKMATE_SERVER_PUBKEY
+```
+
 ## Prasyarat dev
 
 | Alat | Status di mesin ini |
@@ -61,7 +211,21 @@ server_pubkey = "0123…cdef"   # 64 karakter hex, kunci publik server kamu
 | Flutter SDK | ✅ 3.50.3 (`C:\flutter`) |
 | Python / make | ❌ tidak dipakai (jangan tambah `Makefile`) |
 
-## Build APK release (Android)
+## Build & rilis
+
+### Host Windows
+
+```bash
+export DESKMATE_DEFAULT_SERVER=43.129.52.52 \
+       DESKMATE_DEFAULT_SERVER_PUBKEY=<64 hex pubkey server> \
+       DESKMATE_DEFAULT_RELAY_PORT=21117
+cargo build --release -p deskmate-host
+# hasil: target/release/deskmate-host.exe
+```
+
+Kalau build-time default berubah, `cargo clean -p deskmate-core -p deskmate-host` dulu supaya `option_env!` di `config.rs` ikut terkompilasi ulang.
+
+### APK release (Android)
 
 Server default di-bake saat compile Rust (tangga prioritas #3):
 
@@ -80,10 +244,36 @@ APK release ditandatangani debug key (`signingConfigs.debug` di
 default berubah, `cargo clean -p deskmate-core -p deskmate-mobile` dulu supaya
 `option_env!` di `config.rs` ikut terkompilasi ulang.
 
+## Keamanan (ringkas)
+
+- **Identitas**: tiap instalasi punya keypair Ed25519; ID 9 digit diturunkan dari publik key.
+- **Handshake**: Noise XX (X25519/ChaCha20-Poly1305/BLAKE2s) + SPAKE2 untuk membuktikan password tanpa pernah mengirimnya ke wire/server.
+- **Password unattended**: tersimpan terenkripsi DPAPI; tidak pernah plaintext di disk/log.
+- **Server**: `server_pubkey` dipin; relay hanya meneruskan ciphertext dan tidak menyimpan isi sesi.
+- **Akses**: rate limit percobaan password per ID, allowlist opsional, logbook sesi lokal.
+
+## Dokumen
+
+| File | Isi |
+|---|---|
+| `PRD.md` | kebutuhan, non-goals, Definition of Success |
+| `AGENTS.md` | aturan kerja untuk coding agent |
+| `docs/adr/0001-server-architecture.md` | server rendezvous+relay, konfigurasi tidak hardcoded |
+| `docs/adr/0002-serialization-crypto.md` | postcard, Noise XX, SPAKE2, DPAPI |
+| `docs/adr/0007-multi-monitor.md`, `0008-all-displays.md` | pilih layar & "All displays" |
+| `docs/protocol.md` | kontrak pesan v1 (31 tipe pesan, envelope 24 byte) |
+| `docs/deploy-server.md` | deploy `deskmate-server` di VPS |
+| `docs/tasks/phase-0.md`, `phase-1.md`, `phase-2.md`, `multi-monitor.md`, `ui.md` | task breakdown |
+
 ## Struktur
 
 ```
-crates/deskmate-core/    library: config, device_id, error (protokol/crypto/transport menyusul)
-crates/deskmate-server/  binary: rendezvous + relay (Fase 1)
-app/                     Flutter (Fase 2)
+crates/deskmate-core/    library: config, identity, protocol, crypto, auth, transport, capture, input, video, display
+crates/deskmate-server/  binary: rendezvous + relay
+crates/deskmate-host/    binary: host Windows (jendela, tray, consent, allowlist)
+crates/deskmate-viewer/  binary: viewer CLI (Windows↔Windows)
+crates/deskmate-mobile/  library FFI untuk Flutter (flutter_rust_bridge v2)
+app/                     Flutter Android viewer
+deploy/                  systemd unit server
+docs/                    ADR, protocol, task, bukti uji
 ```
