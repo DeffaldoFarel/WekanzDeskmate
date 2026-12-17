@@ -11,11 +11,20 @@ Remote desktop internal: kendalikan PC Windows dari HP Android (dan antar-Window
 | `deskmate-viewer` | CLI Windows | viewer untuk pengujian Windows↔Windows |
 | aplikasi Android (Flutter) | HP | viewer utama: video, sentuhan, keyboard |
 
+## Yang dibutuhkan
+
+| | Kebutuhan |
+|---|---|
+| PC host | Windows 10/11 (diuji di Windows 11), koneksi internet. Untuk mengendalikan PC saat layar terkunci (Win+L), jalankan host sebagai Administrator. |
+| HP viewer | Android 8.0+ (minSdk 26). APK dipasang sideload — izinkan "Install unknown apps" saat memasang. |
+| Server | bawaan build: `deskmate.wekanz.id` (bisa diganti ke server self-host, lihat di bawah). |
+| Jaringan | tidak perlu port forwarding / buka port di PC — host menghubungi server keluar (outbound). |
+
 ## Cara pakai
 
 ### 1. Di PC Windows (host)
 
-1. Jalankan `deskmate-host.exe` tanpa argumen → jendela host + ikon tray muncul.
+1. Jalankan `deskmate-host.exe` tanpa argumen → jendela host + ikon tray muncul. Untuk kendali saat layar terkunci, jalankan lewat klik kanan → **Run as administrator**.
 2. Catat **ID 9 digit** di jendela — permanen untuk instalasi ini. Bagikan ID itu ke orang yang berhak.
 3. Isi password di kartu **Password** → **Save** (disarankan ≥ 8 karakter). Tanpa password, semua koneksi ditolak.
 4. Opsional:
@@ -25,15 +34,19 @@ Remote desktop internal: kendalikan PC Windows dari HP Android (dan antar-Window
 
 Default-nya **unattended**: ID + password benar langsung masuk, tanpa dialog di PC — termasuk saat layar terkunci. Kalau mau **mode approval**, jalankan host dengan `--consent`: dialog 30 detik Terima/Tolak muncul di PC setelah password benar.
 
+Hanya **satu sesi aktif** pada satu waktu — koneksi kedua ditolak dengan pesan "busy".
+
 Sesi aktif ditandai lencana merah "Remote control active" di layar + ikon tray berubah merah. **Stop session** (jendela atau menu tray) memutus sesi < 1 detik.
 
 ### 2. Di HP Android (viewer)
 
-1. Pasang `app-release.apk` (dari `dist/` atau build sendiri — lihat bagian Build).
-2. Buka app: masukkan **Host ID** (9 digit) dan **Password** → **Connect**.
-3. Layar host tampil. Sentuhan: tap = klik kiri, geser = gerak kursor, pinch = zoom tampilan di HP. **Mode trackpad** tersedia di toolbar.
-4. Toolbar: keyboard + modifier (Ctrl/Alt/Shift/Win, Esc/Tab/Del), pilih layar host (Display 1, Display 2, **All displays**), view-only mode, resolusi stream, kualitas (fps/bitrate/latensi), **Disconnect**.
-5. ID terakhir tersimpan di riwayat (maks 5). Kartu **This device** menampilkan ID HP ini — masukkan ke "Allowed devices" host bila memakai allowlist.
+1. Pasang `WekanzDeskmate-0.1.0-release.apk` dari `dist/` (atau build sendiri — lihat bagian Build).
+2. Buka app: masukkan **Host ID** (9 digit) dan **Password** → **Connect**. ID terakhir tersimpan di riwayat (maks 5) — ketuk untuk mengisi, X untuk menghapus. Kartu **This device** menampilkan ID HP ini (tombol salin) — masukkan ke "Allowed devices" host bila memakai allowlist.
+3. Layar host tampil. Pilih mode sentuh lewat ikon mouse/touch di toolbar:
+   - **Mode sentuh langsung** — tap = klik kiri di titik itu; seret satu jari = tekan–geser–lepas (drag); pinch dua jari = zoom tampilan di HP (1×–4×, host tidak ikut ter-zoom).
+   - **Mode trackpad** — seret satu jari = gerak kursor relatif; tap = klik kiri di posisi kursor; seret dua jari = scroll.
+4. Toolbar saat terhubung: mode sentuh/trackpad, **view-only** (host menolak semua input), tombol keyboard (bar modifier Ctrl/Alt/Shift/Win + Esc/Tab/Del/Enter/⌫; ketikan di kolom teks dikirim ke host), statistik kualitas (fps/bitrate/latensi), menu layar (Display 1, Display 2, **All displays** bila host multi-monitor), resolusi stream (Native / 1920×1080 / 1280×720 / 854×480), **Disconnect**.
+5. Kalau koneksi putus, app mencoba reconnect otomatis; **Disconnect** menutup sesi sampai ke host.
 
 ### 3. Viewer Windows (CLI, untuk uji / tanpa HP)
 
@@ -54,6 +67,19 @@ cargo run -p deskmate-viewer -- --connect 104678989 --password <pw> \
 | `--rendezvous <ip:port>` / `--relay <ip:port>` | server untuk sesi ini saja |
 | `--punch` | coba hole punching dulu (default: relay) |
 | `--identity <path>` | file identity viewer |
+
+## Jika koneksi gagal
+
+| Pesan di app | Kemungkinan penyebab dan solusinya |
+|---|---|
+| `The host is offline…` | PC host mati, atau `deskmate-host.exe` belum dijalankan. Di server self-host: port **UDP 21116** belum dibuka di firewall. |
+| `The host refused the connection…` | Password salah, atau ID HP tidak terdaftar di **Allowed devices** host. Pesan app sengaja tidak membedakan keduanya. |
+| `The host is in another session…` | Host sedang dipakai sesi lain — hanya 1 sesi aktif. Tunggu sebentar. |
+| `The server did not respond (timeout)…` | Internet HP/server bermasalah, atau alamat server di `config.toml` salah. |
+| `Could not connect: …` | Lihat teks setelah titik dua; cek `host.log` dan `sessions.log` di PC (`%APPDATA%\Wekanz\Deskmate\`). |
+| `server_key_mismatch` (host/viewer CLI) | `server_pubkey` di config tidak cocok dengan kunci server — perbaiki `config.toml`/env. |
+
+Percobaan password salah dibatasi per ID: maksimal **5 kegagalan dalam 60 detik**; percobaan berikutnya ditolak dengan `rate_limited` dan harus menunggu **60 detik**.
 
 ## Self-host server sendiri
 
