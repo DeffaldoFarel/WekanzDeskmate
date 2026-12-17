@@ -1,0 +1,51 @@
+Uji UI yang tersisa — 2026-12-17
+
+Host: dist/deskmate-host.exe (release, server 43.129.52.52 + pubkey ter-pin di-bake,
+dibangun ulang 13:07 WIB setelah fix trackpad 9ab848d).
+ADB: tidak ada HP tersambung saat uji (adb devices kosong); APK debug dibangun ulang
+(app/build/app/outputs/flutter-apk/app-debug.apk, 13:08 WIB) untuk dipasang saat HP tersedia.
+
+## Tema terang + tampilan Inggris
+
+Dijalankan `DESKMATE_THEME=light dist/deskmate-host.exe`, tangkapan layar jendela:
+latar putih, teks hitam, tombol "Save" hitam, "Stop session" pink redup, badge
+"Saved"/"Ready", "Allowed devices"/"Quit", status bar "Ready · waiting for a connection
+0 sessions". host.log: `host window created: hwnd 0x620b72 visible=true dpi=96 theme=light`.
+
+## Menu tray (klik kanan sungguhan)
+
+1. Jendela disembunyikan lewat WM_CLOSE (sama dengan tombol X) -> visible=False.
+2. Overflow tray dibuka (Show Hidden Icons), ikon "Wekanz Deskmate - ID 104678989 · Ready"
+   diklik kanan dengan SendInput/mouse_event (klik kanan nyata).
+3. Menu native #32768 muncul di (2314,1083) 213x112: "ID 104 678 989 · Ready",
+   "Open window", "Stop session" (redup/nonaktif saat tidak ada sesi), "Quit".
+   Tangkapan layar `E:\tmp\dm-ui\menu2.png` (salinan teks via UIA).
+4. Klik kiri "Open window" -> jendela kembali visible=True.
+5. Ulangi: menu -> Quit -> proses deskmate-host berhenti; host.log "host 104678989 stopped".
+
+## Dialog persetujuan (host terisolasi: APPDATA sementara, server lokal, --consent)
+
+Host uji ID 799400997, password uji sementara, viewer CLI lewat relay lokal.
+Tangkapan layar dialog: "Access request", "Device ID requesting access",
+"831 159 053", "If accepted, this device can view the screen and control the
+keyboard and mouse of this PC.", progress bar, "Auto-deny in 28 s", Deny / Accept.
+- Tanpa klik: habis waktu 30 s -> viewer "the host denied the request (rejected)";
+  sessions.log `rejected detail=consent denied`.
+- Klik Accept sungguhan (mouse_event di tengah tombol): sesi terbuka
+  ("session : open — host 2560×1440 px", 2 frame, 0 dropped);
+  sessions.log `accepted detail=password+consent / bye 0`.
+- Klik Deny sungguhan: viewer ditolak; sessions.log `rejected detail=consent denied`.
+
+## DPI 125%, 150%, 200% (simulasi WM_DPICHANGED + rect saran)
+
+Jendela host (id 799400997) dikirim WM_DPICHANGED (120/144/192) dengan rect saran
+460×642 × skala; tangkapan layar tiap skala: teks dan kontrol ikut membesar, tidak ada
+yang terpotong atau bertumpuk (judul, Device ID 40px, kartu Password/Session/Host,
+tombol, status bar). Catatan: WM_DPICHANGED mengubah ui.scale, ukuran jendela diatur
+oleh rect saran seperti yang dilakukan Windows saat monitor pindah DPI.
+
+## Belum diuji / catatan
+
+- HP fisik (MM-5: tombol layar + klik dari HP, kunci/buka saat layar kedua dipilih,
+  cabut kabel monitor) — menunggu HP tersambung ke adb.
+- APK release tidak dibangun ulang (keputusan pemilik: build release hanya di akhir).

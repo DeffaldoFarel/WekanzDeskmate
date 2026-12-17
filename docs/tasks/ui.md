@@ -56,7 +56,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Tidak ada pintasan Terima; Esc / tutup / habis waktu = tolak.
 - [x] Menu klik kanan tray: status, Buka jendela, Stop sesi (hanya saat ada sesi), Keluar.
 - [x] `prompts.rs` (model teks + menu, diuji), `paint_button` dipakai bersama.
-- [ ] Belum: menu tray tidak digambar sendiri (native), dan belum diuji dengan klik kanan sungguhan.
+- [x] Diuji dengan klik kanan sungguhan pada ikon tray (2026-12-17): menu native "ID 104 678 989 · Ready", Open window / Stop session (redup saat tidak ada sesi) / Quit; Open window menampilkan kembali jendela yang tersembunyi, Quit menghentikan host. Dialog consent: Accept/Deny sungguhan, auto-deny 30 s; bukti di `docs/test-evidence/ui-remaining-2026-12-17.txt`.
 
 # V-10 — Riwayat koneksi (Android)
 
@@ -91,7 +91,7 @@ jendela saat mengambil gambar sehingga klik tidak dipakai untuk uji.
 - [x] Tombol "Allowed devices" di kartu Host (kiri, sejajar Quit).
 - [ ] Catatan: sesi yang sedang berjalan tidak diputus saat perangkatnya dihapus (berlaku untuk koneksi baru).
 - [x] App Android menampilkan ID perangkatnya sendiri ("This device", tombol salin) lewat FFI `device_id`, jadi pemilik host bisa memasukkannya ke "Allowed devices" tanpa menunggu "Recently seen".
-- [ ] Belum diuji: tema terang, DPI selain 100%, klik mouse sungguhan (tes memakai pesan jendela yang sama dengan klik).
+- [x] Diuji 2026-12-17: tema terang (`DESKMATE_THEME=light`, tangkapan layar jendela), DPI 125/150/200% (simulasi WM_DPICHANGED + rect saran, tangkapan layar; teks/kontrol tidak terpotong), klik mouse sungguhan (tray menu, dialog consent Accept/Deny). Bukti: `docs/test-evidence/ui-remaining-2026-12-17.txt`.
 
 # Build ulang rilis (2026-12-16)
 
