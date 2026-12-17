@@ -67,9 +67,38 @@ cargo run -p deskmate-viewer -- --connect 104678989 --password <pw> \
 
 Kamu bisa menjalankan server rendezvous + relay sendiri di VPS Linux dan mengarahkan host/viewer/APK ke sana. Server tidak bisa membaca isi sesi (hanya ciphertext), dan **server pubkey kamu dipin** di klien (X-7): kalau kuncinya beda, klien menolak dengan `server_key_mismatch`.
 
+### Alat yang perlu diinstal di VPS
+
+`deskmate-server` cuma satu binary Rust: **tanpa database, tanpa Docker, tanpa Nginx/Caddy, tanpa runtime tambahan** (state host disimpan di memori, hilang saat restart — host otomatis heartbeat ulang tiap 30 detik). Di VPS Ubuntu/Debian yang baru, cukup:
+
+| Alat | Paket apt | Dipakai untuk |
+|---|---|---|
+| systemd | bawaan OS | menjalankan server sebagai service (`systemctl`, `journalctl`) |
+| git | `git` | mengambil repo |
+| Compiler C / linker | `build-essential` | `cargo build` butuh `cc` untuk menautkan binary |
+| curl + CA | `curl ca-certificates` | memasang Rust lewat rustup |
+| Rust 1.98+ | rustup (`stable`) | meng-compile `deskmate-server` |
+| OpenSSL | `openssl` | membuat seed acak dan menurunkan `server_pubkey` (perlu Ed25519: OpenSSL 1.1.1+) |
+| xxd | `xxd` (Ubuntu 24.04+; di Ubuntu lama: `vim-common`) | konversi hex ↔ biner saat menurunkan pubkey |
+| netcat (opsional) | `netcat-openbsd` | cek port relay dari luar (`nc -vz <ip> 21117`) |
+| ufw (opsional) | `ufw` | buka port di firewall lokal VPS |
+
+Pemasangan di VPS yang masih bersih:
+
+```bash
+sudo apt update
+sudo apt install -y git build-essential curl ca-certificates openssl xxd
+# Rust 1.98+ (rustup; ikuti prompt untuk source ~/.cargo/env)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+source "$HOME/.cargo/env"
+rustc --version   # harus ≥ 1.98
+```
+
+Kalau tidak mau memasang Rust di VPS, boleh build ELF di mesin Linux lain (`cargo build --release -p deskmate-server`) lalu salin `target/release/deskmate-server` ke `/usr/local/bin/` — **jangan** salin `.exe` Windows ke VPS (akan gagal `Exec format error`).
+
 ### Yang perlu disiapkan
 
-- VPS Linux dengan sudo (mis. Ubuntu) + Rust 1.98+ untuk build di sana. Boleh juga build ELF di mesin Linux lain lalu salin binernya — **jangan** salin `.exe` Windows ke VPS.
+- VPS Linux dengan sudo (mis. Ubuntu 22.04+) + systemd.
 - Port di firewall VPS / panel provider dibuka:
 
 | Port | Protokol | Untuk |
