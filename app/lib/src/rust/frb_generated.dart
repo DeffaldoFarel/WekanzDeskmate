@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -426070768;
+  int get rustContentHash => 1763956143;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -166,7 +166,16 @@ abstract class RustLibApi extends BaseApi {
     String? localConfigToml,
   });
 
+  Future<MobileViewer> crateApiConnectViewerWithSeed({
+    required String seedHex,
+    required String hostId,
+    required String password,
+    String? localConfigToml,
+  });
+
   Future<String> crateApiDeviceId({required String identityPath});
+
+  Future<String> crateApiDeviceIdFromSeed({required String seedHex});
 
   Future<MobileServerConfig> crateApiResolveServerConfig({
     String? localConfigToml,
@@ -834,6 +843,46 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<MobileViewer> crateApiConnectViewerWithSeed({
+    required String seedHex,
+    required String hostId,
+    required String password,
+    String? localConfigToml,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(seedHex, serializer);
+          sse_encode_String(hostId, serializer);
+          sse_encode_String(password, serializer);
+          sse_encode_opt_String(localConfigToml, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiConnectViewerWithSeedConstMeta,
+        argValues: [seedHex, hostId, password, localConfigToml],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiConnectViewerWithSeedConstMeta =>
+      const TaskConstMeta(
+        debugName: "connect_viewer_with_seed",
+        argNames: ["seedHex", "hostId", "password", "localConfigToml"],
+      );
+
+  @override
   Future<String> crateApiDeviceId({required String identityPath}) {
     return handler.executeNormal(
       NormalTask(
@@ -843,7 +892,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -862,6 +911,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "device_id", argNames: ["identityPath"]);
 
   @override
+  Future<String> crateApiDeviceIdFromSeed({required String seedHex}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(seedHex, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 20,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDeviceIdFromSeedConstMeta,
+        argValues: [seedHex],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDeviceIdFromSeedConstMeta => const TaskConstMeta(
+    debugName: "device_id_from_seed",
+    argNames: ["seedHex"],
+  );
+
+  @override
   Future<MobileServerConfig> crateApiResolveServerConfig({
     String? localConfigToml,
   }) {
@@ -873,7 +952,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 21,
             port: port_,
           );
         },

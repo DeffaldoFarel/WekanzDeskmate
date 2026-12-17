@@ -168,6 +168,15 @@ impl DeviceIdentity {
         }
     }
 
+    /// Build an identity from a 64-character hex seed (the same text as the
+    /// second line of the identity file). Used when the seed lives outside a
+    /// file — on Android it is wrapped by an Android Keystore key and only
+    /// decrypted into memory.
+    pub fn from_seed_hex(text: &str) -> Result<DeviceIdentity, IdentityError> {
+        let seed = parse_seed_hex(text.trim())?;
+        Ok(DeviceIdentity::from_seed(&seed))
+    }
+
     /// Read the identity file's text form.
     pub fn from_file_text(text: &str) -> Result<DeviceIdentity, IdentityError> {
         let mut lines = text.lines().filter(|l| !l.trim().is_empty());
@@ -432,6 +441,22 @@ mod tests {
         let back = DeviceIdentity::from_file_text(&text).unwrap();
         assert_eq!(back.public_key(), identity.public_key());
         assert_eq!(back.device_id(), identity.device_id());
+    }
+
+    #[test]
+    fn a_seed_hex_parses_to_the_same_identity() {
+        let identity = DeviceIdentity::from_seed(&SEED_A);
+        let lower = hex(&SEED_A);
+        let parsed = DeviceIdentity::from_seed_hex(&lower).unwrap();
+        assert_eq!(parsed.public_key(), identity.public_key());
+        assert_eq!(parsed.device_id(), identity.device_id());
+        // Uppercase hex is the same seed; a wrong length or non-hex is corrupt.
+        let upper = DeviceIdentity::from_seed_hex(&lower.to_uppercase()).unwrap();
+        assert_eq!(upper.device_id(), identity.device_id());
+        assert!(matches!(
+            DeviceIdentity::from_seed_hex(&lower[..60]),
+            Err(IdentityError::Corrupt(_))
+        ));
     }
 
     #[test]

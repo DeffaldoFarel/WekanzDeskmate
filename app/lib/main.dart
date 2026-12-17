@@ -54,6 +54,9 @@ class _ConnectPageState extends State<ConnectPage> {
   HostHistory _history = HostHistory();
 
   String _dir = '';
+  /// The device identity seed (64 hex), unwrapped by the Android Keystore
+  /// bridge in memory only — never stored as a plaintext file.
+  String _seedHex = '';
   String? _localConfig;
   String _server = 'Loading configuration…';
 
@@ -283,7 +286,10 @@ class _ConnectPageState extends State<ConnectPage> {
       );
       String myId = '';
       try {
-        myId = await deviceId(identityPath: '$_dir/identity.key');
+        _seedHex = await _storage.invokeMethod<String>('identitySeed') ?? '';
+        if (_seedHex.isNotEmpty) {
+          myId = await deviceIdFromSeed(seedHex: _seedHex);
+        }
       } catch (_) {
         // Shown as unavailable; connecting still works.
       }
@@ -356,8 +362,8 @@ class _ConnectPageState extends State<ConnectPage> {
       _rttMs = null;
     });
     try {
-      final viewer = await connectViewer(
-        identityPath: '$_dir/identity.key',
+      final viewer = await connectViewerWithSeed(
+        seedHex: _seedHex,
         hostId: id,
         password: _password.text,
         localConfigToml: _localConfig,
@@ -480,8 +486,8 @@ class _ConnectPageState extends State<ConnectPage> {
         _notice = 'Reconnecting ($attempt/3)…';
       });
       try {
-        final viewer = await connectViewer(
-          identityPath: '$_dir/identity.key',
+        final viewer = await connectViewerWithSeed(
+          seedHex: _seedHex,
           hostId: id,
           password: password,
           localConfigToml: _localConfig,

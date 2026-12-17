@@ -63,4 +63,4 @@ Argon2 0.6 tetap relevan hanya bila nanti ada mode "verifikasi tanpa SPAKE2" (mi
 - [x] `serde` + `toml` ditambahkan **lebih awal** di F0-3 (hanya untuk parse `config.toml`, bukan untuk wire) — menyimpang dari catatan awal "jangan di F0-3", dicatat di `docs/tasks/phase-0.md`
 - [ ] Fase 1: tambah `postcard`, `snow`, `spake2`, `ed25519-dalek` **saat task handshake dimulai**
 - [ ] Fase 1: simpan password host via DPAPI (`windows` crate), tulis test yang memastikan tidak pernah plaintext di disk/log
-- [ ] Fase 2: kunci identitas Android disimpan di Android Keystore
+- [x] Fase 2: kunci identitas Android disimpan di Android Keystore _(2026-12-17: seed Ed25519 dibungkus AES-256-GCM key AndroidKeyStore; file `identity.key.enc`, migrasi dari `identity.key` lama; `docs/test-evidence/android-keystore-identity-2026-12-17.txt`)_

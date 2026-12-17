@@ -237,6 +237,15 @@ pub fn device_id(identity_path: String) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// This phone's device ID for a seed supplied by the caller (64 hex chars).
+///
+/// The Android app keeps the seed encrypted by an Android Keystore AES key
+/// and passes it in memory, never as a plaintext file.
+pub fn device_id_from_seed(seed_hex: String) -> Result<String, String> {
+    let identity = DeviceIdentity::from_seed_hex(&seed_hex).map_err(|e| e.to_string())?;
+    Ok(identity.device_id())
+}
+
 /// Connect to `host_id` (9 digits) with the unattended password.
 ///
 /// `identity_path` is a file in the app's private storage; it is created on
@@ -248,11 +257,33 @@ pub fn connect_viewer(
     password: String,
     local_config_toml: Option<String>,
 ) -> Result<MobileViewer, String> {
+    let identity =
+        DeviceIdentity::load_or_create(Path::new(&identity_path)).map_err(|e| e.to_string())?;
+    connect_with_identity(identity, host_id, password, local_config_toml)
+}
+
+/// Like [`connect_viewer`], but the identity seed (64 hex chars) is supplied
+/// in memory instead of an identity file — what the Android app does after
+/// decrypting it from Android Keystore storage.
+pub fn connect_viewer_with_seed(
+    seed_hex: String,
+    host_id: String,
+    password: String,
+    local_config_toml: Option<String>,
+) -> Result<MobileViewer, String> {
+    let identity = DeviceIdentity::from_seed_hex(&seed_hex).map_err(|e| e.to_string())?;
+    connect_with_identity(identity, host_id, password, local_config_toml)
+}
+
+fn connect_with_identity(
+    identity: DeviceIdentity,
+    host_id: String,
+    password: String,
+    local_config_toml: Option<String>,
+) -> Result<MobileViewer, String> {
     let cfg = core_config::resolve_with_local_config(local_config_toml.as_deref())
         .map_err(|e| e.to_string())?;
     let host_id = parse_host_id(&host_id)?;
-    let identity =
-        DeviceIdentity::load_or_create(Path::new(&identity_path)).map_err(|e| e.to_string())?;
 
     let rendezvous = resolve_addr(&cfg.host, cfg.rendezvous_port)?;
     let relay = resolve_addr(&cfg.host, cfg.relay_port)?;
@@ -359,6 +390,23 @@ mod tests {
         assert_eq!(device_id(path).unwrap(), first, "same file, same ID");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn the_device_id_from_a_seed_matches_the_file_identity() {
+        let dir = std::env::temp_dir().join(format!("deskmate-mobile-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("identity.key");
+        let identity = DeviceIdentity::generate().unwrap();
+        identity.save(&path).unwrap();
+        let file_id = device_id(path.to_string_lossy().into_owned()).unwrap();
+        // The seed text is the second line of the identity file.
+        let text = std::fs::read_to_string(&path).unwrap();
+        let seed_hex = text.lines().nth(1).unwrap().trim().to_owned();
+        assert_eq!(device_id_from_seed(seed_hex).unwrap(), file_id);
+        assert!(device_id_from_seed("zz".to_owned()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     struct TestCapture {
         seq: u32,
         display: usize,

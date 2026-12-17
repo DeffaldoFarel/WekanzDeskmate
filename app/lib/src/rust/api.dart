@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `hex`, `parse_host_id`, `resolve_addr`, `viewer_error`
+// These functions are ignored because they are not marked as `pub`: `connect_with_identity`, `hex`, `parse_host_id`, `resolve_addr`, `viewer_error`
 
 /// Resolve the server endpoint: runtime env → local config text → build
 /// default → fallback. `local_config_toml` is the contents of the app's
@@ -22,6 +22,13 @@ Future<MobileServerConfig> resolveServerConfig({String? localConfigToml}) =>
 Future<String> deviceId({required String identityPath}) =>
     RustLib.instance.api.crateApiDeviceId(identityPath: identityPath);
 
+/// This phone's device ID for a seed supplied by the caller (64 hex chars).
+///
+/// The Android app keeps the seed encrypted by an Android Keystore AES key
+/// and passes it in memory, never as a plaintext file.
+Future<String> deviceIdFromSeed({required String seedHex}) =>
+    RustLib.instance.api.crateApiDeviceIdFromSeed(seedHex: seedHex);
+
 /// Connect to `host_id` (9 digits) with the unattended password.
 ///
 /// `identity_path` is a file in the app's private storage; it is created on
@@ -34,6 +41,21 @@ Future<MobileViewer> connectViewer({
   String? localConfigToml,
 }) => RustLib.instance.api.crateApiConnectViewer(
   identityPath: identityPath,
+  hostId: hostId,
+  password: password,
+  localConfigToml: localConfigToml,
+);
+
+/// Like [`connect_viewer`], but the identity seed (64 hex chars) is supplied
+/// in memory instead of an identity file — what the Android app does after
+/// decrypting it from Android Keystore storage.
+Future<MobileViewer> connectViewerWithSeed({
+  required String seedHex,
+  required String hostId,
+  required String password,
+  String? localConfigToml,
+}) => RustLib.instance.api.crateApiConnectViewerWithSeed(
+  seedHex: seedHex,
   hostId: hostId,
   password: password,
   localConfigToml: localConfigToml,
