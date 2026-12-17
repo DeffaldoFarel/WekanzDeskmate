@@ -555,11 +555,13 @@ mod windows_hybrid {
                     return Err(inner.last_error.clone());
                 }
             };
-            let addr = handle.addr().to_owned();
-            inner.addr = Some(addr.clone());
-            inner.handle = Some(handle);
-            match HelperClient::connect(&addr, &token) {
+            let addr = format!("127.0.0.1:{}", handle.port());
+            inner.addr = Some(addr);
+            // The helper connects back to our listener with the per-spawn
+            // token; no local process can take the port over in between.
+            match handle.accept_client(&token, Duration::from_secs(15)) {
                 Ok(mut client) => {
+                    inner.handle = Some(handle);
                     let (max_edge, quality) = inner.options;
                     if (max_edge, quality) != (0, 0)
                         && let Err(e) = client.set_options(max_edge, quality)
@@ -572,9 +574,7 @@ mod windows_hybrid {
                     Ok(())
                 }
                 Err(e) => {
-                    if let Some(handle) = inner.handle.take() {
-                        handle.stop();
-                    }
+                    handle.stop();
                     inner.addr = None;
                     let message = e.to_string();
                     inner.failed_until = Some(Instant::now() + Duration::from_secs(5));
@@ -1131,22 +1131,28 @@ mod windows_hybrid {
             InjectedEvent::MouseMoveAbs { x: 1, y: 1 }
         }
 
-        /// A helper that answers every frame with TIMEOUT and refuses every
-        /// input, over the real socket protocol. Serves one connection.
-        fn refusing_helper() -> (String, std::thread::JoinHandle<()>) {
+        /// A fake helper: connects back to the host listener and answers
+        /// every frame with TIMEOUT and every input with a refusal, over the
+        /// real socket protocol. Returns the host-owned listener.
+        fn refusing_helper() -> (std::net::TcpListener, std::thread::JoinHandle<()>) {
             use std::io::{BufRead, BufReader, Write};
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let addr = listener.local_addr().unwrap().to_string();
+            let addr = listener.local_addr().unwrap();
             let join = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().unwrap();
-                let reader = BufReader::new(stream.try_clone().unwrap());
+                let mut stream = std::net::TcpStream::connect(addr).unwrap();
+                let auth = format!("AUTH {}\n", "0".repeat(32));
+                stream.write_all(auth.as_bytes()).unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut reply = String::new();
+                if reader.read_line(&mut reply).unwrap_or(0) == 0 || reply.trim() != "OK" {
+                    return;
+                }
                 for line in reader.lines() {
                     let Ok(line) = line else { return };
-                    let reply: &[u8] = if line.starts_with("AUTH ") {
-                        b"OK\n"
-                    } else if line.contains("\"frame\"") {
+                    let reply: &[u8] = if line.contains("\"frame\"") {
                         b"TIMEOUT\n"
                     } else if line.contains("\"quit\"") {
+                        let _ = stream.write_all(b"OK\n");
                         return;
                     } else {
                         b"ERR not now\n"
@@ -1156,14 +1162,16 @@ mod windows_hybrid {
                     }
                 }
             });
-            (addr, join)
+            (listener, join)
         }
 
         #[test]
         fn a_refused_input_does_not_interrupt_the_lock_screen_picture() {
-            let (addr, join) = refusing_helper();
+            let (listener, join) = refusing_helper();
             let bridge = HelperBridge::disabled((64, 48), "must not be respawned");
-            bridge.lock().client = Some(HelperClient::connect(&addr, &[0; 16]).unwrap());
+            bridge.lock().client = Some(
+                HelperClient::accept_from(&listener, &[0; 16], Duration::from_secs(2)).unwrap(),
+            );
 
             assert!(matches!(bridge.frame(), Ok(HelperReply::Timeout)));
             assert!(bridge.input(&[click()]).is_err(), "the refusal is reported");

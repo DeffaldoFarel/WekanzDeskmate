@@ -262,7 +262,28 @@ Kalau build-time default berubah, `cargo clean -p deskmate-core -p deskmate-host
 
 ### APK release (Android)
 
-Server default di-bake saat compile Rust (tangga prioritas #3):
+APK release harus ditandatangani **kunci rilis kamu sendiri** — build rilis menolak
+jalan (error Gradle jelas) kalau `app/android/key.properties` belum ada.
+
+Sekali saja, buat keystore (simpan + backup baik-baik; kalau hilang, APK baru
+tidak bisa meng-update APK lama):
+
+```bash
+keytool -genkeypair -v -keystore app/android/keystore/deskmate-release.jks \
+  -storetype PKCS12 -alias deskmate -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Wekanz Deskmate, O=Wekanz, C=ID" -storepass '<password>' -keypass '<password>'
+```
+
+Lalu tulis `app/android/key.properties` (keduanya di-gitignore):
+
+```properties
+storePassword=<password>
+keyPassword=<password>
+keyAlias=deskmate
+storeFile=keystore/deskmate-release.jks
+```
+
+Build:
 
 ```bash
 export DESKMATE_DEFAULT_SERVER=43.129.52.52 \
@@ -274,14 +295,22 @@ cd app && flutter build apk --release
 # hasil: app/build/app/outputs/flutter-apk/app-release.apk (universal, ~50 MB)
 ```
 
-APK release ditandatangani debug key (`signingConfigs.debug` di
-`app/android/app/build.gradle.kts`) — cukup untuk sideload. Kalau build-time
+Server default di-bake saat compile Rust (tangga prioritas #3). Kalau build-time
 default berubah, `cargo clean -p deskmate-core -p deskmate-mobile` dulu supaya
 `option_env!` di `config.rs` ikut terkompilasi ulang.
 
+Verifikasi penandatangan (harus cert kamu, bukan `Android Debug`):
+
+```bash
+apksigner verify --print-certs app/build/app/outputs/flutter-apk/app-release.apk
+```
+
+Kunci identitas perangkat di Android disimpan terenkripsi oleh kunci AES-256-GCM
+di Android Keystore (`identity.key.enc`); tidak ada seed plaintext di storage app.
+
 ## Keamanan (ringkas)
 
-- **Identitas**: tiap instalasi punya keypair Ed25519; ID 9 digit diturunkan dari publik key.
+- **Identitas**: tiap instalasi punya keypair Ed25519; ID 9 digit diturunkan dari publik key. Di Android seed-nya dibungkus kunci AES-256-GCM Android Keystore (bukan file plaintext).
 - **Handshake**: Noise XX (X25519/ChaCha20-Poly1305/BLAKE2s) + SPAKE2 untuk membuktikan password tanpa pernah mengirimnya ke wire/server.
 - **Password unattended**: tersimpan terenkripsi DPAPI; tidak pernah plaintext di disk/log.
 - **Server**: `server_pubkey` dipin; relay hanya meneruskan ciphertext dan tidak menyimpan isi sesi.

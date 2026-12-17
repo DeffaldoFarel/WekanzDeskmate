@@ -30,7 +30,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
 use windows::Win32::Security::{
@@ -102,39 +102,70 @@ pub struct HelperClient {
 }
 
 impl HelperClient {
-    /// Connect to `addr` (loopback only is enforced by the caller binding the
-    /// listener on 127.0.0.1) and present `token` (16 bytes, hex-encoded).
-    pub fn connect(addr: &str, token: &[u8; 16]) -> Result<HelperClient, HelperError> {
-        let mut stream = TcpStream::connect(addr)
-            .map_err(|e| HelperError::Io(format!("connect {addr}: {e}")))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(20)))
-            .map_err(|e| HelperError::Io(format!("set timeout: {e}")))?;
-        let auth = format!("AUTH {}\n", hex16(token));
-        stream
-            .write_all(auth.as_bytes())
-            .map_err(|e| HelperError::Io(format!("write auth: {e}")))?;
-        let mut reader = BufReader::new(
-            stream
-                .try_clone()
-                .map_err(|e| HelperError::Io(format!("clone stream: {e}")))?,
-        );
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| HelperError::Io(format!("read auth reply: {e}")))?;
-        if n == 0 {
-            return Err(HelperError::Io("helper closed during auth".to_owned()));
-        }
-        let line = line.trim_end();
-        if line == "OK" {
-            Ok(HelperClient { stream, reader })
-        } else if line.starts_with("ERR") {
-            Err(HelperError::BadToken)
-        } else {
-            Err(HelperError::Protocol(format!(
-                "unexpected auth reply: {line:?}"
-            )))
+    /// Host side of the channel: wait for the SYSTEM helper to connect to the
+    /// loopback listener the host owns, check its `AUTH` line and answer `OK`.
+    ///
+    /// The host keeps the listening socket from before the spawn, so no other
+    /// local process can grab the port in between and learn the token.
+    /// Wait up to `budget` for the SYSTEM helper to connect to `listener` (a
+    /// loopback socket the host bound before spawning it) and authenticate
+    /// its `AUTH` line with `token`.
+    pub fn accept_from(
+        listener: &TcpListener,
+        token: &[u8; 16],
+        budget: Duration,
+    ) -> Result<HelperClient, HelperError> {
+        Self::accept_until(listener, token, Instant::now() + budget)
+    }
+
+    fn accept_until(
+        listener: &TcpListener,
+        token: &[u8; 16],
+        deadline: Instant,
+    ) -> Result<HelperClient, HelperError> {
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| HelperError::Io(format!("helper listener nonblocking: {e}")))?;
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _peer)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let mut reader = BufReader::new(
+                        stream
+                            .try_clone()
+                            .map_err(|e| HelperError::Io(format!("clone stream: {e}")))?,
+                    );
+                    let mut line = String::new();
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                    let n = reader
+                        .read_line(&mut line)
+                        .map_err(|e| HelperError::Io(format!("read auth: {e}")))?;
+                    if n == 0 {
+                        return Err(HelperError::Io(
+                            "helper closed the connection before auth".to_owned(),
+                        ));
+                    }
+                    let presented = line.trim().strip_prefix("AUTH ").unwrap_or("").trim();
+                    if presented != hex16(token) {
+                        let _ = stream.write_all(b"ERR bad token\n");
+                        return Err(HelperError::BadToken);
+                    }
+                    stream
+                        .write_all(b"OK\n")
+                        .map_err(|e| HelperError::Io(format!("write ok: {e}")))?;
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
+                    return Ok(HelperClient { stream, reader });
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err(HelperError::Io(
+                            "helper did not connect to the host listener in time".to_owned(),
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(HelperError::Io(format!("helper accept: {e}"))),
+            }
         }
     }
 
@@ -229,16 +260,30 @@ impl HelperClient {
     }
 }
 
-/// Handle to the spawned SYSTEM helper process.
+/// Handle to the spawned SYSTEM helper process and the host-owned loopback
+/// listener the helper connects back to.
 pub struct HelperHandle {
-    addr: String,
+    listener: TcpListener,
+    port: u16,
     process_pid: u32,
 }
 
 impl HelperHandle {
-    /// Loopback address the helper listens on.
-    pub fn addr(&self) -> &str {
-        &self.addr
+    /// Loopback port the host listens on for the helper connection.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Wait for the SYSTEM helper to connect, authenticate it with `token`
+    /// and return the authenticated channel. The listener was bound before
+    /// the helper was spawned and never leaves the host, so no other local
+    /// process can take the port over in between and read the token.
+    pub fn accept_client(
+        &self,
+        token: &[u8; 16],
+        budget: Duration,
+    ) -> Result<HelperClient, HelperError> {
+        HelperClient::accept_from(&self.listener, token, budget)
     }
 
     /// Terminate the helper process (best effort). The host normally asks
@@ -265,33 +310,120 @@ fn terminate_helper_process(pid: u32) {
     }
 }
 
-/// Serve helper requests until `stop` is set. Owns the listener; accepts one
-/// client at a time (the host keeps a single session connection).
-pub fn serve(listener: TcpListener, token: [u8; 16], stop: Arc<AtomicBool>) {
-    listener
-        .set_nonblocking(true)
-        .expect("listener must be set non-blocking");
-    while !stop.load(Ordering::Relaxed) {
-        match listener.accept() {
-            Ok((mut stream, _peer)) => {
-                let _ = stream.set_nonblocking(false);
-                let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-                if let Err(e) = serve_client(&mut stream, &token, &stop) {
-                    log::debug!("helper client ended: {e}");
-                }
-                // One client per helper process: when the host drops the
-                // connection the helper exits instead of lingering as an
-                // orphan SYSTEM process.
-                return;
-            }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+/// Serve helper requests on a connection the helper opened to the host.
+///
+/// The helper is the client of this channel: it connects to the host's
+/// loopback listener, presents the per-spawn token, and then serves commands
+/// until the host drops the connection or asks to quit.
+pub fn serve_connected(
+    port: u16,
+    token: [u8; 16],
+    stop: Arc<AtomicBool>,
+    connect_budget: Duration,
+) -> Result<(), String> {
+    let addr = format!("127.0.0.1:{port}");
+    let deadline = Instant::now() + connect_budget;
+    let mut stream = loop {
+        match TcpStream::connect(&addr) {
+            Ok(s) => break s,
             Err(e) => {
-                log::debug!("helper accept: {e}");
-                std::thread::sleep(Duration::from_millis(50));
+                if Instant::now() >= deadline {
+                    return Err(format!("connect {addr}: {e}"));
+                }
+                std::thread::sleep(Duration::from_millis(40));
             }
         }
+    };
+    stream
+        .set_read_timeout(Some(REQUEST_TIMEOUT))
+        .map_err(|e| format!("set timeout: {e}"))?;
+    let auth = format!("AUTH {}\n", hex16(&token));
+    stream
+        .write_all(auth.as_bytes())
+        .map_err(|e| format!("write auth: {e}"))?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("clone: {e}"))?);
+    let mut line = String::new();
+    let n = reader
+        .read_line(&mut line)
+        .map_err(|e| format!("read auth reply: {e}"))?;
+    if n == 0 {
+        return Err("host closed the connection during auth".to_owned());
+    }
+    let reply = line.trim_end();
+    if reply == "OK" {
+        serve_authenticated(&mut stream, reader, &stop).map_err(|e| e.to_string())
+    } else if reply.starts_with("ERR") {
+        Err("host rejected the helper token".to_owned())
+    } else {
+        Err(format!("unexpected auth reply: {reply:?}"))
+    }
+}
+
+/// One authenticated helper connection: the host owns the listener for the
+/// whole helper lifetime, so the port cannot be taken over between spawn and
+/// connect. Nothing is ever sent until the helper has proven it knows the
+/// per-spawn token.
+fn serve_authenticated(
+    stream: &mut TcpStream,
+    mut reader: BufReader<TcpStream>,
+    stop: &Arc<AtomicBool>,
+) -> Result<(), HelperError> {
+    let mut frames = LockFrameSource::new();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| HelperError::Io(format!("read cmd: {e}")))?;
+        if n == 0 {
+            return Ok(());
+        }
+        let line = line.trim_end();
+        if line == "{\"type\":\"quit\"}" {
+            let _ = stream.write_all(b"OK\n");
+            stop.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        if let Some((max_edge, quality)) = parse_opts_line(line) {
+            frames.set_options(max_edge, quality);
+            let _ = stream.write_all(b"OK\n");
+            continue;
+        }
+        if line == "{\"type\":\"frame\"}" {
+            match frames.next_frame() {
+                Ok(HelperReply::Frame { seq, jpeg }) => {
+                    let mut out = format!("FRAME {seq} ");
+                    out.push_str(&hex_bytes(&jpeg));
+                    out.push('\n');
+                    stream
+                        .write_all(out.as_bytes())
+                        .map_err(|e| HelperError::Io(format!("write frame: {e}")))?;
+                }
+                Ok(HelperReply::Timeout) => {
+                    stream
+                        .write_all(b"TIMEOUT\n")
+                        .map_err(|e| HelperError::Io(format!("write timeout: {e}")))?;
+                }
+                Err(e) => {
+                    let _ = stream.write_all(format!("ERR {e}\n").as_bytes());
+                }
+            }
+            continue;
+        }
+        if let Some(events) = parse_input_line(line) {
+            match send_events_on_desktop(&events) {
+                Ok(()) => {
+                    let _ = stream.write_all(b"OK\n");
+                }
+                Err(e) => {
+                    let _ = stream.write_all(format!("ERR {e}\n").as_bytes());
+                }
+            }
+            continue;
+        }
+        let _ = stream.write_all(b"ERR unknown command\n");
     }
 }
 
@@ -359,92 +491,6 @@ impl LockFrameSource {
     }
 }
 
-fn serve_client(
-    stream: &mut TcpStream,
-    token: &[u8; 16],
-    stop: &Arc<AtomicBool>,
-) -> Result<(), HelperError> {
-    let mut reader = BufReader::new(
-        stream
-            .try_clone()
-            .map_err(|e| HelperError::Io(format!("clone: {e}")))?,
-    );
-    // AUTH line first.
-    let mut line = String::new();
-    let n = reader
-        .read_line(&mut line)
-        .map_err(|e| HelperError::Io(format!("read auth: {e}")))?;
-    if n == 0 {
-        return Ok(());
-    }
-    let presented = line.trim().strip_prefix("AUTH ").unwrap_or("").trim();
-    if presented != hex16(token) {
-        let _ = stream.write_all(b"ERR bad token\n");
-        return Err(HelperError::BadToken);
-    }
-    stream
-        .write_all(b"OK\n")
-        .map_err(|e| HelperError::Io(format!("write ok: {e}")))?;
-
-    let mut frames = LockFrameSource::new();
-    loop {
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| HelperError::Io(format!("read cmd: {e}")))?;
-        if n == 0 {
-            return Ok(());
-        }
-        let line = line.trim_end();
-        if line == "{\"type\":\"quit\"}" {
-            let _ = stream.write_all(b"OK\n");
-            stop.store(true, Ordering::Relaxed);
-            return Ok(());
-        }
-        if let Some((max_edge, quality)) = parse_opts_line(line) {
-            frames.set_options(max_edge, quality);
-            let _ = stream.write_all(b"OK\n");
-            continue;
-        }
-        if line == "{\"type\":\"frame\"}" {
-            match frames.next_frame() {
-                Ok(HelperReply::Frame { seq, jpeg }) => {
-                    let mut out = format!("FRAME {seq} ");
-                    out.push_str(&hex_bytes(&jpeg));
-                    out.push('\n');
-                    stream
-                        .write_all(out.as_bytes())
-                        .map_err(|e| HelperError::Io(format!("write frame: {e}")))?;
-                }
-                Ok(HelperReply::Timeout) => {
-                    stream
-                        .write_all(b"TIMEOUT\n")
-                        .map_err(|e| HelperError::Io(format!("write timeout: {e}")))?;
-                }
-                Err(e) => {
-                    let _ = stream.write_all(format!("ERR {e}\n").as_bytes());
-                }
-            }
-            continue;
-        }
-        if let Some(events) = parse_input_line(line) {
-            match send_events_on_desktop(&events) {
-                Ok(()) => {
-                    let _ = stream.write_all(b"OK\n");
-                }
-                Err(e) => {
-                    let _ = stream.write_all(format!("ERR {e}\n").as_bytes());
-                }
-            }
-            continue;
-        }
-        let _ = stream.write_all(b"ERR unknown command\n");
-    }
-}
-
 /// Spawn the helper as a new SYSTEM process and return a handle to it. The
 /// helper is this same binary re-invoked with the helper serve flag
 /// `main.rs` dispatch): SYSTEM is required for the Winlogon desktop, and
@@ -467,8 +513,6 @@ pub fn spawn_helper(exe: &std::path::Path, token: &[u8; 16]) -> Result<HelperHan
         .local_addr()
         .map_err(|e| HelperError::Io(format!("helper addr: {e}")))?
         .port();
-    drop(listener);
-    let addr = format!("127.0.0.1:{port}");
 
     let token_hex = hex16(token);
     let mut cmdline = String::from('"');
@@ -587,7 +631,8 @@ pub fn spawn_helper(exe: &std::path::Path, token: &[u8; 16]) -> Result<HelperHan
         }
     }
     Ok(HelperHandle {
-        addr,
+        listener,
+        port,
         process_pid: pid,
     })
 }
@@ -1190,19 +1235,47 @@ mod tests {
         assert_eq!(parse_input_line(&line), Some(events));
     }
 
+    /// A fake helper: connects to the host listener and presents `token`;
+    /// then answers each command like the real helper would.
+    fn fake_helper(addr: std::net::SocketAddr, token: [u8; 16]) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .write_all(format!("AUTH {}\n", hex16(&token)).as_bytes())
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut reply = String::new();
+            reader.read_line(&mut reply).unwrap();
+            for line in reader.lines() {
+                let Ok(line) = line else { break };
+                let out: &[u8] = if line.contains("\"opts\"") {
+                    b"OK\n"
+                } else if line.contains("\"quit\"") {
+                    let _ = stream.write_all(b"OK\n");
+                    break;
+                } else {
+                    b"ERR not now\n"
+                };
+                if stream.write_all(out).is_err() {
+                    break;
+                }
+            }
+            reply
+        })
+    }
+
     #[test]
     fn a_bad_token_is_rejected_by_auth() {
-        // serve on an ephemeral port, connect with the wrong token.
+        // The host owns the listener; a helper connecting with the wrong
+        // token gets ERR and the host sees BadToken.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        let addr = listener.local_addr().unwrap();
         let token: [u8; 16] = [0xAB; 16];
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop2 = Arc::clone(&stop);
-        let join = std::thread::spawn(move || serve(listener, token, stop2));
-        let err = HelperClient::connect(&addr, &[0xCD; 16]).unwrap_err();
+        let join = fake_helper(addr, [0xCD; 16]);
+        let err = HelperClient::accept_from(&listener, &token, Duration::from_secs(2)).unwrap_err();
         assert_eq!(err, HelperError::BadToken);
-        stop.store(true, Ordering::Relaxed);
-        let _ = join.join();
+        let reply = join.join().unwrap();
+        assert!(reply.starts_with("ERR"), "helper got {reply:?}");
     }
 
     #[test]
@@ -1222,15 +1295,14 @@ mod tests {
     #[test]
     fn the_helper_acknowledges_encoding_options_over_the_wire() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap().to_string();
+        let addr = listener.local_addr().unwrap();
         let token: [u8; 16] = [0xAB; 16];
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop2 = Arc::clone(&stop);
-        let join = std::thread::spawn(move || serve(listener, token, stop2));
-        let mut client = HelperClient::connect(&addr, &token).unwrap();
+        let join = fake_helper(addr, token);
+        let mut client =
+            HelperClient::accept_from(&listener, &token, Duration::from_secs(2)).unwrap();
         client.set_options(1280, 60).unwrap();
         client.quit();
-        let _ = join.join();
+        assert_eq!(join.join().unwrap().trim(), "OK");
     }
 
     #[test]

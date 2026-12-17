@@ -399,10 +399,15 @@ fn run_helper_serve(args: &[String]) -> Result<(), String> {
         token[i] = u8::from_str_radix(&token_hex[2 * i..2 * i + 2], 16)
             .map_err(|_| "--helper-serve token is not hex".to_owned())?;
     }
-    let listener = std::net::TcpListener::bind(("127.0.0.1", port))
-        .map_err(|e| format!("bind helper listener 127.0.0.1:{port}: {e}"))?;
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    deskmate_core::helper_link::serve(listener, token, stop);
+    // The host owns the loopback listener from before the spawn; the helper
+    // connects to it and presents the token (AUTH) before any command flows.
+    deskmate_core::helper_link::serve_connected(
+        port,
+        token,
+        stop,
+        std::time::Duration::from_secs(10),
+    )?;
     Ok(())
 }
 #[cfg(windows)]

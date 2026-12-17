@@ -1,0 +1,25 @@
+Helper SYSTEM lock screen — arah koneksi dibalik (ADR-0003)
+2026-12-17
+
+Masalah: host `bind` port ephemeral → `drop(listener)` → spawn helper SYSTEM →
+host `connect` ke port itu lalu mengirim token AUTH. Di antara drop dan spawn
+proses lokal lain bisa mengambil port tersebut, menerima token, atau menyamar
+sebagai helper (melihat event input layar kunci).
+
+Perbaikan (`crates/deskmate-core/src/helper_link.rs`, `deskmate-host`):
+- Host memegang `TcpListener` 127.0.0.1:0 dari SEBELUM spawn dan tidak pernah
+  melepasnya. Helper SYSTEM yang `connect` ke port itu lalu mengirim
+  `AUTH <32 hex>`; host memverifikasi token baru membalas `OK`.
+- `HelperHandle::accept_client` (timeout 15 dtk) menggantikan
+  `HelperClient::connect`; `serve_connected` di sisi helper menggantikan `serve`.
+  Tidak ada yang dikirim ke helper sebelum token terbukti.
+- Verifikasi proses helper tetap: token pemilik harus LocalSystem dan image
+  path = exe host (`QueryFullProcessImageNameW`).
+- Test: `a_bad_token_is_rejected_by_auth` (token salah → ERR/BadToken),
+  `the_helper_acknowledges_encoding_options_over_the_wire`,
+  `a_refused_input_does_not_interrupt_the_lock_screen_picture` — lulus.
+  `cargo test -p deskmate-core helper_link` 5/5; `cargo test -p deskmate-host
+  a_refused_input` 1/1; `cargo clippy --workspace --all-targets -- -D warnings`
+  bersih.
+- Catatan: uji Win+L end-to-end di PC fisik belum diulang setelah perubahan
+  ini (perlu pemilik mengunci layar).
