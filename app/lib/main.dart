@@ -7,11 +7,14 @@ import 'package:material_ui/material_ui.dart';
 import 'src/display_menu.dart';
 import 'src/host_history.dart';
 import 'src/key_input.dart';
+import 'src/logbox.dart';
 import 'src/remote_surface.dart';
 import 'src/trackpad_surface.dart';
 import 'src/remote_video.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
+import 'src/wk/theme.dart';
+import 'src/wk/widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -33,7 +36,10 @@ class DeskmateApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Wekanz Deskmate',
-      theme: ThemeData(colorScheme: .fromSeed(seedColor: Colors.teal)),
+      theme: buildWkTheme(Brightness.light),
+      darkTheme: buildWkTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
+      debugShowCheckedModeBanner: false,
       home: const ConnectPage(),
     );
   }
@@ -608,26 +614,31 @@ class _ConnectPageState extends State<ConnectPage> {
     SessionState.connected => 'connected',
     SessionState.reconnecting => 'reconnecting…',
   };
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
+    final connected = _state == SessionState.connected;
+    final title = connected && _displays.length > 1 ? '' : 'Wekanz Deskmate';
     return Scaffold(
       appBar: AppBar(
-        // Seven buttons leave no room for a title on a phone.
-        title: _state == SessionState.connected && _displays.length > 1
-            ? null
-            : const Text('Wekanz Deskmate'),
+        title: title.isEmpty ? null : Text(title),
         actions: [
-          if (_state == SessionState.connected) ...[
-            IconButton(
+          if (connected) ...[
+            WkButton(
               tooltip: _trackpad ? 'Direct touch mode' : 'Mode trackpad',
-              icon: Icon(_trackpad ? Icons.touch_app : Icons.mouse),
+              icon: _trackpad ? Icons.touch_app_outlined : Icons.mouse_outlined,
+              size: WkButtonSize.icon,
+              variant: WkButtonVariant.ghost,
               onPressed: () => setState(() => _trackpad = !_trackpad),
             ),
-            IconButton(
-              tooltip: _viewOnly ? 'Turn off view-only mode' : 'View-only mode',
-              icon: Icon(_viewOnly ? Icons.visibility_off : Icons.visibility),
+            WkButton(
+              tooltip: _viewOnly
+                  ? 'Turn off view-only mode'
+                  : 'View-only mode',
+              icon: _viewOnly
+                  ? Icons.visibility_off_outlined
+                  : Icons.visibility_outlined,
+              size: WkButtonSize.icon,
+              variant: WkButtonVariant.ghost,
               onPressed: () {
                 final next = !_viewOnly;
                 setState(() => _viewOnly = next);
@@ -643,18 +654,24 @@ class _ConnectPageState extends State<ConnectPage> {
                 }
               },
             ),
-            IconButton(
+            WkButton(
               tooltip: _showKeyBar
                   ? 'Hide keyboard buttons'
                   : 'Show keyboard buttons',
-              icon: Icon(_showKeyBar ? Icons.keyboard_hide : Icons.keyboard),
+              icon: _showKeyBar
+                  ? Icons.keyboard_hide_outlined
+                  : Icons.keyboard_outlined,
+              size: WkButtonSize.icon,
+              variant: WkButtonVariant.ghost,
               onPressed: () => setState(() => _showKeyBar = !_showKeyBar),
             ),
-            IconButton(
+            WkButton(
               tooltip: _showQuality
                   ? 'Hide quality stats'
                   : 'Show quality stats',
-              icon: Icon(_showQuality ? Icons.speed : Icons.speed_outlined),
+              icon: _showQuality ? Icons.speed_outlined : Icons.speed,
+              size: WkButtonSize.icon,
+              variant: WkButtonVariant.ghost,
               onPressed: () => setState(() => _showQuality = !_showQuality),
             ),
             if (_displays.length > 1)
@@ -678,132 +695,160 @@ class _ConnectPageState extends State<ConnectPage> {
                 PopupMenuItem(value: 854, child: Text('854 × 480')),
               ],
             ),
-            IconButton(
+            WkButton(
               tooltip: 'Disconnect',
-              icon: const Icon(Icons.link_off),
+              icon: Icons.link_off,
+              size: WkButtonSize.icon,
+              variant: WkButtonVariant.ghost,
               onPressed: _disconnect,
             ),
+            const SizedBox(width: 4),
           ],
         ],
       ),
-      body: _state == SessionState.connected
-          ? _sessionView(theme)
-          : _connectView(theme),
+      body: connected ? _sessionView(context) : _connectView(context),
     );
   }
 
-  Widget _connectView(ThemeData theme) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Text(_server, style: theme.textTheme.bodySmall),
-        if (_myId.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          Card(
-            child: ListTile(
-              title: const Text('This device'),
-              subtitle: Text(
-                groupHostId(_myId),
-                style: theme.textTheme.titleMedium,
-              ),
-              trailing: IconButton(
-                tooltip: 'Copy device ID',
-                icon: const Icon(Icons.copy),
-                onPressed: () async {
-                  await Clipboard.setData(ClipboardData(text: _myId));
-                  if (!mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Device ID copied')),
-                  );
-                },
-              ),
+  Widget _connectView(BuildContext context) {
+    final c = WkColors.of(context);
+    final busy =
+        _state == SessionState.connecting ||
+        _state == SessionState.reconnecting;
+    final serverLine = _server.replaceAll('  •  ', ' · ');
+    return SafeArea(
+      top: false,
+      child: Column(
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+              children: [
+                Text(serverLine, style: WkText.monoCaption(c)),
+                if (_myId.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  WkCard(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const WkSectionLabel('This device'),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                groupHostId(_myId),
+                                style: WkText.body(c).copyWith(
+                                  fontSize: 22,
+                                  height: 1.4,
+                                  fontWeight: FontWeight.w500,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                            ),
+                            WkButton(
+                              label: 'Copy',
+                              icon: Icons.copy_outlined,
+                              size: WkButtonSize.sm,
+                              variant: WkButtonVariant.outline,
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: _myId),
+                                );
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text('Device ID copied'),
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Give this ID to the host owner to allow this phone.',
+                          style: WkText.label(c, color: c.mutedForeground)
+                              .copyWith(fontWeight: FontWeight.w400),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                WkInput(
+                  controller: _id,
+                  label: 'Host ID (9 digits)',
+                  hintText: '000 000 000',
+                  helper: 'Shown in the Windows host app',
+                  keyboardType: TextInputType.number,
+                  maxLength: 9,
+                  showCounter: true,
+                  invalid: !_noticeInfo && _notice.startsWith('Host ID'),
+                  onSubmitted: (_) => _connect(),
+                ),
+                const SizedBox(height: 16),
+                WkInput(
+                  controller: _password,
+                  label: 'Password',
+                  helper: 'Set in the Windows host app',
+                  obscure: true,
+                  invalid: !_noticeInfo && _notice.startsWith('Enter the host'),
+                  onSubmitted: (_) => _connect(),
+                ),
+                const SizedBox(height: 24),
+                WkButton(
+                  label: _state == SessionState.connecting
+                      ? 'Connecting…'
+                      : _state == SessionState.reconnecting
+                      ? 'Reconnecting…'
+                      : 'Connect',
+                  icon: _state == SessionState.connecting
+                      ? null
+                      : Icons.link,
+                  expand: true,
+                  size: WkButtonSize.lg,
+                  onPressed: busy ? null : _connect,
+                ),
+                if (_notice.isNotEmpty) ...[
+                  const SizedBox(height: 16),
+                  WkAlert(
+                    message: _notice,
+                    tone: _noticeInfo ? WkAlertTone.info : WkAlertTone.error,
+                  ),
+                ],
+                const SizedBox(height: 24),
+                HostHistoryList(
+                  ids: _history.ids,
+                  onPick: (id) => setState(() => _id.text = id),
+                  onRemove: _forgetHost,
+                ),
+              ],
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
-            child: Text(
-              'Give this ID to the host owner to allow this phone.',
-              style: theme.textTheme.bodySmall,
-            ),
+          WkStatusBar(
+            message: 'Status: $_stateLabel',
+            tone: switch (_state) {
+              SessionState.idle => WkStatusTone.idle,
+              SessionState.connecting ||
+              SessionState.connected ||
+              SessionState.reconnecting => WkStatusTone.active,
+            },
+            end: _state == SessionState.connected
+                ? '${_fps.toStringAsFixed(1)} fps'
+                : null,
           ),
         ],
-        const SizedBox(height: 20),
-        TextField(
-          controller: _id,
-          keyboardType: TextInputType.number,
-          maxLength: 9,
-          decoration: const InputDecoration(
-            labelText: 'Host ID (9 digits)',
-            helperText: 'Shown in the Windows host app',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        TextField(
-          controller: _password,
-          obscureText: true,
-          onSubmitted: (_) => _connect(),
-          decoration: const InputDecoration(
-            labelText: 'Password',
-            border: OutlineInputBorder(),
-          ),
-        ),
-        const SizedBox(height: 20),
-        FilledButton.icon(
-          onPressed:
-              _state == SessionState.connecting ||
-                  _state == SessionState.reconnecting
-              ? null
-              : _connect,
-          icon: _state == SessionState.connecting
-              ? const SizedBox.square(
-                  dimension: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.link),
-          label: Text(
-            _state == SessionState.connecting
-                ? 'Connecting…'
-                : _state == SessionState.reconnecting
-                ? 'Reconnecting…'
-                : 'Connect',
-          ),
-        ),
-        if (_notice.isNotEmpty) ...[
-          const SizedBox(height: 16),
-          Text(
-            _notice,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: _noticeInfo
-                  ? theme.colorScheme.onSurfaceVariant
-                  : theme.colorScheme.error,
-            ),
-          ),
-        ],
-        const SizedBox(height: 16),
-        HostHistoryList(
-          ids: _history.ids,
-          onPick: (id) => setState(() => _id.text = id),
-          onRemove: _forgetHost,
-        ),
-        const SizedBox(height: 24),
-        Text(
-          'Status: $_stateLabel',
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      ],
+      ),
     );
   }
 
-  Widget _sessionView(ThemeData theme) {
-    final chipStyle = theme.textTheme.bodySmall?.copyWith(color: Colors.white);
+  Widget _sessionView(BuildContext context) {
     final video = _frame == null
-        ? const Center(
+        ? Center(
             child: Text(
               'waiting for first frame…',
-              style: TextStyle(color: Colors.white70),
+              style: WkText.monoCaption(WkColors.dark, color: Colors.white70),
             ),
           )
         : RemoteVideo(
@@ -858,52 +903,35 @@ class _ConnectPageState extends State<ConnectPage> {
                 ),
                 if (_showQuality)
                   Positioned(
-                    left: 8,
-                    top: 8,
+                    left: 10,
+                    top: 10,
                     child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          child: Text(
-                            '${_fps.toStringAsFixed(1)} fps • '
-                            '${_mbps.toStringAsFixed(1)} Mbps • '
+                      child: WkLogBox(
+                        children: [
+                          WkLogLine(
+                            '${_fps.toStringAsFixed(1)} fps  •  '
+                            '${_mbps.toStringAsFixed(1)} Mbps  •  '
                             '${_rttMs?.toString() ?? '-'} ms',
-                            style: chipStyle,
                           ),
-                        ),
+                        ],
                       ),
                     ),
                   ),
                 Positioned(
-                  left: 8,
-                  bottom: 8,
+                  left: 10,
+                  right: 10,
+                  bottom: 10,
                   child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Colors.black54,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
+                    child: WkLogBox(
+                      children: [
+                        WkLogLine(
+                          'host ${_id.text.trim()} · $_stateLabel'
+                          '${_videoW > 0 ? ' · $_videoW×$_videoH' : ''}'
+                          '${_trackpad ? ' · trackpad' : ''}'
+                          '${_viewOnly ? ' · view-only' : ''}'
+                          '${_firstFrameMs == null ? '' : ' · first frame $_firstFrameMs ms'}',
                         ),
-                        child: Text(
-                          'host ${_id.text.trim()} • $_stateLabel'
-                          '${_videoW > 0 ? ' • $_videoW×$_videoH' : ''}'
-                          '${_trackpad ? ' • trackpad' : ''}'
-                          '${_viewOnly ? ' • view-only' : ''}'
-                          '${_firstFrameMs == null ? '' : ' • first frame $_firstFrameMs ms'}',
-                          style: chipStyle,
-                        ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
@@ -911,77 +939,84 @@ class _ConnectPageState extends State<ConnectPage> {
             ),
           ),
         ),
-        if (_showKeyBar) _keyBar(theme),
         if (_notice.isNotEmpty)
           Padding(
-            padding: const EdgeInsets.all(8),
-            child: Text(
-              _notice,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: _noticeInfo
-                    ? theme.colorScheme.onSurfaceVariant
-                    : theme.colorScheme.error,
-              ),
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+            child: WkAlert(
+              message: _notice,
+              tone: _noticeInfo ? WkAlertTone.info : WkAlertTone.error,
             ),
           ),
+        if (_showKeyBar) _keyBar(context),
       ],
     );
   }
 
-  /// F2-6 toolbar: sticky modifiers (Ctrl/Alt/Shift/Win) + special keys.
-  Widget _keyBar(ThemeData theme) {
-    Widget modifier(String label, int bit) => Padding(
-      padding: const EdgeInsets.only(right: 4),
-      child: FilterChip(
-        label: Text(label),
-        selected: _mods & bit != 0,
-        onSelected: (on) =>
-            setState(() => _mods = on ? _mods | bit : _mods & ~bit),
-      ),
-    );
+  /// F2-6 toolbar: sticky modifiers (Ctrl/Alt/Shift/Win) + special keys,
+  /// drawn with the WK Button component (xs outlines; active modifier =
+  /// primary fill).
+  Widget _keyBar(BuildContext context) {
+    final c = WkColors.of(context);
+    Widget modifier(String label, int bit) {
+      final on = _mods & bit != 0;
+      return Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: WkButton(
+          label: label,
+          size: WkButtonSize.xs,
+          variant: on ? WkButtonVariant.primary : WkButtonVariant.outline,
+          onPressed: () =>
+              setState(() => _mods = on ? _mods & ~bit : _mods | bit),
+        ),
+      );
+    }
+
     Widget key(String label, int usage) => Padding(
       padding: const EdgeInsets.only(right: 4),
-      child: OutlinedButton(
+      child: WkButton(
+        label: label,
+        size: WkButtonSize.xs,
+        variant: WkButtonVariant.outline,
         onPressed: () => _sendKeyTap(usage),
-        style: OutlinedButton.styleFrom(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          minimumSize: const Size(0, 36),
-        ),
-        child: Text(label),
       ),
     );
-    return Material(
-      color: theme.colorScheme.surfaceContainerHighest,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                modifier('Ctrl', KeyMods.ctrl),
-                modifier('Alt', KeyMods.alt),
-                modifier('Shift', KeyMods.shift),
-                modifier('Win', KeyMods.win),
-                const Spacer(),
-                IconButton(
-                  tooltip: 'Show keyboard',
-                  icon: const Icon(Icons.keyboard),
-                  onPressed: () => _kbdFocus.requestFocus(),
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                key('Esc', KeyUsage.escape),
-                key('Tab', KeyUsage.tab),
-                key('Del', KeyUsage.delete),
-                key('Enter', KeyUsage.enter),
-                key('⌫', KeyUsage.backspace),
-              ],
-            ),
-          ],
-        ),
+
+    return Container(
+      decoration: BoxDecoration(
+        color: c.card,
+        border: Border(top: BorderSide(color: c.border, width: 1)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              modifier('Ctrl', KeyMods.ctrl),
+              modifier('Alt', KeyMods.alt),
+              modifier('Shift', KeyMods.shift),
+              modifier('Win', KeyMods.win),
+              const Spacer(),
+              WkButton(
+                tooltip: 'Show keyboard',
+                icon: Icons.keyboard_outlined,
+                size: WkButtonSize.iconSm,
+                variant: WkButtonVariant.ghost,
+                onPressed: () => _kbdFocus.requestFocus(),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              key('Esc', KeyUsage.escape),
+              key('Tab', KeyUsage.tab),
+              key('Del', KeyUsage.delete),
+              key('Enter', KeyUsage.enter),
+              key('⌫', KeyUsage.backspace),
+            ],
+          ),
+        ],
       ),
     );
   }

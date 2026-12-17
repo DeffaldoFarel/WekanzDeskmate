@@ -81,7 +81,7 @@ void main() {
 
     testWidgets('shows nothing when the history is empty', (tester) async {
       await tester.pumpWidget(host(const [], (_) {}, (_) {}));
-      expect(find.text('Recent hosts'), findsNothing);
+      expect(find.text('RECENT HOSTS'), findsNothing);
     });
 
     testWidgets('tap picks the ID, the X removes only that ID', (tester) async {
@@ -94,7 +94,7 @@ void main() {
           (id) => removed = id,
         ),
       );
-      expect(find.text('Recent hosts'), findsOneWidget);
+      expect(find.text('RECENT HOSTS'), findsOneWidget);
       expect(find.text('111 111 111'), findsOneWidget);
       expect(find.text('222 222 222'), findsOneWidget);
 

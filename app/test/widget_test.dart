@@ -1,7 +1,6 @@
+import 'package:deskmate/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-
-import 'package:deskmate/main.dart';
 
 void main() {
   testWidgets('connect screen shows the ID and password fields', (
@@ -14,6 +13,8 @@ void main() {
     expect(find.text('Host ID (9 digits)'), findsOneWidget);
     expect(find.text('Password'), findsOneWidget);
     expect(find.text('Connect'), findsOneWidget);
+    // Design system: the device card and the status bar speak the WK voice.
+    expect(find.text('Status: ready'), findsOneWidget);
   });
 
   testWidgets('rejects a host ID that is not 9 digits', (
@@ -22,10 +23,13 @@ void main() {
     await tester.pumpWidget(const DeskmateApp());
     await tester.pump();
 
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Host ID (9 digits)'),
-      '12345',
+    // The label lives above the field now (WkInput), so type into the TextField
+    // that follows the "Host ID (9 digits)" label.
+    final hostField = find.descendant(
+      of: find.byType(Column),
+      matching: find.byType(TextField),
     );
+    await tester.enterText(hostField.first, '12345');
     await tester.tap(find.text('Connect'));
     await tester.pump();
 

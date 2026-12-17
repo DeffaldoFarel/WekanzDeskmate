@@ -1,5 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'wk/theme.dart';
+import 'wk/widgets.dart';
+
 /// V-10: riwayat ID host yang pernah dipakai — terbaru di depan, tanpa
 /// duplikat, dibatasi [max]. Hanya ID (bukan password): ID bukan rahasia.
 class HostHistory {
@@ -72,24 +75,44 @@ class HostHistoryList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (ids.isEmpty) return const SizedBox.shrink();
-    final theme = Theme.of(context);
+    final c = WkColors.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Recent hosts', style: theme.textTheme.titleSmall),
+        const WkSectionLabel('Recent hosts'),
+        const SizedBox(height: 4),
         for (final id in ids)
-          ListTile(
+          Container(
             key: ValueKey('history-$id'),
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.history),
-            title: Text(groupHostId(id)),
-            onTap: () => onPick(id),
-            trailing: IconButton(
-              key: ValueKey('history-remove-$id'),
-              tooltip: 'Remove from recent hosts',
-              icon: const Icon(Icons.close),
-              onPressed: () => onRemove(id),
+            height: 40,
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(color: c.border.withValues(alpha: 0.6)),
+              ),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: InkWell(
+                    onTap: () => onPick(id),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        groupHostId(id),
+                        style: WkText.label(c).copyWith(fontSize: 13),
+                      ),
+                    ),
+                  ),
+                ),
+                WkButton(
+                  key: ValueKey('history-remove-$id'),
+                  tooltip: 'Remove from recent hosts',
+                  icon: Icons.close,
+                  size: WkButtonSize.iconXs,
+                  variant: WkButtonVariant.ghost,
+                  onPressed: () => onRemove(id),
+                ),
+              ],
             ),
           ),
       ],
