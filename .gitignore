@@ -11,6 +11,11 @@ app/windows/flutter/ephemeral/
 app/android/.gradle/
 app/android/local.properties
 
+# Android signing — JANGAN commit
+app/android/key.properties
+**/*.jks
+**/*.keystore
+
 # Local config & secrets — jangan pernah commit
 .env
 .env.*
