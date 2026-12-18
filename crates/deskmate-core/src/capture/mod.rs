@@ -5,6 +5,7 @@
 //!
 //! * [`mjpeg`] — platform-independent pack + encode helpers.
 //! * [`windows::DxgiCapture`] — DXGI Desktop Duplication (Windows only).
+//! * [`gpu::Nv12Converter`] — BGRA → NV12 with scaling on the GPU (ADR-0010).
 //!
 //! The capture loop's contract is a pull: [`ScreenCapture::next_frame`] returns
 //! [`CaptureError::Timeout`] when the desktop did not change within the budget.
@@ -12,6 +13,8 @@
 
 pub mod mjpeg;
 
+#[cfg(windows)]
+pub mod gpu;
 #[cfg(windows)]
 pub mod windows;
 

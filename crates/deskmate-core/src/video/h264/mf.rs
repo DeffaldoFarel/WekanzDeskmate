@@ -1044,7 +1044,8 @@ mod tests {
     /// 1920×1080 desktop-like pictures where a 640×360 region changes every
     /// frame (a video window on a still desktop), 300 frames at 30 fps.
     /// Prints CPU and wall time per frame for: the CPU downscale from a
-    /// 2560×1440 desktop, BGRA → NV12 alone, each
+    /// 2560×1440 desktop, the same scale + NV12 on the GPU (Video Processor,
+    /// GPU-1), BGRA → NV12 alone, each
     /// encoder (conversion included), and JPEG q70 for comparison.
     #[test]
     #[ignore = "measurement, not a check"]
@@ -1100,6 +1101,26 @@ mod tests {
                 crate::capture::mjpeg::scale_bgra(&big, 2560, 1440, dw, dh, &mut scaled);
                 scaled.len()
             });
+        }
+        // The same work on the GPU (ADR-0010): scale + BGRA -> NV12 in one
+        // VideoProcessorBlt, waiting for the GPU after every frame.
+        if let Ok((device, context)) = crate::capture::gpu::create_device() {
+            use crate::capture::gpu::{Nv12Converter, testing};
+            let texture = testing::upload_bgra(&device, 2560, 1440, &big);
+            for (dw, dh) in [(1920u32, 1080u32), (1280, 720)] {
+                let Ok(mut conv) = Nv12Converter::new(&device, (2560, 1440), (dw, dh)) else {
+                    eprintln!("skipped: no video processor for {dw}x{dh}");
+                    continue;
+                };
+                measure(
+                    &format!("scale+NV12 2560x1440 -> {dw}x{dh} (GPU)"),
+                    &mut |_| {
+                        conv.convert(&texture).expect("GPU convert");
+                        testing::finish(&device, &context);
+                        0
+                    },
+                );
+            }
         }
         let mut nv12 = Vec::new();
         measure("BGRA -> NV12 (CPU) only", &mut |n| {
