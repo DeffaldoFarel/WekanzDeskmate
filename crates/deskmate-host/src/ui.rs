@@ -396,10 +396,15 @@ mod win_ui {
     /// (e.g. a build where `rc.exe` did not run).
     fn app_icon(instance: HINSTANCE) -> HICON {
         // SAFETY: `MAKEINTRESOURCE(1)` is the icon id in the embedded .res;
-        // `LoadIconW` returns a shared handle owned by the system.
+        // `LoadIconW` returns a shared handle owned by the system. The id is an
+        // address-only pointer (never dereferenced as memory), hence
+        // `without_provenance` rather than `ptr::dangling`, which would be 2.
         unsafe {
-            LoadIconW(Some(instance), windows::core::PCWSTR(1 as *const u16))
-                .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
+            LoadIconW(
+                Some(instance),
+                windows::core::PCWSTR(std::ptr::without_provenance::<u16>(1)),
+            )
+            .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
         }
     }
 
