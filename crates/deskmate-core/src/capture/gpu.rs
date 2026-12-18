@@ -93,6 +93,98 @@ pub fn create_nv12_texture(
     texture.ok_or_else(|| CaptureError::Unavailable("no NV12 texture".to_owned()))
 }
 
+/// A BGRA texture the GPU can copy into, draw on and read through the Video
+/// Processor (the capture's work textures, GPU-3).
+pub fn create_bgra_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D, CaptureError> {
+    let desc = texture_desc(
+        width,
+        height,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D11_USAGE_DEFAULT,
+        (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+        0,
+    );
+    let mut texture: Option<ID3D11Texture2D> = None;
+    // SAFETY: `desc` is a live local describing a default-usage texture; no
+    // initial data; the out-pointer is a live local.
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(|e| win_err("CreateTexture2D(BGRA)", e))?;
+    texture.ok_or_else(|| CaptureError::Unavailable("no BGRA texture".to_owned()))
+}
+
+/// A small CPU-readable BGRA texture (the pointer patch readback, GPU-3).
+pub(crate) fn create_bgra_readback(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<ID3D11Texture2D, CaptureError> {
+    let desc = texture_desc(
+        width,
+        height,
+        DXGI_FORMAT_B8G8R8A8_UNORM,
+        D3D11_USAGE_STAGING,
+        0,
+        D3D11_CPU_ACCESS_READ.0 as u32,
+    );
+    let mut texture: Option<ID3D11Texture2D> = None;
+    // SAFETY: as in `create_bgra_texture`, for a staging texture.
+    unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+        .map_err(|e| win_err("CreateTexture2D(BGRA readback)", e))?;
+    texture.ok_or_else(|| CaptureError::Unavailable("no BGRA readback texture".to_owned()))
+}
+
+/// A value that is only ever used, and dropped, on the thread that made it,
+/// inside a struct that may be moved between threads.
+///
+/// The H.264 encoder is `!Send` (COM and Media Foundation are started per
+/// thread), but the capture that owns it (GPU-3) has to be `Send`: the host
+/// keeps its frame source in a `Box<dyn FrameSource + Send>`. The capture
+/// makes its GPU stage lazily on the thread that asks for frames and reaches
+/// it only through [`ThreadBound::get_mut`], which answers `None` on any
+/// other thread; the capture then builds a new stage there. Dropped on a
+/// foreign thread, the value is leaked (with a warning) rather than torn down
+/// on the wrong thread.
+pub(crate) struct ThreadBound<T> {
+    value: ManuallyDrop<T>,
+    owner: std::thread::ThreadId,
+}
+
+impl<T> ThreadBound<T> {
+    pub(crate) fn new(value: T) -> ThreadBound<T> {
+        ThreadBound {
+            value: ManuallyDrop::new(value),
+            owner: std::thread::current().id(),
+        }
+    }
+
+    /// The value, on the thread that made it; `None` anywhere else.
+    pub(crate) fn get_mut(&mut self) -> Option<&mut T> {
+        (std::thread::current().id() == self.owner).then(|| &mut *self.value)
+    }
+}
+
+// SAFETY: the value is never reached from a thread other than `owner`:
+// `get_mut` checks the current thread, there is no `&T` accessor and no
+// `Sync`, and `Drop` runs the value's destructor only on `owner` (it leaks
+// it otherwise). Moving the wrapper itself between threads therefore never
+// lets two threads, or the wrong one, touch `T`.
+unsafe impl<T> Send for ThreadBound<T> {}
+
+impl<T> Drop for ThreadBound<T> {
+    fn drop(&mut self) {
+        if std::thread::current().id() == self.owner {
+            // SAFETY: dropped exactly once, here, on the owning thread.
+            unsafe { ManuallyDrop::drop(&mut self.value) };
+        } else {
+            log::warn!("gpu: thread-bound value dropped on another thread; leaked");
+        }
+    }
+}
+
 fn texture_desc(
     width: u32,
     height: u32,
@@ -718,5 +810,35 @@ mod tests {
             conv.convert_into(&src, &pool)
                 .expect("convert into a pool texture");
         }
+    }
+
+    #[test]
+    fn a_thread_bound_value_is_reached_and_dropped_only_on_its_thread() {
+        struct Noisy(std::sync::Arc<std::sync::atomic::AtomicU32>);
+        impl Drop for Noisy {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        let drops = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+
+        let mut here = ThreadBound::new(Noisy(drops.clone()));
+        assert!(here.get_mut().is_some());
+        drop(here);
+        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let moved = ThreadBound::new(Noisy(drops.clone()));
+        std::thread::spawn(move || {
+            let mut moved = moved;
+            assert!(moved.get_mut().is_none(), "reached from another thread");
+            // Dropped here, on the wrong thread: leaked, not destroyed.
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            drops.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "destroyed on a foreign thread"
+        );
     }
 }
