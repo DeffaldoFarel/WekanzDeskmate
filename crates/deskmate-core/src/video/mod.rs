@@ -7,6 +7,8 @@
 //!   lower on loss > 5 % or RTT > 200 ms, raise after 5 good seconds.
 //! * [`FeedbackTracker`] — viewer-side: frames received → one `VIDEO_FEEDBACK`
 //!   per second.
+//! * [`H264Gate`] — viewer-side: drop H.264 frames after a gap until the next
+//!   IDR and ask for one (ADR-0009 §5).
 //! * [`KeyframeGate`] — `KEYFRAME_REQUEST` (§5.4). In the MJPEG phase every
 //!   frame is a keyframe, so *any* pending request is satisfied by the next
 //!   frame; the gate only tracks whether one was asked for.
@@ -16,12 +18,14 @@
 
 pub mod feedback;
 pub mod frag;
+pub mod gate;
 pub mod h264;
 
 use crate::capture::Frame;
 use crate::protocol::msg::{KeyframeRequest, VideoConfig, codec};
 pub use feedback::{FeedbackTracker, QualityChange, QualityController, estimate_bitrate_kbps};
 pub use frag::{AssembledFrame, FrameMeta, Reassembler, ReassemblyStats, frag_count_for, fragment};
+pub use gate::{GateStats, H264Gate, KEYFRAME_REQUEST_INTERVAL, Verdict};
 
 /// `KEYFRAME_REQUEST.reason` values (§5.4).
 pub mod keyframe_reason {
@@ -134,6 +138,7 @@ impl KeyframeGate {
 }
 
 /// Consecutive lost frames after which the viewer asks for a keyframe (§5.2).
+/// MJPEG only: H.264 loss goes through [`H264Gate`].
 pub const KEYFRAME_LOSS_STREAK: u32 = 3;
 
 /// Viewer-side rule: after [`KEYFRAME_LOSS_STREAK`] dropped frames in a row,
