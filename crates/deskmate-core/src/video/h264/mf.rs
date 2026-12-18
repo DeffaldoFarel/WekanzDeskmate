@@ -8,6 +8,17 @@
 //! difference: one BGRA frame in, zero or more access units out (normally
 //! exactly one, the encoder runs in low-latency mode).
 //!
+//! Texture input (ADR-0010): [`H264Encoder::with_device`] opens a hardware
+//! MFT on the adapter of a given D3D11 device, hands it that device through
+//! a DXGI device manager, and [`H264Encoder::encode_texture`] then takes NV12
+//! textures that never leave the GPU. Each texture is copied (on the GPU)
+//! into a small pool the encoder owns, so the caller may overwrite its own
+//! texture straight away. A pool texture is reused once the access unit with
+//! its timestamp has come out: with no B-frames the encoder is done with that
+//! input by then. (`IMFTrackedSample`, named in ADR-0010 §4, would need a COM
+//! callback object implemented in Rust — the `windows` crate's `implement`
+//! feature, a new dependency feature — for the same guarantee.)
+//!
 //! Threading: Media Foundation and COM are initialised on the thread that
 //! creates the encoder and released when it is dropped, so the encoder is
 //! deliberately `!Send` — create, use and drop it on one thread.
@@ -17,22 +28,29 @@ use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput,
-    METransformNeedInput, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE,
-    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMF2DBuffer,
+    IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput, MF_E_NOTACCEPTING,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
+    MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+    MF_MT_MAJOR_TYPE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFCreateAttributes, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
     MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_LITE, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
+    MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_NV12,
     MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_PeakConstrainedVBR,
     eAVEncH264VProfile_Base,
 };
@@ -118,8 +136,54 @@ pub struct H264Encoder {
     /// Async MFTs: inputs the encoder asked for and has not received yet.
     input_credits: u32,
     ready: Vec<EncodedFrame>,
+    /// `Some` for an encoder made by [`H264Encoder::with_device`].
+    d3d: Option<D3dInput>,
     // Declared last: dropped after every COM object above.
     _runtime: MfRuntime,
+}
+
+/// Most NV12 textures an encoder keeps for its input. With a low-latency
+/// encoder one or two are in use; past this the oldest is taken back.
+const MAX_POOL: usize = 8;
+
+/// Texture input: the device, its manager (kept alive for the MFT) and the
+/// input pool.
+struct D3dInput {
+    _manager: IMFDXGIDeviceManager,
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    pool: Vec<PoolSlot>,
+}
+
+struct PoolSlot {
+    texture: ID3D11Texture2D,
+    /// Timestamp of the frame the encoder may still be reading from here.
+    in_flight: Option<u64>,
+}
+
+impl D3dInput {
+    /// A pool texture the encoder is done with (made if needed).
+    fn free_slot(&mut self, width: u32, height: u32) -> Result<usize, EncodeError> {
+        if let Some(i) = self.pool.iter().position(|s| s.in_flight.is_none()) {
+            return Ok(i);
+        }
+        if self.pool.len() < MAX_POOL {
+            let texture = crate::capture::gpu::create_nv12_texture(&self.device, width, height)
+                .map_err(|e| EncodeError::Failed(format!("input texture: {e}")))?;
+            self.pool.push(PoolSlot {
+                texture,
+                in_flight: None,
+            });
+            return Ok(self.pool.len() - 1);
+        }
+        // Every texture is still waiting for its output: the encoder dropped
+        // a frame. Take back the oldest.
+        let oldest = (0..self.pool.len())
+            .min_by_key(|&i| self.pool[i].in_flight)
+            .unwrap_or(0);
+        debug!("h264: input pool full, reusing the oldest texture");
+        Ok(oldest)
+    }
 }
 
 impl H264Encoder {
@@ -141,19 +205,112 @@ impl H264Encoder {
                 .into_iter()
                 .map(|a| (a, false)),
         );
-        if candidates.is_empty() {
+        Self::start(cfg, runtime, candidates, None)
+    }
+
+    /// Creates and starts a hardware encoder that takes NV12 textures of
+    /// `device` ([`H264Encoder::encode_texture`]); ADR-0010.
+    ///
+    /// Only MFTs on the device's own adapter that say they are D3D11-aware
+    /// qualify; none (a software-only machine, an adapter without an encoder,
+    /// `cfg.allow_hardware == false`) is [`EncodeError::Unavailable`] — the
+    /// caller then stays on the CPU path. The device is switched to
+    /// multithread-protected mode, because an asynchronous MFT uses it from
+    /// its own threads.
+    pub fn with_device(
+        cfg: EncoderConfig,
+        device: &ID3D11Device,
+    ) -> Result<H264Encoder, EncodeError> {
+        cfg.validate()?;
+        if !cfg.allow_hardware {
             return Err(EncodeError::Unavailable(
-                "Media Foundation lists no H.264 encoder".to_owned(),
+                "texture input needs a hardware encoder".to_owned(),
             ));
+        }
+        let runtime = MfRuntime::start()?;
+        let unavailable =
+            |what: &str, e: windows::core::Error| EncodeError::Unavailable(format!("{what}: {e}"));
+        // SAFETY: COM calls on a live device; every out-pointer is a live
+        // local; the LUID bytes are copied into the attribute store.
+        let (manager, context, attributes) = unsafe {
+            let multithread: ID3D11Multithread = device
+                .cast()
+                .map_err(|e| unavailable("ID3D11Multithread", e))?;
+            let _ = multithread.SetMultithreadProtected(true);
+            let context = device
+                .GetImmediateContext()
+                .map_err(|e| unavailable("GetImmediateContext", e))?;
+
+            let mut token = 0u32;
+            let mut manager: Option<IMFDXGIDeviceManager> = None;
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)
+                .map_err(|e| unavailable("MFCreateDXGIDeviceManager", e))?;
+            let manager = manager
+                .ok_or_else(|| EncodeError::Unavailable("no DXGI device manager".to_owned()))?;
+            manager
+                .ResetDevice(device, token)
+                .map_err(|e| unavailable("ResetDevice", e))?;
+
+            let adapter = device
+                .cast::<IDXGIDevice>()
+                .and_then(|d| d.GetAdapter())
+                .and_then(|a| a.GetDesc())
+                .map_err(|e| unavailable("adapter of the device", e))?;
+            let luid = adapter.AdapterLuid;
+            let mut blob = [0u8; 8];
+            blob[..4].copy_from_slice(&luid.LowPart.to_le_bytes());
+            blob[4..].copy_from_slice(&luid.HighPart.to_le_bytes());
+            let mut attributes: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attributes, 1)
+                .map_err(|e| unavailable("MFCreateAttributes", e))?;
+            let attributes = attributes
+                .ok_or_else(|| EncodeError::Unavailable("no attribute store".to_owned()))?;
+            attributes
+                .SetBlob(&MFT_ENUM_ADAPTER_LUID, &blob)
+                .map_err(|e| unavailable("adapter LUID attribute", e))?;
+            (manager, context, attributes)
+        };
+        let candidates: Vec<(IMFActivate, bool)> = enumerate_on_adapter(&attributes)
+            .into_iter()
+            .map(|a| (a, true))
+            .collect();
+        let mut enc = Self::start(cfg, runtime, candidates, Some(&manager))?;
+        enc.d3d = Some(D3dInput {
+            _manager: manager,
+            device: device.clone(),
+            context,
+            pool: Vec::new(),
+        });
+        Ok(enc)
+    }
+
+    /// Tries `candidates` in order; the first that accepts `cfg` wins.
+    fn start(
+        cfg: EncoderConfig,
+        runtime: MfRuntime,
+        candidates: Vec<(IMFActivate, bool)>,
+        manager: Option<&IMFDXGIDeviceManager>,
+    ) -> Result<H264Encoder, EncodeError> {
+        if candidates.is_empty() {
+            return Err(EncodeError::Unavailable(if manager.is_some() {
+                "Media Foundation lists no hardware H.264 encoder on this adapter".to_owned()
+            } else {
+                "Media Foundation lists no H.264 encoder".to_owned()
+            }));
         }
         let mut reasons = Vec::new();
         for (activate, hardware) in candidates {
             let name = friendly_name(&activate);
-            match Self::open(&activate, hardware, cfg) {
+            match Self::open(&activate, hardware, cfg, manager) {
                 Ok(parts) => {
                     info!(
-                        "h264: using {} encoder \"{name}\" for {}x{} @ {} fps, {} kbps",
+                        "h264: using {} encoder \"{name}\"{} for {}x{} @ {} fps, {} kbps",
                         if hardware { "hardware" } else { "software" },
+                        if manager.is_some() {
+                            " (texture input)"
+                        } else {
+                            ""
+                        },
                         cfg.width,
                         cfg.height,
                         cfg.fps,
@@ -176,6 +333,7 @@ impl H264Encoder {
                         force_key: false,
                         input_credits: 0,
                         ready: Vec::new(),
+                        d3d: None,
                         _runtime: runtime,
                     });
                 }
@@ -236,6 +394,11 @@ impl H264Encoder {
         stride: usize,
         ts_us: u64,
     ) -> Result<Vec<EncodedFrame>, EncodeError> {
+        if self.d3d.is_some() {
+            return Err(EncodeError::Failed(
+                "this encoder takes textures (encode_texture)".to_owned(),
+            ));
+        }
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         if stride < w * 4 || bgra.len() < stride * (h - 1) + w * 4 {
             return Err(EncodeError::Failed(format!(
@@ -245,7 +408,64 @@ impl H264Encoder {
         }
         bgra_to_nv12(bgra, w, h, stride, &mut self.nv12);
         let sample = self.input_sample(ts_us)?;
+        self.submit(&sample)
+    }
 
+    /// Encodes one NV12 texture of the encoder's device (`cfg.width` ×
+    /// `cfg.height`), made by [`crate::capture::gpu::create_nv12_texture`] or
+    /// written by [`crate::capture::gpu::Nv12Converter`]. The texture is
+    /// copied on the GPU, so the caller may reuse it at once. Output as for
+    /// [`H264Encoder::encode`].
+    pub fn encode_texture(
+        &mut self,
+        nv12: &ID3D11Texture2D,
+        ts_us: u64,
+    ) -> Result<Vec<EncodedFrame>, EncodeError> {
+        let (w, h) = (self.cfg.width, self.cfg.height);
+        let fps = self.cfg.fps;
+        let Some(d3d) = self.d3d.as_mut() else {
+            return Err(EncodeError::Failed(
+                "encoder was not created with a D3D11 device (with_device)".to_owned(),
+            ));
+        };
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: valid texture; `desc` is a live local it writes into.
+        unsafe { nv12.GetDesc(&mut desc) };
+        if (desc.Width, desc.Height) != (w, h) || desc.Format != DXGI_FORMAT_NV12 {
+            return Err(EncodeError::Failed(format!(
+                "texture is {}x{} format {}, encoder expects {w}x{h} NV12",
+                desc.Width, desc.Height, desc.Format.0
+            )));
+        }
+        let slot = d3d.free_slot(w, h)?;
+        let texture = d3d.pool[slot].texture.clone();
+        // SAFETY: same device, same size and format (checked above).
+        unsafe { d3d.context.CopyResource(&texture, nv12) };
+        d3d.pool[slot].in_flight = Some(ts_us);
+        let sample = texture_sample(&texture, ts_us, fps)?;
+
+        let out = self.submit(&sample)?;
+        if let Some(d3d) = self.d3d.as_mut() {
+            for frame in &out {
+                for s in d3d.pool.iter_mut() {
+                    if s.in_flight == Some(frame.ts_us) {
+                        s.in_flight = None;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Number of textures in the input pool (texture input only).
+    #[cfg(test)]
+    fn pool_len(&self) -> usize {
+        self.d3d.as_ref().map_or(0, |d| d.pool.len())
+    }
+
+    /// A forced keyframe (if one was asked for), then `sample` through the
+    /// MFT; returns what came out.
+    fn submit(&mut self, sample: &IMFSample) -> Result<Vec<EncodedFrame>, EncodeError> {
         if self.force_key {
             self.force_key = false;
             match &self.codec_api {
@@ -259,9 +479,9 @@ impl H264Encoder {
         }
 
         if self.events.is_some() {
-            self.encode_async(&sample)?;
+            self.encode_async(sample)?;
         } else {
-            self.encode_sync(&sample)?;
+            self.encode_sync(sample)?;
         }
         Ok(std::mem::take(&mut self.ready))
     }
@@ -477,6 +697,7 @@ impl H264Encoder {
         activate: &IMFActivate,
         hardware: bool,
         cfg: EncoderConfig,
+        manager: Option<&IMFDXGIDeviceManager>,
     ) -> Result<Opened, EncodeError> {
         let fail =
             |what: &str, e: windows::core::Error| EncodeError::Failed(format!("{what}: {e}"));
@@ -500,6 +721,21 @@ impl H264Encoder {
                     );
                 }
                 let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+            }
+
+            // Texture input: the MFT must take D3D11 surfaces, and gets the
+            // device before any media type is set.
+            if let Some(manager) = manager {
+                let aware = transform
+                    .GetAttributes()
+                    .map(|a| a.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0)
+                    .unwrap_or(false);
+                if !aware {
+                    return Err(EncodeError::Failed("not D3D11-aware".to_owned()));
+                }
+                transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+                    .map_err(|e| fail("SET_D3D_MANAGER", e))?;
             }
 
             let (input_id, output_id) = stream_ids(&transform);
@@ -685,6 +921,79 @@ fn enumerate(flags: MFT_ENUM_FLAG) -> Vec<IMFActivate> {
             .collect();
         CoTaskMemFree(Some(array as *const _));
         list
+    }
+}
+
+/// Hardware H.264 encoders taking NV12 on the adapter named in `attributes`
+/// (`MFT_ENUM_ADAPTER_LUID`), in Media Foundation's preferred order.
+fn enumerate_on_adapter(attributes: &IMFAttributes) -> Vec<IMFActivate> {
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_NV12,
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    let mut array: *mut Option<IMFActivate> = std::ptr::null_mut();
+    let mut count = 0u32;
+    // SAFETY: as in `enumerate`: MFTEnum2 hands back `count` owned pointers
+    // in a CoTaskMemAlloc'd array; each is moved out and the array freed.
+    unsafe {
+        if let Err(e) = MFTEnum2(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            Some(&input),
+            Some(&output),
+            attributes,
+            &mut array,
+            &mut count,
+        ) {
+            debug!("h264: MFTEnum2 failed: {e}");
+            return Vec::new();
+        }
+        if array.is_null() {
+            return Vec::new();
+        }
+        let list = std::slice::from_raw_parts_mut(array, count as usize)
+            .iter_mut()
+            .filter_map(Option::take)
+            .collect();
+        CoTaskMemFree(Some(array as *const _));
+        list
+    }
+}
+
+/// A sample wrapping one NV12 texture (subresource 0).
+fn texture_sample(
+    texture: &ID3D11Texture2D,
+    ts_us: u64,
+    fps: u32,
+) -> Result<IMFSample, EncodeError> {
+    let fail = |what: &str, e: windows::core::Error| EncodeError::Failed(format!("{what}: {e}"));
+    // SAFETY: COM calls on objects created here; the buffer holds its own
+    // reference to the texture.
+    unsafe {
+        let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
+            .map_err(|e| fail("MFCreateDXGISurfaceBuffer", e))?;
+        let len = buffer
+            .cast::<IMF2DBuffer>()
+            .and_then(|b| b.GetContiguousLength())
+            .map_err(|e| fail("GetContiguousLength", e))?;
+        buffer
+            .SetCurrentLength(len)
+            .map_err(|e| fail("SetCurrentLength", e))?;
+        let sample = MFCreateSample().map_err(|e| fail("MFCreateSample", e))?;
+        sample
+            .AddBuffer(&buffer)
+            .map_err(|e| fail("AddBuffer", e))?;
+        sample
+            .SetSampleTime((ts_us * 10) as i64)
+            .map_err(|e| fail("SetSampleTime", e))?;
+        sample
+            .SetSampleDuration(10_000_000 / i64::from(fps.max(1)))
+            .map_err(|e| fail("SetSampleDuration", e))?;
+        Ok(sample)
     }
 }
 
@@ -1021,6 +1330,225 @@ mod tests {
             Err(EncodeError::Failed(_))
         ));
     }
+    /// Texture input (GPU-2): an encoder on the default adapter and a
+    /// converter that turns each [`picture`] into the NV12 texture it eats.
+    struct TextureRig {
+        device: ID3D11Device,
+        enc: H264Encoder,
+        conv: crate::capture::gpu::Nv12Converter,
+    }
+
+    impl TextureRig {
+        fn new(cfg: EncoderConfig) -> Option<TextureRig> {
+            let (device, _) = match crate::capture::gpu::create_device() {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("skipped: no hardware D3D11 device ({e})");
+                    return None;
+                }
+            };
+            let enc = match H264Encoder::with_device(cfg, &device) {
+                Ok(e) => e,
+                Err(EncodeError::Unavailable(m)) => {
+                    eprintln!("skipped: no texture-input H.264 encoder here ({m})");
+                    return None;
+                }
+                Err(e) => panic!("texture encoder creation failed: {e}"),
+            };
+            let conv = match crate::capture::gpu::Nv12Converter::new(
+                &device,
+                (cfg.width, cfg.height),
+                (cfg.width, cfg.height),
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipped: no video processor here ({e})");
+                    return None;
+                }
+            };
+            Some(TextureRig { device, enc, conv })
+        }
+
+        /// Picture `n` → BGRA texture → NV12 (GPU) → encoder.
+        fn feed(&mut self, n: u32, moving: bool) -> Vec<EncodedFrame> {
+            let bgra =
+                crate::capture::gpu::testing::upload_bgra(&self.device, W, H, &picture(n, moving));
+            let nv12 = self.conv.convert(&bgra).expect("GPU convert").clone();
+            self.enc
+                .encode_texture(&nv12, u64::from(n) * 33_333)
+                .expect("encode_texture")
+        }
+    }
+
+    fn texture_cfg() -> EncoderConfig {
+        EncoderConfig {
+            gop_frames: 600,
+            ..EncoderConfig::new(W, H, 30)
+        }
+    }
+
+    /// `ffmpeg` decodes the Annex-B stream without a single error; `None`
+    /// when ffmpeg is not installed.
+    fn ffmpeg_decodes_cleanly(label: &str, frames: &[EncodedFrame]) -> Option<bool> {
+        let path =
+            std::env::temp_dir().join(format!("deskmate-{label}-{}.h264", std::process::id()));
+        let stream: Vec<u8> = frames.iter().flat_map(|f| f.data.iter().copied()).collect();
+        std::fs::write(&path, stream).expect("write the stream");
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "h264", "-i"])
+            .arg(&path)
+            .args(["-f", "null", "-"])
+            .output();
+        let _ = std::fs::remove_file(&path);
+        let out = out.ok()?;
+        let errors = String::from_utf8_lossy(&out.stderr);
+        if !errors.trim().is_empty() {
+            eprintln!("{label}: ffmpeg says: {errors}");
+        }
+        Some(out.status.success() && errors.trim().is_empty())
+    }
+
+    #[test]
+    fn texture_encoder_keyframes_forced_idr_and_a_clean_stream() {
+        let Some(mut rig) = TextureRig::new(texture_cfg()) else {
+            return;
+        };
+        assert!(rig.enc.is_hardware());
+        let mut frames = Vec::new();
+        for n in 0..60 {
+            if n == 30 {
+                rig.enc.force_keyframe();
+            }
+            frames.extend(rig.feed(n, true));
+        }
+        let name = format!("{} (texture)", rig.enc.name());
+        eprintln!("texture encoder: {name}, input pool {}", rig.enc.pool_len());
+        check_keyframes(&name, &frames);
+        assert!(
+            rig.enc.pool_len() <= 3,
+            "input pool grew to {} textures",
+            rig.enc.pool_len()
+        );
+        match ffmpeg_decodes_cleanly("texture", &frames) {
+            Some(clean) => assert!(clean, "ffmpeg found errors in the texture stream"),
+            None => eprintln!("ffmpeg not found: decode check skipped"),
+        }
+    }
+
+    #[test]
+    fn texture_encoder_static_screen_p_frames_are_small() {
+        let Some(mut rig) = TextureRig::new(texture_cfg()) else {
+            return;
+        };
+        let frames: Vec<EncodedFrame> = (0..60).flat_map(|n| rig.feed(n, false)).collect();
+        check_static_size("texture", &frames);
+    }
+
+    #[test]
+    fn texture_encoder_bitrate_changes_without_a_new_keyframe() {
+        let Some(mut rig) = TextureRig::new(texture_cfg()) else {
+            return;
+        };
+        let mut out = Vec::new();
+        for n in 0..20 {
+            if n == 10 {
+                rig.enc
+                    .set_bitrate_kbps(500)
+                    .expect("bitrate change refused");
+                assert_eq!(rig.enc.config().bitrate_kbps, 500);
+            }
+            out.extend(rig.feed(n, true));
+        }
+        assert!(out.len() >= 15, "only {} units", out.len());
+        assert_eq!(
+            out.iter().filter(|f| f.keyframe).count(),
+            1,
+            "bitrate change forced an IDR"
+        );
+    }
+
+    #[test]
+    fn texture_and_memory_input_do_not_mix() {
+        let Some(mut rig) = TextureRig::new(texture_cfg()) else {
+            return;
+        };
+        assert!(matches!(
+            rig.enc.encode(&picture(0, false), W as usize * 4, 0),
+            Err(EncodeError::Failed(_))
+        ));
+        let small =
+            crate::capture::gpu::create_nv12_texture(&rig.device, 640, 360).expect("NV12 texture");
+        assert!(matches!(
+            rig.enc.encode_texture(&small, 0),
+            Err(EncodeError::Failed(_))
+        ));
+        let bgra = crate::capture::gpu::testing::upload_bgra(&rig.device, W, H, &picture(0, false));
+        assert!(
+            matches!(
+                rig.enc.encode_texture(&bgra, 0),
+                Err(EncodeError::Failed(_))
+            ),
+            "a BGRA texture was taken as NV12"
+        );
+        if let Ok(mut memory) = H264Encoder::new(EncoderConfig::new(W, H, 30)) {
+            let nv12 =
+                crate::capture::gpu::create_nv12_texture(&rig.device, W, H).expect("NV12 texture");
+            assert!(matches!(
+                memory.encode_texture(&nv12, 0),
+                Err(EncodeError::Failed(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn no_texture_encoder_without_a_hardware_one_on_that_adapter() {
+        let Ok((device, _)) = crate::capture::gpu::create_device() else {
+            eprintln!("skipped: no hardware D3D11 device");
+            return;
+        };
+        let software_only = EncoderConfig {
+            allow_hardware: false,
+            ..texture_cfg()
+        };
+        assert!(matches!(
+            H264Encoder::with_device(software_only, &device),
+            Err(EncodeError::Unavailable(_))
+        ));
+
+        // WARP (the software rasteriser) is an adapter of its own, and no
+        // hardware encoder lives on it.
+        use windows::Win32::Foundation::HMODULE;
+        use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice,
+        };
+        let mut warp: Option<ID3D11Device> = None;
+        // SAFETY: the out-pointer is a live local; no adapter with the WARP
+        // driver type is the documented way to ask for WARP.
+        let made = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut warp),
+                None,
+                None,
+            )
+        };
+        let (Ok(()), Some(warp)) = (made, warp) else {
+            eprintln!("WARP not available: second half skipped");
+            return;
+        };
+        match H264Encoder::with_device(texture_cfg(), &warp) {
+            Err(EncodeError::Unavailable(m)) => eprintln!("WARP: {m}"),
+            Ok(enc) => panic!("\"{}\" accepted a WARP device", enc.name()),
+            Err(e) => panic!("WARP gave {e}, not Unavailable"),
+        }
+    }
+
     /// CPU time this process has used so far (user + kernel), in µs.
     fn process_cpu_us() -> u64 {
         use windows::Win32::Foundation::FILETIME;
@@ -1046,7 +1574,8 @@ mod tests {
     /// Prints CPU and wall time per frame for: the CPU downscale from a
     /// 2560×1440 desktop, the same scale + NV12 on the GPU (Video Processor,
     /// GPU-1), BGRA → NV12 alone, each
-    /// encoder (conversion included), and JPEG q70 for comparison.
+    /// encoder (conversion included), the hardware encoder fed NV12 textures
+    /// converted on the GPU (GPU-2), and JPEG q70 for comparison.
     #[test]
     #[ignore = "measurement, not a check"]
     fn encoder_cost() {
@@ -1155,6 +1684,49 @@ mod tests {
                 out.iter().map(|f| f.data.len()).sum()
             });
             eprintln!("  {late} of {N} access units came out one call late (held by the encoder)");
+        }
+        // Texture input (GPU-2): the same pictures as BGRA textures (what the
+        // capture hands over), BGRA -> NV12 on the GPU, then the encoder
+        // straight from the texture. No pixel crosses to the CPU.
+        if let Ok((device, _)) = crate::capture::gpu::create_device() {
+            use crate::capture::gpu::{Nv12Converter, testing};
+            let cfg = EncoderConfig {
+                gop_frames: 120,
+                ..EncoderConfig::new(BW as u32, BH as u32, 30)
+            };
+            match (
+                H264Encoder::with_device(cfg, &device),
+                Nv12Converter::new(&device, (BW as u32, BH as u32), (BW as u32, BH as u32)),
+            ) {
+                (Ok(mut enc), Ok(mut conv)) => {
+                    let textures: Vec<_> = pictures
+                        .iter()
+                        .map(|p| testing::upload_bgra(&device, BW as u32, BH as u32, p))
+                        .collect();
+                    let label = format!("H.264 hw texture ({})", enc.name());
+                    let mut late = 0u32;
+                    measure(&label, &mut |n| {
+                        let nv12 = conv
+                            .convert(&textures[n as usize % 30])
+                            .expect("GPU convert")
+                            .clone();
+                        let out = enc
+                            .encode_texture(&nv12, u64::from(n) * 33_333)
+                            .expect("encode_texture");
+                        late += out
+                            .iter()
+                            .filter(|f| f.ts_us != u64::from(n) * 33_333)
+                            .count() as u32;
+                        out.iter().map(|f| f.data.len()).sum()
+                    });
+                    eprintln!(
+                        "  {late} of {N} access units came out one call late; input pool {}",
+                        enc.pool_len()
+                    );
+                }
+                (Err(e), _) => eprintln!("skipped texture path: {e}"),
+                (_, Err(e)) => eprintln!("skipped texture path: {e}"),
+            }
         }
         measure("JPEG q70 (jpeg-encoder)", &mut |n| {
             crate::capture::mjpeg::encode_bgra(&pictures[n as usize % 30], BW as u16, BH as u16, 70)

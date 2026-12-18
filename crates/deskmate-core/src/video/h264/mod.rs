@@ -9,7 +9,9 @@
 //!
 //! The encoder itself is Windows Media Foundation ([`H264Encoder`], Windows
 //! only): a hardware MFT (NVENC/QSV/AMF) when one is available, otherwise the
-//! software encoder that ships with Windows.
+//! software encoder that ships with Windows. [`H264Encoder::with_device`] +
+//! [`H264Encoder::encode_texture`] take NV12 textures of a D3D11 device
+//! instead (hardware MFT on that adapter only; ADR-0010).
 
 use std::fmt;
 
