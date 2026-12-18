@@ -920,11 +920,20 @@ mod win_ui {
             };
             y = cy + p(24.0);
 
-            // StatusBar (28px, top border).
+            // StatusBar (28px, top border). The version is pinned to the
+            // bottom-right corner of the status bar.
             l.statusbar = R {
                 x: 0,
                 y,
                 w,
+                h: p(28.0),
+            };
+            let ver_text = format!("v{}", env!("CARGO_PKG_VERSION"));
+            let ver_w = self.measure(F_MONO, &ver_text);
+            l.version = R {
+                x: w - p(16.0) - ver_w,
+                y,
+                w: ver_w + 2,
                 h: p(28.0),
             };
             l.total_h = y + p(28.0);
@@ -1317,19 +1326,6 @@ mod win_ui {
                 "Host",
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
             );
-            self.text(
-                mem,
-                F_MONO,
-                pal.muted_fg,
-                R {
-                    x: l.version.x + self.p(4.0),
-                    y: l.version.y + lead,
-                    w: l.version.w,
-                    h: l.version.h,
-                },
-                &format!("v{}", env!("CARGO_PKG_VERSION")),
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
             self.draw_window_button(mem, l.btn_min, Elem::Min);
             self.draw_window_button(mem, l.btn_max, Elem::Max);
             self.draw_window_button(mem, l.btn_close, Elem::Close);
@@ -1576,10 +1572,24 @@ mod win_ui {
                 st,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
-            // StatusBarEnd: one short mono item — the active session count.
+            self.text(
+                mem,
+                F_MONO,
+                pal.muted_fg,
+                R {
+                    x: l.version.x,
+                    y: l.statusbar.y,
+                    w: l.version.w,
+                    h: l.statusbar.h,
+                },
+                &format!("v{}", env!("CARGO_PKG_VERSION")),
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            // StatusBarEnd: the active session count sits left of the version
+            // (the version itself is pinned to the bottom-right corner).
             let count_text = if busy { "1 session" } else { "0 sessions" };
             let cw2 = self.measure(F_MONO_SM, count_text);
-            let right = w - self.p(16.0);
+            let right = l.version.x - self.p(8.0);
             self.text(
                 mem,
                 F_MONO_SM,

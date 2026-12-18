@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "deskmate-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "blake2",
  "ed25519-dalek",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "deskmate-host"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "deskmate-core",
  "deskmate-server",
@@ -580,7 +580,7 @@ dependencies = [
 
 [[package]]
 name = "deskmate-mobile"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "deskmate-core",
  "deskmate-host",
@@ -591,7 +591,7 @@ dependencies = [
 
 [[package]]
 name = "deskmate-server"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "deskmate-core",
  "env_logger",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "deskmate-viewer"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ctrlc",
  "deskmate-core",

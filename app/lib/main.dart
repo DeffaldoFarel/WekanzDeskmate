@@ -24,6 +24,10 @@ Future<void> main() async {
 
 const _storage = MethodChannel('deskmate/storage');
 
+/// App version shown in the bottom status bar (`v1.0.0`). Kept in sync with
+/// `pubspec.yaml` `version:` and the Rust workspace version.
+const _appVersion = '1.0.0';
+
 /// F2-4: satu state machine kecil supaya status sesi tidak pernah "setengah
 /// jalan" (mis. tombol masih "Connect" padahal viewer sudah hidup).
 /// F2-8 menambah `reconnecting` untuk auto-reconnect setelah putus jaringan.
@@ -835,8 +839,8 @@ class _ConnectPageState extends State<ConnectPage> {
               SessionState.reconnecting => WkStatusTone.active,
             },
             end: _state == SessionState.connected
-                ? '${_fps.toStringAsFixed(1)} fps'
-                : null,
+                ? '${_fps.toStringAsFixed(1)} fps · v$_appVersion'
+                : 'v$_appVersion',
           ),
         ],
       ),

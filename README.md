@@ -40,7 +40,7 @@ Sesi aktif ditandai lencana merah "Remote control active" di layar + ikon tray b
 
 ### 2. Di HP Android (viewer)
 
-1. Pasang `WekanzDeskmate-0.1.0-release.apk` dari `dist/` (atau build sendiri — lihat bagian Build).
+1. Pasang `WekanzDeskmate-1.0.0-release.apk` dari `dist/` (atau build sendiri — lihat bagian Build).
 2. Buka app: masukkan **Host ID** (9 digit) dan **Password** → **Connect**. ID terakhir tersimpan di riwayat (maks 5) — ketuk untuk mengisi, X untuk menghapus. Kartu **This device** menampilkan ID HP ini (tombol salin) — masukkan ke "Allowed devices" host bila memakai allowlist.
 3. Layar host tampil. Pilih mode sentuh lewat ikon mouse/touch di toolbar:
    - **Mode sentuh langsung** — tap = klik kiri di titik itu; seret satu jari = tekan–geser–lepas (drag); pinch dua jari = zoom tampilan di HP (1×–4×, host tidak ikut ter-zoom).
@@ -259,6 +259,21 @@ cargo build --release -p deskmate-host
 ```
 
 Kalau build-time default berubah, `cargo clean -p deskmate-core -p deskmate-host` dulu supaya `option_env!` di `config.rs` ikut terkompilasi ulang.
+
+### Installer Windows
+
+Installer Inno Setup ada di `deploy/windows/deskmate.iss` (per-user install ke
+`%LOCALAPPDATA%\Programs\Wekanz Deskmate`, tanpa UAC; installer menawarkan
+shortcut Desktop dan autostart). Biner host dibaca dari
+`target\release\deskmate-host.exe`, jadi build host dulu (di atas), lalu:
+
+```bash
+ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"   # atau lokasi ISCC.exe kamu
+"$ISCC" deploy/windows/deskmate.iss
+# hasil: dist/WekanzDeskmate-1.0.0-Setup.exe
+```
+
+Uji senyap: `WekanzDeskmate-1.0.0-Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
 
 ### APK release (Android)
 
