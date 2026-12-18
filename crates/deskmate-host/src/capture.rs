@@ -76,6 +76,13 @@ mod windows_source {
                 OpenCapture::All(c) => c.set_quality(quality),
             }
         }
+
+        fn set_raw(&mut self, raw: bool) {
+            match self {
+                OpenCapture::One(c) => c.set_raw(raw),
+                OpenCapture::All(c) => c.set_raw(raw),
+            }
+        }
     }
 
     /// DXGI Desktop Duplication behind the [`FrameSource`] trait.
@@ -86,6 +93,8 @@ mod windows_source {
         max_edge: u16,
         quality: u8,
         last_size: (u16, u16),
+        /// Packed BGRA instead of JPEG, replayed on every (re-)open.
+        raw: bool,
         /// The last displays Windows reported.
         displays: Vec<Display>,
         /// Device name the viewer picked, kept while that display is away.
@@ -124,6 +133,7 @@ mod windows_source {
                 max_edge: 0,
                 quality: 0,
                 last_size: (0, 0),
+                raw: false,
                 displays: Vec::new(),
                 chosen: None,
                 shown: None,
@@ -198,6 +208,7 @@ mod windows_source {
                 if self.quality != 0 {
                     opened.set_quality(self.quality);
                 }
+                opened.set_raw(self.raw);
                 self.last_size = opened.size();
                 self.capture = Some(opened);
             }
@@ -259,6 +270,13 @@ mod windows_source {
             self.max_edge = max_edge;
             if let Some(capture) = self.capture.as_mut() {
                 capture.set_max_edge(max_edge);
+            }
+        }
+
+        fn set_raw(&mut self, raw: bool) {
+            self.raw = raw;
+            if let Some(capture) = self.capture.as_mut() {
+                capture.set_raw(raw);
             }
         }
 
@@ -854,6 +872,11 @@ mod windows_hybrid {
             self.local.set_max_edge(max_edge);
             self.max_edge = max_edge;
             self.bridge.set_options(max_edge, self.quality);
+        }
+
+        // Only the normal desktop: the helper streams JPEG (ADR-0009).
+        fn set_raw(&mut self, raw: bool) {
+            self.local.set_raw(raw);
         }
 
         // The helper and the lock screen show the primary display; the

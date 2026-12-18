@@ -35,7 +35,9 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use super::mjpeg::{Rotation, blit_bgra, encode_bgra, pack_bgra, scale_bgra, scaled_size};
-use super::{CaptureError, FRAME_WAIT_MS, Frame, ScreenCapture, TARGET_FPS, micros_since};
+use super::{
+    CaptureError, FRAME_WAIT_MS, Frame, RAW_BGRA, ScreenCapture, TARGET_FPS, micros_since,
+};
 use crate::protocol::msg::codec;
 
 /// One pointer shape (cursor image) as DXGI handed it to us (F2-11).
@@ -84,6 +86,8 @@ pub struct DxgiCapture {
     force_next: bool,
     /// How long `AcquireNextFrame` waits for a change.
     wait_ms: u32,
+    /// Hand out packed BGRA ([`RAW_BGRA`]) instead of JPEG (ADR-0009).
+    raw: bool,
 }
 
 /// Where the cursor is, as far as DXGI has told.
@@ -310,6 +314,7 @@ impl DxgiCapture {
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
             force_next: false,
+            raw: false,
         })
     }
 
@@ -352,6 +357,12 @@ impl DxgiCapture {
     /// Change the JPEG quality for the next frames.
     pub fn set_quality(&mut self, quality: u8) {
         self.quality = quality;
+    }
+
+    /// Hand out packed BGRA frames ([`RAW_BGRA`]) instead of JPEG from the
+    /// next frame on, for the H.264 encoder of the session (ADR-0009).
+    pub fn set_raw(&mut self, raw: bool) {
+        self.raw = raw;
     }
 
     /// Limit the streamed frame to a longest edge in pixels (0 = native).
@@ -458,6 +469,8 @@ pub struct DxgiAll {
     frame_seq: u32,
     /// The frame counter clock, shared with the parts.
     wait_ms: u32,
+    /// Hand out packed BGRA ([`RAW_BGRA`]) instead of JPEG (ADR-0009).
+    raw: bool,
 }
 
 impl DxgiAll {
@@ -513,6 +526,7 @@ impl DxgiAll {
             started: Instant::now(),
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
+            raw: false,
         })
     }
 
@@ -529,6 +543,13 @@ impl DxgiAll {
     /// Change the JPEG quality for the following frames.
     pub fn set_quality(&mut self, quality: u8) {
         self.quality = quality;
+    }
+
+    /// Hand out packed BGRA frames ([`RAW_BGRA`]) instead of JPEG from the
+    /// next frame on (ADR-0009). The parts keep their own setting: they only
+    /// feed the composition.
+    pub fn set_raw(&mut self, raw: bool) {
+        self.raw = raw;
     }
 
     /// Longest edge currently requested (0 = native).
@@ -548,26 +569,21 @@ impl DxgiAll {
 
     fn encode_composed(&mut self) -> Result<Frame, CaptureError> {
         let (ow, oh) = self.out_size;
-        let data = if (ow, oh) == self.native {
-            encode_bgra(&self.composed, ow, oh, self.quality)?
-        } else {
-            scale_bgra(
-                &self.composed,
-                self.native.0,
-                self.native.1,
-                ow,
-                oh,
-                &mut self.scaled,
-            );
-            encode_bgra(&self.scaled, ow, oh, self.quality)?
-        };
+        let (data, codec) = picture(
+            &self.composed,
+            self.native,
+            self.out_size,
+            &mut self.scaled,
+            self.quality,
+            self.raw,
+        )?;
         self.frame_seq = self.frame_seq.wrapping_add(1);
         Ok(Frame {
             data,
             width: ow,
             height: oh,
             ts_us: micros_since(self.started),
-            codec: codec::JPEG,
+            codec,
             keyframe: true,
             frame_seq: self.frame_seq,
         })
@@ -866,19 +882,14 @@ impl DxgiCapture {
     /// Encode `self.packed` at the streamed size (scaled when a max edge is set).
     fn encode_current(&mut self) -> Result<Frame, CaptureError> {
         let (ow, oh) = self.out_size;
-        let data = if (ow, oh) == self.surface_out {
-            encode_bgra(&self.packed, ow, oh, self.quality)?
-        } else {
-            scale_bgra(
-                &self.packed,
-                self.surface_out.0,
-                self.surface_out.1,
-                ow,
-                oh,
-                &mut self.scaled,
-            );
-            encode_bgra(&self.scaled, ow, oh, self.quality)?
-        };
+        let (data, codec) = picture(
+            &self.packed,
+            self.surface_out,
+            self.out_size,
+            &mut self.scaled,
+            self.quality,
+            self.raw,
+        )?;
 
         self.frame_seq = self.frame_seq.wrapping_add(1);
         Ok(Frame {
@@ -886,10 +897,34 @@ impl DxgiCapture {
             width: ow,
             height: oh,
             ts_us: micros_since(self.started),
-            codec: codec::JPEG,
+            codec,
             keyframe: true,
             frame_seq: self.frame_seq,
         })
+    }
+}
+
+/// The streamed picture of `src` (`native` size, packed BGRA) at `out` size:
+/// JPEG, or packed BGRA ([`RAW_BGRA`]) when `raw`. Returns the bytes and the
+/// codec value for [`Frame::codec`].
+fn picture(
+    src: &[u8],
+    native: (u16, u16),
+    out: (u16, u16),
+    scaled: &mut Vec<u8>,
+    quality: u8,
+    raw: bool,
+) -> Result<(Vec<u8>, u8), CaptureError> {
+    let pixels: &[u8] = if out == native {
+        src
+    } else {
+        scale_bgra(src, native.0, native.1, out.0, out.1, scaled);
+        scaled
+    };
+    if raw {
+        Ok((pixels.to_vec(), RAW_BGRA))
+    } else {
+        Ok((encode_bgra(pixels, out.0, out.1, quality)?, codec::JPEG))
     }
 }
 
@@ -1326,6 +1361,45 @@ mod tests {
                     "jpeg dimensions disagree with the capture size"
                 );
                 assert!(frame.frame_seq >= 1);
+            }
+            Err(e) if e.is_timeout() => eprintln!("skipping: desktop did not change in 200 ms"),
+            Err(e) => panic!("capture failed: {e}"),
+        }
+    }
+
+    #[test]
+    fn picture_is_raw_bgra_or_jpeg_at_the_streamed_size() {
+        let native = (8u16, 4u16);
+        let src: Vec<u8> = (0..8 * 4 * 4).map(|i| (i * 7) as u8).collect();
+        let mut scaled = Vec::new();
+
+        let (data, c) = picture(&src, native, native, &mut scaled, 70, true).unwrap();
+        assert_eq!(c, RAW_BGRA);
+        assert_eq!(data, src, "raw at native size is the packed picture");
+
+        let (data, c) = picture(&src, native, (4, 2), &mut scaled, 70, true).unwrap();
+        assert_eq!(c, RAW_BGRA);
+        assert_eq!(data.len(), 4 * 2 * 4, "raw is scaled to the streamed size");
+
+        let (data, c) = picture(&src, native, (4, 2), &mut scaled, 70, false).unwrap();
+        assert_eq!(c, codec::JPEG);
+        assert!(super::super::mjpeg::looks_like_jpeg(&data));
+        assert_eq!(super::super::mjpeg::jpeg_dimensions(&data), Some((4, 2)));
+    }
+
+    #[test]
+    fn raw_mode_hands_out_packed_bgra() {
+        let Some(mut cap) = open_or_skip(0) else {
+            return;
+        };
+        cap.set_wait_ms(200);
+        cap.set_raw(true);
+        match cap.next_frame() {
+            Ok(frame) => {
+                let (w, h) = cap.size();
+                assert_eq!((frame.width, frame.height), (w, h));
+                assert_eq!(frame.codec, RAW_BGRA);
+                assert_eq!(frame.data.len(), usize::from(w) * usize::from(h) * 4);
             }
             Err(e) if e.is_timeout() => eprintln!("skipping: desktop did not change in 200 ms"),
             Err(e) => panic!("capture failed: {e}"),

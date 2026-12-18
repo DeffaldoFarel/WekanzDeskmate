@@ -32,6 +32,12 @@ pub const TARGET_FPS: u8 = 30;
 /// Longest a caller should wait for the desktop to change, at 30 fps.
 pub const FRAME_WAIT_MS: u32 = 33;
 
+/// [`Frame::codec`] of a frame that holds packed BGRA pixels (`width ×
+/// height × 4` bytes, no row padding) instead of compressed data. Host-internal:
+/// such a frame goes to the H.264 encoder of the session and never onto the
+/// wire (ADR-0009). Outside the range of the protocol's codec values.
+pub const RAW_BGRA: u8 = 0xFF;
+
 /// One encoded frame, ready for `VIDEO_FRAME` fragmentation (F1-10).
 #[derive(Clone, PartialEq, Eq)]
 pub struct Frame {

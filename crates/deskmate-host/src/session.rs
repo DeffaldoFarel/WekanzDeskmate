@@ -34,14 +34,15 @@ use deskmate_core::input::{InputPipeline, InputSink};
 use deskmate_core::protocol::ENVELOPE_LEN;
 use deskmate_core::protocol::Envelope;
 use deskmate_core::protocol::envelope::FLAG_ENCRYPTED;
+use deskmate_core::protocol::msg::codec;
 use deskmate_core::protocol::msg::{
     AuthChallenge, AuthFailed, AuthOk, Bye, ConsentRequest, ConsentResponse, DisplayEntry,
     DisplayList, ErrorMsg, Message, Ping, Pong, auth_mode, caps, decision, msg_type,
 };
 use deskmate_core::transport::tcp::write_frame;
-use deskmate_core::video::{
-    KeyframeGate, QualityChange, QualityController, config_for, fragment_frame,
-};
+use deskmate_core::video::{KeyframeGate, QualityChange, QualityController, fragment_frame};
+
+use crate::video::VideoPipeline;
 
 /// Timeout for each handshake step (§4.2).
 pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -64,6 +65,10 @@ pub trait FrameSource {
     fn size(&self) -> (u16, u16);
     /// Change the JPEG quality for the following frames.
     fn set_quality(&mut self, _quality: u8) {}
+    /// Hand out packed BGRA frames (`codec = capture::RAW_BGRA`) instead of
+    /// JPEG where the source can; the session encodes them as H.264
+    /// (ADR-0009). The lock-screen helper keeps sending JPEG.
+    fn set_raw(&mut self, _raw: bool) {}
     /// Limit the streamed resolution to a longest edge in pixels (0 = native).
     fn set_max_edge(&mut self, _max_edge: u16) {}
     /// Let go of the screen; the next `next_frame` starts afresh and reports the
@@ -942,8 +947,14 @@ fn run_inner(
         deps.quality,
         deskmate_core::video::estimate_bitrate_kbps(w, h, deps.fps, deps.quality),
     );
-    let mut announced = (w, h);
-    send_video_config(out, &mut transport, deps, announced);
+    // ADR-0009: H.264 when the viewer takes it, MJPEG otherwise.
+    let mut video = VideoPipeline::new(hello.caps & caps::H264 != 0, deps.fps, deps.quality);
+    let mut raw_on = video.wants_raw();
+    deps.capture.set_raw(raw_on);
+    // What the viewer was last told: codec and size. Any change is preceded
+    // by a new VIDEO_CONFIG.
+    let mut announced = (codec::JPEG, w, h);
+    send_video_config(out, &mut transport, &video, announced);
 
     let mut input = InputPipeline::new(
         deps.input
@@ -1060,6 +1071,7 @@ fn run_inner(
                             controller.on_feedback(&fb, Instant::now())
                         {
                             deps.capture.set_quality(quality);
+                            video.set_quality(quality);
                         }
                     }
                     Ok(Message::KeyframeRequest(req)) => {
@@ -1071,6 +1083,7 @@ fn run_inner(
                         deps.capture.set_max_edge(opt.max_edge);
                         if (25..=85).contains(&opt.quality) {
                             deps.capture.set_quality(opt.quality);
+                            video.set_quality(opt.quality);
                         }
                         let (w, h) = deps.capture.size();
                         log::info!(
@@ -1079,8 +1092,8 @@ fn run_inner(
                             opt.quality
                         );
                         if (w, h) != before {
-                            announced = (w, h);
-                            send_video_config(out, &mut transport, deps, announced);
+                            announced = (announced.0, w, h);
+                            send_video_config(out, &mut transport, &video, announced);
                         }
                     }
                     Ok(Message::DisplaySelect(select)) => {
@@ -1179,34 +1192,50 @@ fn run_inner(
                 next_frame_at = Instant::now() + frame_interval;
             }
             match deps.capture.next_frame() {
-                Ok(frame) => {
-                    // A pending KEYFRAME_REQUEST is satisfied by the next frame:
-                    // MJPEG has no inter-frame prediction (F1-10).
-                    let _wants_keyframe = gate.take();
-                    // Another display, the lock screen, a new desktop resolution.
-                    if (frame.width, frame.height) != announced {
-                        announced = (frame.width, frame.height);
-                        send_video_config(out, &mut transport, deps, announced);
+                Ok(captured) => {
+                    // A pending KEYFRAME_REQUEST: the next JPEG frame is one
+                    // anyway (F1-10), the next H.264 frame is made an IDR.
+                    if gate.take() {
+                        video.request_keyframe();
                     }
-                    match fragment_frame(&frame) {
-                        Ok(fragments) => {
-                            for frag in fragments {
-                                let body = Message::VideoFrame(frag).encode_payload();
-                                match body {
-                                    Ok(body) => {
-                                        if out
-                                            .sealed(msg_type::VIDEO_FRAME, &body, &mut transport)
-                                            .is_err()
-                                        {
-                                            break;
-                                        }
-                                    }
-                                    Err(e) => log::debug!("fragment encode: {e}"),
-                                }
-                            }
-                            frames_sent += 1;
+                    let frames = video.process(captured);
+                    if raw_on && !video.wants_raw() {
+                        // The encoder failed: let the source encode JPEG.
+                        raw_on = false;
+                        deps.capture.set_raw(false);
+                    }
+                    for frame in frames {
+                        // Another codec, display, the lock screen, a new desktop
+                        // resolution.
+                        let now = (frame.codec, frame.width, frame.height);
+                        if now != announced {
+                            announced = now;
+                            send_video_config(out, &mut transport, &video, announced);
                         }
-                        Err(e) => log::debug!("fragment: {e}"),
+                        match fragment_frame(&frame) {
+                            Ok(fragments) => {
+                                for frag in fragments {
+                                    let body = Message::VideoFrame(frag).encode_payload();
+                                    match body {
+                                        Ok(body) => {
+                                            if out
+                                                .sealed(
+                                                    msg_type::VIDEO_FRAME,
+                                                    &body,
+                                                    &mut transport,
+                                                )
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        Err(e) => log::debug!("fragment encode: {e}"),
+                                    }
+                                }
+                                frames_sent += 1;
+                            }
+                            Err(e) => log::debug!("fragment: {e}"),
+                        }
                     }
                 }
                 Err(CaptureError::Timeout) => {}
@@ -1249,10 +1278,10 @@ fn run_inner(
 fn send_video_config(
     out: &mut Out,
     transport: &mut Transport,
-    deps: &SessionDeps,
-    (w, h): (u16, u16),
+    video: &VideoPipeline,
+    (codec, w, h): (u8, u16, u16),
 ) {
-    let config = config_for(w, h, deps.fps, deps.quality);
+    let config = video.config(codec, w, h);
     if let Ok(payload) = Message::VideoConfig(config).encode_payload() {
         let _ = out.sealed(msg_type::VIDEO_CONFIG, &payload, transport);
     }

@@ -2,6 +2,7 @@
 //!
 //! * [`host`] — registration, relay parking, one session at a time, Stop/Quit.
 //! * [`session`] — one viewer's whole life: Noise, SPAKE2, consent, stream, BYE.
+//! * [`video`] — the codec of each outgoing frame: H.264 or MJPEG (ADR-0009).
 //! * [`rendezvous`] — the host's `REGISTER` + heartbeat.
 //! * [`allowlist`] — optional list of viewer IDs that may connect (H-7).
 //! * [`indicator`] — the "being controlled" tray state, tooltip and icon (H-10).
@@ -22,6 +23,7 @@ pub mod prompts;
 pub mod rendezvous;
 pub mod session;
 pub mod ui;
+pub mod video;
 
 pub use allowlist::Allowlist;
 pub use capture::DxgiSource;

@@ -55,6 +55,9 @@ struct TestCapture {
     chosen: Option<String>,
     /// Shared with the test: true while the PC is locked.
     locked: Arc<AtomicBool>,
+    /// The session asked for packed BGRA (ADR-0009); the "lock screen"
+    /// stays JPEG like the real helper.
+    raw: bool,
 }
 
 impl TestCapture {
@@ -76,6 +79,7 @@ impl TestCapture {
             monitors: Arc::default(),
             chosen: None,
             locked: Arc::default(),
+            raw: false,
         }
     }
 }
@@ -83,6 +87,25 @@ impl TestCapture {
 impl FrameSource for TestCapture {
     fn next_frame(&mut self) -> Result<Frame, CaptureError> {
         self.seq += 1;
+        if self.raw && !self.locked.load(Ordering::SeqCst) {
+            // A gradient that moves a little every frame.
+            let (w, h) = (usize::from(self.size.0), usize::from(self.size.1));
+            let shift = self.seq as usize;
+            let mut data = vec![0u8; w * h * 4];
+            for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % w, i / w);
+                px.copy_from_slice(&[(x + shift) as u8, (y * 2) as u8, (x ^ y) as u8, 255]);
+            }
+            return Ok(Frame {
+                data,
+                width: self.size.0,
+                height: self.size.1,
+                ts_us: u64::from(self.seq) * 100_000,
+                codec: deskmate_core::capture::RAW_BGRA,
+                keyframe: true,
+                frame_seq: self.seq,
+            });
+        }
         Ok(Frame {
             data: self.data.clone(),
             width: self.size.0,
@@ -100,6 +123,10 @@ impl FrameSource for TestCapture {
 
     fn set_quality(&mut self, quality: u8) {
         self.quality = quality;
+    }
+
+    fn set_raw(&mut self, raw: bool) {
+        self.raw = raw;
     }
 
     fn set_max_edge(&mut self, max_edge: u16) {
@@ -1612,4 +1639,168 @@ fn an_accepted_session_is_logged_under_the_proven_id_not_the_hello_claim() {
         }
         other => panic!("expected Accepted, got {other:?}"),
     }
+}
+
+// ---------------------------------------------------------------------------
+// H.264 (ADR-0009)
+// ---------------------------------------------------------------------------
+
+/// What the viewer saw of the video, in order.
+#[derive(Debug)]
+enum VideoEvent {
+    Config(u8),
+    Frame(AssembledFrame),
+}
+
+fn video_events(viewer: &mut Viewer, ms: u64) -> Vec<VideoEvent> {
+    let mut reasm = Reassembler::new();
+    let mut events = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < deadline {
+        match viewer.recv_message() {
+            Some(Message::VideoConfig(cfg)) => events.push(VideoEvent::Config(cfg.codec)),
+            Some(Message::VideoFrame(frag)) => {
+                if let Some(done) = reasm.push(&frag, Instant::now()) {
+                    events.push(VideoEvent::Frame(done));
+                }
+            }
+            Some(_) => {}
+            None => break,
+        }
+    }
+    events
+}
+
+/// Every frame's codec was announced by the VIDEO_CONFIG before it;
+/// `announced` is what earlier events left. Returns what these leave.
+fn assert_codecs_announced(events: &[VideoEvent], mut announced: Option<u8>) -> Option<u8> {
+    for event in events {
+        match event {
+            VideoEvent::Config(codec) => announced = Some(*codec),
+            VideoEvent::Frame(f) => assert_eq!(
+                Some(f.meta.codec),
+                announced,
+                "frame {} not announced",
+                f.meta.frame_seq
+            ),
+        }
+    }
+    announced
+}
+
+fn frames(events: &[VideoEvent]) -> Vec<&AssembledFrame> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            VideoEvent::Frame(f) => Some(f),
+            VideoEvent::Config(_) => None,
+        })
+        .collect()
+}
+
+/// Whether this machine can encode H.264 at the test capture size.
+fn h264_available() -> bool {
+    #[cfg(windows)]
+    {
+        use deskmate_core::video::h264::{EncoderConfig, H264Encoder};
+        H264Encoder::new(EncoderConfig::new(64, 48, 10)).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[test]
+fn a_viewer_with_the_h264_cap_gets_h264_and_mjpeg_on_the_lock_screen() {
+    use deskmate_core::protocol::msg::codec;
+    use deskmate_core::video::h264;
+
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let spec = plain_spec(Arc::clone(&host_identity), Some(PASSWORD));
+    let locked = Arc::clone(&spec.locked);
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.caps |= caps::H264;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    let unlocked = video_events(&mut viewer, 1200);
+    let announced = assert_codecs_announced(&unlocked, None);
+    let got = frames(&unlocked);
+    assert!(got.len() >= 5, "only {} frames", got.len());
+    if !h264_available() {
+        // ADR-0009: no encoder on this machine → MJPEG, never nothing.
+        eprintln!("no H.264 encoder here: checking the MJPEG fallback only");
+        assert!(got.iter().all(|f| f.meta.codec == codec::JPEG));
+        viewer.send_bye(0, "done");
+        host.outcome();
+        return;
+    }
+    assert!(
+        got.iter().all(|f| f.meta.codec == codec::H264),
+        "codecs: {:?}",
+        got.iter().map(|f| f.meta.codec).collect::<Vec<_>>()
+    );
+    assert!(got[0].meta.keyframe, "the stream starts with an IDR");
+    assert!(h264::is_idr(&got[0].data));
+    assert!(h264::has_parameter_sets(&got[0].data));
+
+    // Locked: the lock screen is JPEG, announced first.
+    locked.store(true, Ordering::SeqCst);
+    let on_lock = video_events(&mut viewer, 600);
+    let announced = assert_codecs_announced(&on_lock, announced);
+    assert!(
+        frames(&on_lock).iter().any(|f| f.meta.codec == codec::JPEG),
+        "no JPEG frame while locked"
+    );
+
+    // Unlocked: H.264 again, resuming with an IDR.
+    locked.store(false, Ordering::SeqCst);
+    let after = video_events(&mut viewer, 800);
+    assert_codecs_announced(&after, announced);
+    let resumed = frames(&after)
+        .into_iter()
+        .find(|f| f.meta.codec == codec::H264)
+        .expect("H.264 resumes after the unlock");
+    assert!(
+        resumed.meta.keyframe,
+        "the first H.264 frame after JPEG is an IDR"
+    );
+    assert!(h264::is_idr(&resumed.data));
+
+    viewer.send_bye(0, "done");
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
+}
+
+#[test]
+fn a_viewer_without_the_h264_cap_gets_mjpeg_only() {
+    use deskmate_core::protocol::msg::codec;
+
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let host = start_host_with(plain_spec(Arc::clone(&host_identity), Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    assert_eq!(viewer.caps & caps::H264, 0);
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    let events = video_events(&mut viewer, 800);
+    assert_codecs_announced(&events, None);
+    let got = frames(&events);
+    assert!(got.len() >= 3, "only {} frames", got.len());
+    assert!(got.iter().all(|f| f.meta.codec == codec::JPEG));
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, VideoEvent::Config(c) if *c != codec::JPEG))
+    );
+
+    viewer.send_bye(0, "done");
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
 }
