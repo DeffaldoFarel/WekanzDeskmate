@@ -391,6 +391,18 @@ mod win_ui {
         PCWSTR(buf.as_ptr())
     }
 
+    /// The embedded app icon (resource id 1, `assets/icon.ico` — the DM logo).
+    /// Falls back to the stock application icon if the resource is missing
+    /// (e.g. a build where `rc.exe` did not run).
+    fn app_icon(instance: HINSTANCE) -> HICON {
+        // SAFETY: `MAKEINTRESOURCE(1)` is the icon id in the embedded .res;
+        // `LoadIconW` returns a shared handle owned by the system.
+        unsafe {
+            LoadIconW(Some(instance), windows::core::PCWSTR(1 as *const u16))
+                .unwrap_or_else(|_| LoadIconW(None, IDI_APPLICATION).unwrap_or_default())
+        }
+    }
+
     fn fonts_dir() -> Option<PathBuf> {
         let base = std::env::var_os("APPDATA")?;
         Some(
@@ -1800,7 +1812,7 @@ mod win_ui {
                 style: WNDCLASS_STYLES(0),
                 lpfnWndProc: Some(main_wndproc),
                 hInstance: instance,
-                hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+                hIcon: app_icon(instance),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH(std::ptr::null_mut()),
                 lpszClassName: pcwstr(&class_name),
@@ -3118,7 +3130,7 @@ mod win_ui {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(consent_wndproc),
                 hInstance: instance,
-                hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+                hIcon: app_icon(instance),
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH(std::ptr::null_mut()),
                 lpszClassName: pcwstr(&class_name),
