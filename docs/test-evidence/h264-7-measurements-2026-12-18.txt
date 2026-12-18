@@ -1,0 +1,77 @@
+H264-7 — Pengukuran H.264 vs MJPEG: CPU host, bitrate, fps, latensi (2026-12-18)
+================================================================================
+
+Setup
+- Host: deskmate-host (release, HEAD 6c46582 + perubahan H264-6 yang belum di-commit; jalur host
+  tidak berubah sejak H264-4) --headless di PC pengembangan, identitas & password uji terpisah
+  (APPDATA di folder scratch; password acak, tidak dicatat). Layar utama 2560x1440,
+  GPU NVIDIA RTX 5060 Ti, CPU 28 thread logis.
+- Gerakan di layar: jendela ffplay testsrc2 1280x720 @ 30 fps, sisanya desktop diam.
+- Viewer: deskmate-viewer (release) di PC yang sama, setiap run --duration 30.
+- Jalur:
+  * VPS   : 43.129.52.52 (rendezvous 21116, relay 21117), relay TCP lewat internet.
+  * lokal : deskmate-server di 127.0.0.1 dengan seed uji sekali pakai (kunci server tetap dipin,
+            X-7), relay TCP lewat loopback. Ini batas atas untuk jalur tanpa internet.
+  * P2P   : TIDAK BISA DIUKUR. Host hanya parkir di relay (host.rs: "registration, relay
+            parking"; tidak ada jalur punch di sisi host), dan aplikasi mobile memakai
+            force_relay. Relay lokal dipakai sebagai pendekatan "jalur langsung".
+- CPU host = selisih TotalProcessorTime proses deskmate-host selama run / waktu run
+  (100% = satu core penuh). Host parkir tanpa viewer: 0.02 s CPU per 30 s.
+- "latensi p95" = RTT PING/PONG di koneksi sesi yang sama (bukan glass-to-glass), jadi ikut
+  naik bila pesan PING antre di belakang video.
+- Semua file .h264 yang ditulis (--h264) ter-decode ffmpeg tanpa satu error pun.
+
+Hasil end-to-end (30 s per run)
+-------------------------------
+run                      ukuran     codec  fps   bitrate      latensi p95  CPU host
+VPS   H.264 max 1920     1920x1080  H.264  29.8   2 327 kbit/s   47 ms     56.7 %
+VPS   H.264 max 1280     1280x720   H.264  29.8   2 195 kbit/s   34 ms     30.1 %
+VPS   H.264 asli         2560x1440  H.264  29.9   1 930 kbit/s   64 ms     32.9 %
+VPS   MJPEG max 1920     1920x1080  JPEG   29.7  27 392 kbit/s 1131 ms     72.0 %
+lokal H.264 max 1920     1920x1080  H.264  29.9   3 032 kbit/s   27 ms     54.9 %
+lokal H.264 max 1280     1280x720   H.264  29.9   2 314 kbit/s   20 ms     35.2 %
+lokal MJPEG max 1920     1920x1080  JPEG   29.6  49 364 kbit/s   31 ms     74.9 %
+
+Catatan run:
+- Semua run: 0 fragmen hilang, 0 KEYFRAME_REQUEST, 0 frame ditahan menunggu IDR.
+- MJPEG lewat VPS: QualityController menurunkan kualitas (27 vs 49 Mbit/s di lokal) dan RTT
+  tetap naik ke 1,1 s — uplink ke VPS jenuh. H.264 di jalur yang sama: 2,3 Mbit/s, RTT 47 ms.
+- Run VPS mencetak VIDEO_CONFIG pertama 2560x1440: frame pertama keluar sebelum VIDEO_OPTIONS
+  tiba di host (RTT lebih panjang). Run lokal langsung 1920x1080 / 1280x720.
+- fps: semua run 29,6–29,9. Batas 24 fps yang terlihat di H264-5 TIDAK terulang dengan setup
+  ini (H.264 maupun MJPEG, VPS maupun lokal). Penyebab di H264-5 tidak ditemukan; dugaan:
+  isi layar saat itu (browser) tidak berubah 30 kali per detik di semua area.
+
+Rincian biaya CPU per frame (benchmark)
+---------------------------------------
+cargo test -p deskmate-core --release --lib -- --ignored --nocapture encoder_cost
+(tes #[ignore] baru di video/h264/mf.rs; 1920x1080, 640x360 area berubah tiap frame, 300 frame)
+
+  scale 2560x1440 -> 1920x1080 (CPU) cpu  11.61 ms/frame  wall  11.81 ms/frame  out 8294400 B/frame  (1990656 kbit/s at 30 fps)
+  scale 2560x1440 -> 1280x720 (CPU)  cpu   5.10 ms/frame  wall   5.29 ms/frame  out 3686400 B/frame  (884736 kbit/s at 30 fps)
+  BGRA -> NV12 (CPU) only            cpu   2.34 ms/frame  wall   2.30 ms/frame  out 3110400 B/frame  (746496 kbit/s at 30 fps)
+  H.264 hw (NVIDIA H.264 Encoder MFT) cpu   3.02 ms/frame  wall   4.99 ms/frame  out   8838 B/frame  (2121 kbit/s at 30 fps)
+    0 of 300 access units came out one call late (held by the encoder)
+  H.264 sw (H264 Encoder MFT)        cpu   7.86 ms/frame  wall   3.96 ms/frame  out   8079 B/frame  (1939 kbit/s at 30 fps)
+    0 of 300 access units came out one call late (held by the encoder)
+  JPEG q70 (jpeg-encoder)            cpu   8.75 ms/frame  wall   8.80 ms/frame  out 120469 B/frame  (28913 kbit/s at 30 fps)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 346 filtered out; finished in 11.58s
+
+Kesimpulan
+----------
+1. Biaya CPU host terbesar adalah pengecilan gambar di CPU (scale_bgra, bilinear): 11,6 ms per
+   frame untuk 2560x1440 -> 1920x1080 (~35% satu core pada 30 fps), 5,1 ms ke 1280x720.
+   Itu sebabnya "max 1920" (56,7%) lebih berat daripada mengirim ukuran asli (32,9%).
+2. Encoder hardware NVENC sendiri murah: ~0,7 ms CPU per frame di luar konversi BGRA->NV12
+   (2,3 ms, juga di CPU). Encoder software Windows: 7,9–10,9 ms CPU per frame (multi-thread),
+   kira-kira 3x lebih mahal dari jalur hardware — tetap lebih murah daripada JPEG (8,8 ms) dan
+   ~15x lebih hemat bandwidth.
+3. Encoder hardware tidak menahan frame: 0 dari 300 access unit keluar terlambat (dugaan di
+   catatan H264-4 tidak terbukti di NVENC ini).
+4. Jalur VPS menambah ~15–20 ms RTT p95 dibanding relay lokal untuk H.264. MJPEG tidak layak
+   lewat VPS (RTT 1,1 s).
+5. Kandidat optimasi berdasarkan angka ini, urut dampak:
+   a. Scale + BGRA->NV12 di GPU (Video Processor MFT / D3D11 VideoProcessor), kirim tekstur ke
+      NVENC tanpa salin ke CPU: menghapus ~14 ms CPU per frame di 1080p.
+   b. P2P (punch) di host + aplikasi: menghapus hop VPS (~15–20 ms RTT) dan beban relay.
+   Keduanya mengubah arsitektur -> perlu persetujuan pemilik / ADR.

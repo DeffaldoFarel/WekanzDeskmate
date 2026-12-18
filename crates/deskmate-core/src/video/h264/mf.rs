@@ -1021,4 +1021,124 @@ mod tests {
             Err(EncodeError::Failed(_))
         ));
     }
+    /// CPU time this process has used so far (user + kernel), in µs.
+    fn process_cpu_us() -> u64 {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let (mut c, mut e, mut k, mut u) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
+        // SAFETY: the pseudo handle of the current process needs no closing,
+        // and all four out-pointers are valid FILETIMEs on this stack.
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) }
+            .expect("GetProcessTimes");
+        let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32 | u64::from(f.dwLowDateTime)) / 10;
+        t(k) + t(u)
+    }
+
+    /// H264-7 measurement, run by hand:
+    /// `cargo test -p deskmate-core --release -- --ignored --nocapture encoder_cost`.
+    /// 1920×1080 desktop-like pictures where a 640×360 region changes every
+    /// frame (a video window on a still desktop), 300 frames at 30 fps.
+    /// Prints CPU and wall time per frame for: the CPU downscale from a
+    /// 2560×1440 desktop, BGRA → NV12 alone, each
+    /// encoder (conversion included), and JPEG q70 for comparison.
+    #[test]
+    #[ignore = "measurement, not a check"]
+    fn encoder_cost() {
+        const BW: usize = 1920;
+        const BH: usize = 1080;
+        const N: u32 = 300;
+        let mut base = vec![0u8; BW * BH * 4];
+        for y in 0..BH {
+            for x in 0..BW {
+                let i = (y * BW + x) * 4;
+                let g = 200 - ((x + y) / 40) as u8 % 40;
+                base[i..i + 4].copy_from_slice(&[g, g, g.saturating_add(10), 255]);
+            }
+        }
+        // 30 distinct pictures, reused in a loop (generation is not measured).
+        let pictures: Vec<Vec<u8>> = (0..30u32)
+            .map(|n| {
+                let mut px = base.clone();
+                for y in 200..560 {
+                    for x in 300..940 {
+                        let i = (y * BW + x) * 4;
+                        let v = ((x as u32 * 3 + y as u32 * 5 + n * 11) % 256) as u8;
+                        px[i..i + 4].copy_from_slice(&[v, v.wrapping_mul(3), 255 - v, 255]);
+                    }
+                }
+                px
+            })
+            .collect();
+
+        let measure = |label: &str, f: &mut dyn FnMut(u32) -> usize| {
+            let (cpu0, wall0) = (process_cpu_us(), std::time::Instant::now());
+            let mut bytes = 0usize;
+            for n in 0..N {
+                bytes += f(n);
+            }
+            let cpu = process_cpu_us() - cpu0;
+            let wall = wall0.elapsed().as_micros() as u64;
+            eprintln!(
+                "{label:<34} cpu {:>6.2} ms/frame  wall {:>6.2} ms/frame  out {:>6} B/frame  ({:.0} kbit/s at 30 fps)",
+                cpu as f64 / f64::from(N) / 1000.0,
+                wall as f64 / f64::from(N) / 1000.0,
+                bytes / N as usize,
+                bytes as f64 * 8.0 / f64::from(N) * 30.0 / 1000.0
+            );
+        };
+
+        // CPU downscale of the captured desktop (2560×1440) to the stream size.
+        let big = vec![128u8; 2560 * 1440 * 4];
+        let mut scaled = Vec::new();
+        for (dw, dh) in [(1920u16, 1080u16), (1280, 720)] {
+            measure(&format!("scale 2560x1440 -> {dw}x{dh} (CPU)"), &mut |_| {
+                crate::capture::mjpeg::scale_bgra(&big, 2560, 1440, dw, dh, &mut scaled);
+                scaled.len()
+            });
+        }
+        let mut nv12 = Vec::new();
+        measure("BGRA -> NV12 (CPU) only", &mut |n| {
+            bgra_to_nv12(&pictures[n as usize % 30], BW, BH, BW * 4, &mut nv12);
+            nv12.len()
+        });
+        for allow_hardware in [true, false] {
+            let cfg = EncoderConfig {
+                gop_frames: 120,
+                allow_hardware,
+                ..EncoderConfig::new(BW as u32, BH as u32, 30)
+            };
+            let Ok(mut enc) = H264Encoder::new(cfg) else {
+                eprintln!("skipped: no encoder (hardware allowed: {allow_hardware})");
+                continue;
+            };
+            let label = format!(
+                "H.264 {} ({})",
+                if enc.is_hardware() { "hw" } else { "sw" },
+                enc.name()
+            );
+            let mut late = 0u32;
+            measure(&label, &mut |n| {
+                let out = enc
+                    .encode(&pictures[n as usize % 30], BW * 4, u64::from(n) * 33_333)
+                    .unwrap();
+                // An access unit for an earlier picture: the encoder held one.
+                late += out
+                    .iter()
+                    .filter(|f| f.ts_us != u64::from(n) * 33_333)
+                    .count() as u32;
+                out.iter().map(|f| f.data.len()).sum()
+            });
+            eprintln!("  {late} of {N} access units came out one call late (held by the encoder)");
+        }
+        measure("JPEG q70 (jpeg-encoder)", &mut |n| {
+            crate::capture::mjpeg::encode_bgra(&pictures[n as usize % 30], BW as u16, BH as u16, 70)
+                .unwrap()
+                .len()
+        });
+    }
 }
