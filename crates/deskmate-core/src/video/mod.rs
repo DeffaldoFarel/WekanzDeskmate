@@ -16,6 +16,7 @@
 
 pub mod feedback;
 pub mod frag;
+pub mod h264;
 
 use crate::capture::Frame;
 use crate::protocol::msg::{KeyframeRequest, VideoConfig, codec};
