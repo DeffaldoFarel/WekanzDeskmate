@@ -5,10 +5,12 @@
 //! ```
 //!
 //! LOOKUP → (relay) → handshake → frames: prints `fps`, `latensi p95`, `bytes`
-//! every second, writes the newest frame to `frame.jpg`, and ends with `BYE`
+//! every second, writes the newest frame to `frame.jpg` (and with `--h264
+//! <file>` the H.264 stream as raw Annex-B, ADR-0009), and ends with `BYE`
 //! when Ctrl-C is pressed (or after `--frames N` / `--duration S`).
 
 use std::collections::VecDeque;
+use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant};
 use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::protocol::msg::{DisplayEntry, codec};
 use deskmate_core::transport::{ConnectConfig, Link, PunchConfig, connect};
-use deskmate_viewer::{VERSION, ViewerError, ViewerSession};
+use deskmate_viewer::{CLIENT_CAPS, CLIENT_CAPS_H264, VERSION, ViewerError, ViewerSession};
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
@@ -53,6 +55,12 @@ OPTIONS:\n\
   --click <x> <y>          move the mouse to pixel (x, y) of that display and\n\
                            left-click once\n\
   --out <path>             where to write the newest frame (default frame.jpg)\n\
+  --max-edge <n>           ask the host to scale the picture to this longest\n\
+                           edge in pixels (e.g. 1920 for 1080p; VIDEO_OPTIONS)\n\
+  --h264 <path>            ask the host for H.264 (ADR-0009) and write the\n\
+                           stream to this file as raw Annex-B (plays with\n\
+                           `ffplay -f h264 <path>`); JPEG frames (lock\n\
+                           screen, fallback) still go to --out\n\
   --save-every <n>         write the frame every n-th frame (default 15; 1 = all)\n\
   --frames <n>             stop after n assembled frames\n\
   --duration <secs>        stop after this many seconds\n\
@@ -71,6 +79,8 @@ struct Options {
     relay: SocketAddr,
     server_pubkey: [u8; 32],
     out: PathBuf,
+    h264: Option<PathBuf>,
+    max_edge: Option<u16>,
     save_every: u64,
     max_frames: Option<u64>,
     max_duration: Option<Duration>,
@@ -122,6 +132,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut host_id: Option<[u8; 9]> = None;
     let mut password: Option<String> = std::env::var("DESKMATE_PASSWORD").ok();
     let mut out = PathBuf::from("frame.jpg");
+    let mut h264: Option<PathBuf> = None;
+    let mut max_edge: Option<u16> = None;
     let mut save_every = 15u64;
     let mut max_frames = None;
     let mut max_duration = None;
@@ -158,6 +170,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--out" => {
                 out = PathBuf::from(next(i, "--out")?);
+                i += 2;
+            }
+            "--h264" => {
+                h264 = Some(PathBuf::from(next(i, "--h264")?));
+                i += 2;
+            }
+            "--max-edge" => {
+                let n: u16 = next(i, "--max-edge")?
+                    .parse()
+                    .map_err(|_| "bad --max-edge".to_owned())?;
+                max_edge = Some(n);
                 i += 2;
             }
             "--save-every" => {
@@ -228,6 +251,8 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         relay: parse_addr(&relay)?,
         server_pubkey: server.server_pubkey,
         out,
+        h264,
+        max_edge,
         save_every: save_every.max(1),
         max_frames,
         max_duration,
@@ -360,13 +385,19 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     println!("jalur     : {path_label}");
 
-    let mut session = match ViewerSession::open(
+    let caps = if options.h264.is_some() {
+        CLIENT_CAPS_H264
+    } else {
+        CLIENT_CAPS
+    };
+    let mut session = match ViewerSession::open_with_caps(
         stream,
         &identity,
         options.host_id,
         &options.password,
         Some(host_pubkey),
         VERSION,
+        caps,
     ) {
         Ok(s) => s,
         Err(e) => {
@@ -380,6 +411,14 @@ fn run(args: &[String]) -> Result<(), String> {
         session.display().1
     );
 
+    if let Some(edge) = options.max_edge {
+        // Quality 0 = leave it to the host.
+        if let Err(e) = session.set_video_options(edge, 0) {
+            eprintln!("deskmate-viewer: failed to send video options: {e}");
+            std::process::exit(e.exit_code());
+        }
+        println!("video     : max edge {edge} px diminta");
+    }
     let mut shown = session.display();
     if let Some(choice) = options.display {
         match select_display(&mut session, choice) {
@@ -443,6 +482,15 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut saved_once = false;
     let mut last_written_bytes = 0usize;
     let save_every = options.save_every;
+    // Raw Annex-B: the access units back to back (ADR-0009).
+    let mut h264_out = match &options.h264 {
+        Some(path) => Some(std::io::BufWriter::new(
+            std::fs::File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?,
+        )),
+        None => None,
+    };
+    let mut h264_bytes = 0u64;
+    let mut window_bytes = 0u64;
 
     loop {
         if interrupted.load(Ordering::SeqCst) {
@@ -473,6 +521,14 @@ fn run(args: &[String]) -> Result<(), String> {
                 frame_times.pop_front();
             }
             frame_times.push_back(now);
+            window_bytes += frame.data.len() as u64;
+            if frame.meta.codec == codec::H264
+                && let Some(file) = h264_out.as_mut()
+            {
+                file.write_all(&frame.data)
+                    .map_err(|e| format!("write the H.264 stream: {e}"))?;
+                h264_bytes += frame.data.len() as u64;
+            }
             let save_now = frame.meta.codec == codec::JPEG
                 && (!saved_once || frames_in_window.is_multiple_of(save_every) || save_every == 1);
             if save_now && (frame.data.len() != last_written_bytes || !saved_once) {
@@ -512,14 +568,16 @@ fn run(args: &[String]) -> Result<(), String> {
                 .map(|v| format!("{v:.1}"))
                 .unwrap_or_else(|| "-".to_owned());
             let stats = session.stats();
-            let kbps = (stats.bytes as f64 * 8.0)
-                / (now.duration_since(started).as_secs_f64().max(0.001) * 1000.0);
+            // Bitrate of this one-second window (the average is in the summary).
+            let kbps = (window_bytes as f64 * 8.0) / (elapsed * 1000.0);
+            let codec_now = session.video_config().map_or(0xFF, |c| c.codec);
             println!(
-                "t={:.0}s fps={fps:.1} latensi p95={p95} ms last={last} ms bitrate={kbps:.0} kbit/s frame={} bytes={}",
+                "t={:.0}s fps={fps:.1} latensi p95={p95} ms last={last} ms bitrate={kbps:.0} kbit/s codec={codec_now} frame={} bytes={}",
                 now.duration_since(started).as_secs_f64(),
                 stats.frames,
                 stats.bytes
             );
+            window_bytes = 0;
             frames_in_window = 0;
             window_start = now;
             last_printed = now;
@@ -539,6 +597,10 @@ fn run(args: &[String]) -> Result<(), String> {
         eprintln!("deskmate-viewer: failed to send BYE: {e}");
     }
 
+    if let Some(mut file) = h264_out.take() {
+        file.flush()
+            .map_err(|e| format!("write the H.264 stream: {e}"))?;
+    }
     let stats = session.stats();
     let total = started.elapsed().as_secs_f64().max(0.001);
     let fps = stats.frames as f64 / total;
@@ -563,7 +625,20 @@ fn run(args: &[String]) -> Result<(), String> {
             0.0
         }
     );
+    println!(
+        "bitrate   : {:.0} kbit/s rata-rata",
+        stats.bytes as f64 * 8.0 / (total * 1000.0)
+    );
     println!("fps rata  : {fps:.1}");
+    let gate = session.gate_stats();
+    println!(
+        "codec     : {} H.264 ({} IDR), {} JPEG; {} KEYFRAME_REQUEST, {} frame ditahan menunggu IDR",
+        stats.h264_frames,
+        stats.h264_keyframes,
+        stats.jpeg_frames,
+        stats.keyframe_requests,
+        gate.dropped_waiting_idr
+    );
     println!("latensi p95: {p95}");
     println!(
         "fragments : {} received, {} dropped",
@@ -573,6 +648,9 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("frame     : {}", options.out.display());
     } else {
         println!("frame     : (no frame was saved)");
+    }
+    if let Some(path) = &options.h264 {
+        println!("h264      : {} ({h264_bytes} byte)", path.display());
     }
     Ok(())
 }

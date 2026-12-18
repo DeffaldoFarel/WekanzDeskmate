@@ -1,0 +1,124 @@
+H264-5 — H.264 lewat VPS asli vs MJPEG (2026-12-18)
+====================================================
+
+Setup
+- Host: deskmate-host (release, commit H264-4 + H264-5) --headless di PC pengembangan,
+  identitas & password uji terpisah (APPDATA di folder scratch; password acak, tidak dicatat).
+  Layar utama 2560x1440, GPU NVIDIA RTX 5060 Ti.
+- Server: VPS 43.129.52.52 (rendezvous 21116, relay 21117), jalur relay (TCP).
+- Viewer: deskmate-viewer (release) di PC yang sama, lewat VPS. --max-edge 1920 -> 1920x1080.
+- Gerakan di layar: jendela ffplay testsrc2 1280x720 @ 30 fps (bergerak terus), sisanya browser diam.
+- Dua run berurutan, setelan sama, masing-masing --duration 30.
+
+Run 1: H.264
+  deskmate-viewer --connect 455522582 --h264 run.h264 --max-edge 1920 --duration 30
+----------------------------------------------------------------------
+deskmate-viewer 1.0.0
+viewer ID : 529040412
+host ID   : 455522582
+rendezvous: 43.129.52.52:21116   relay: 43.129.52.52:21117
+jalur     : relay
+session   : open — host 2560×1440 px
+video     : max edge 1920 px diminta
+video     : 2560×1440 codec=0 fps_target=30 (pertama kali frame tiba setelah 240 ms)
+t=1s fps=16.6 latensi p95=372.0 ms last=372.0 ms bitrate=1264 kbit/s codec=0 frame=17 bytes=161835
+t=2s fps=24.6 latensi p95=372.0 ms last=35.0 ms bitrate=1784 kbit/s codec=0 frame=42 bytes=388565
+t=3s fps=24.1 latensi p95=372.0 ms last=28.0 ms bitrate=3073 kbit/s codec=0 frame=67 bytes=786562
+t=4s fps=24.8 latensi p95=372.0 ms last=65.0 ms bitrate=4324 kbit/s codec=0 frame=93 bytes=1354351
+t=5s fps=25.0 latensi p95=372.0 ms last=28.0 ms bitrate=4267 kbit/s codec=0 frame=119 bytes=1909811
+t=6s fps=24.5 latensi p95=372.0 ms last=49.0 ms bitrate=2156 kbit/s codec=0 frame=144 bytes=2185358
+t=7s fps=25.4 latensi p95=372.0 ms last=27.0 ms bitrate=1549 kbit/s codec=0 frame=170 bytes=2383208
+t=8s fps=24.6 latensi p95=372.0 ms last=87.0 ms bitrate=3306 kbit/s codec=0 frame=195 bytes=2803175
+t=9s fps=23.3 latensi p95=372.0 ms last=33.0 ms bitrate=3336 kbit/s codec=0 frame=219 bytes=3232033
+t=10s fps=24.8 latensi p95=372.0 ms last=41.0 ms bitrate=3677 kbit/s codec=0 frame=245 bytes=3713015
+t=11s fps=26.2 latensi p95=372.0 ms last=28.0 ms bitrate=1494 kbit/s codec=0 frame=272 bytes=3905744
+t=12s fps=23.8 latensi p95=372.0 ms last=37.0 ms bitrate=1427 kbit/s codec=0 frame=296 bytes=4085304
+t=13s fps=24.1 latensi p95=372.0 ms last=63.0 ms bitrate=1482 kbit/s codec=0 frame=321 bytes=4277754
+t=14s fps=23.9 latensi p95=372.0 ms last=51.0 ms bitrate=2258 kbit/s codec=0 frame=346 bytes=4572975
+t=15s fps=25.9 latensi p95=372.0 ms last=35.0 ms bitrate=3362 kbit/s codec=0 frame=372 bytes=4994531
+t=16s fps=23.3 latensi p95=372.0 ms last=70.0 ms bitrate=1615 kbit/s codec=0 frame=396 bytes=5202728
+t=17s fps=24.6 latensi p95=372.0 ms last=45.0 ms bitrate=2497 kbit/s codec=0 frame=421 bytes=5519862
+t=18s fps=21.5 latensi p95=372.0 ms last=45.0 ms bitrate=3295 kbit/s codec=0 frame=443 bytes=5940890
+t=20s fps=25.6 latensi p95=372.0 ms last=41.0 ms bitrate=3650 kbit/s codec=0 frame=469 bytes=6404379
+t=21s fps=24.0 latensi p95=87.0 ms last=27.0 ms bitrate=2829 kbit/s codec=0 frame=494 bytes=6772285
+t=22s fps=23.3 latensi p95=87.0 ms last=67.0 ms bitrate=1364 kbit/s codec=0 frame=518 bytes=6948226
+t=23s fps=25.2 latensi p95=87.0 ms last=54.0 ms bitrate=1470 kbit/s codec=0 frame=544 bytes=7137580
+t=24s fps=24.6 latensi p95=87.0 ms last=35.0 ms bitrate=1956 kbit/s codec=0 frame=569 bytes=7386274
+t=25s fps=23.0 latensi p95=87.0 ms last=35.0 ms bitrate=3333 kbit/s codec=0 frame=593 bytes=7820606
+t=26s fps=25.0 latensi p95=87.0 ms last=37.0 ms bitrate=2572 kbit/s codec=0 frame=619 bytes=8155581
+t=27s fps=22.9 latensi p95=87.0 ms last=67.0 ms bitrate=1619 kbit/s codec=0 frame=643 bytes=8367275
+t=28s fps=23.7 latensi p95=87.0 ms last=27.0 ms bitrate=1596 kbit/s codec=0 frame=667 bytes=8568912
+t=29s fps=24.0 latensi p95=87.0 ms last=39.0 ms bitrate=3101 kbit/s codec=0 frame=692 bytes=8972847
+t=30s fps=25.0 latensi p95=87.0 ms last=28.0 ms bitrate=3806 kbit/s codec=0 frame=718 bytes=9467821
+--- ringkasan ---
+durasi    : 30.0 s
+frame     : 722 (9587377 byte, 13.0 KiB rata-rata)
+bitrate   : 2554 kbit/s rata-rata
+fps rata  : 24.0
+codec     : 722 H.264 (8 IDR), 0 JPEG; 0 KEYFRAME_REQUEST, 0 frame ditahan menunggu IDR
+latensi p95: 87.0 ms
+fragments : 8789 received, 0 dropped
+frame     : (no frame was saved)
+h264      : <scratch>\run.h264 (9587377 byte)
+
+Log host (run 1):
+h264: using hardware encoder "NVIDIA H.264 Encoder MFT" for 2560x1440 @ 30 fps, 2000 kbps
+viewer 529040412 set video options: max_edge=1920 quality=0 -> 1920x1080
+h264: using hardware encoder "NVIDIA H.264 Encoder MFT" for 1920x1080 @ 30 fps, 2000 kbps
+session with 529040412 ended: ViewerBye(0) after 723 frames
+viewer 529040412 set video options: max_edge=1920 quality=0 -> 1920x1080
+
+Pemeriksaan file run.h264 (ffmpeg 9.0.2):
+  ffmpeg -v error -f h264 -i run.h264 -f null -   -> tanpa output (0 error decode)
+  ffprobe -f h264 -count_frames run.h264:
+    codec_name=h264
+    profile=Constrained Baseline
+    width=1920
+    height=1080
+    nb_read_frames=722
+  jenis frame (jumlah, lebar, tinggi, tipe):
+        7 1920,1080,I
+      714 1920,1080,P
+        1 2560,1440,I
+  -> 1 IDR 2560x1440 sebelum VIDEO_OPTIONS tiba, 1 IDR saat ganti ukuran, sisanya IDR tiap 4 s.
+  Frame ke-150, 449, 720 diekstrak ke PNG dan diperiksa: gambar bersih, tanpa blok/artefak,
+  teks browser terbaca. (Gambar tidak di-commit: berisi isi desktop.)
+
+Run 2: MJPEG (pembanding, tanpa --h264)
+----------------------------------------------------------------------
+deskmate-viewer 1.0.0
+viewer ID : 529040412
+host ID   : 455522582
+rendezvous: 43.129.52.52:21116   relay: 43.129.52.52:21117
+jalur     : relay
+session   : open — host 2560×1440 px
+video     : max edge 1920 px diminta
+video     : 2560×1440 codec=3 fps_target=30 (pertama kali frame tiba setelah 120 ms)
+...
+t=28s fps=19.9 latensi p95=101.0 ms last=49.0 ms bitrate=25243 kbit/s codec=3 frame=540 bytes=67934431
+t=29s fps=17.8 latensi p95=101.0 ms last=51.0 ms bitrate=22501 kbit/s codec=3 frame=558 bytes=70781124
+--- ringkasan ---
+durasi    : 30.0 s
+frame     : 569 (72534580 byte, 124.5 KiB rata-rata)
+bitrate   : 19340 kbit/s rata-rata
+fps rata  : 19.0
+codec     : 0 H.264 (0 IDR), 569 JPEG; 0 KEYFRAME_REQUEST, 0 frame ditahan menunggu IDR
+latensi p95: 101.0 ms
+fragments : 64017 received, 0 dropped
+frame     : <scratch>\mjpeg-frame.jpg
+
+Perbandingan (1920x1080, relay, 30 s)
+                 H.264           MJPEG
+  bitrate rata   2554 kbit/s     19340 kbit/s   (H.264 ~7,6x lebih hemat)
+  fps rata       24.0            19.0
+  latensi p95    87 ms           101 ms
+  KiB/frame      13.0            124.5
+  fragmen buang  0               0
+
+Kriteria terima H264-5
+- file diputar ffplay/ffmpeg tanpa artefak: YA (0 error decode, 722/722 frame, cek visual)
+- bitrate rata-rata <= 4 Mbps: YA (2554 kbit/s)
+- dibandingkan dengan MJPEG pada setup yang sama: YA (19340 kbit/s)
+
+Catatan untuk H264-7: fps 24 (bukan 30) pada kedua codec; dugaan: scaling 1440p->1080p +
+konversi NV12 di CPU per frame. Perlu diukur (CPU host, waktu per tahap).

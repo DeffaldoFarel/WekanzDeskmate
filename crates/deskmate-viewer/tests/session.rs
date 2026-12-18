@@ -20,7 +20,7 @@ use deskmate_host::EndedBy;
 use deskmate_host::session::{
     AlwaysAccept, AlwaysDeny, ConsentPrompt, FrameSource, SessionDeps, SessionOutcome, run_session,
 };
-use deskmate_viewer::{ViewerError, ViewerSession};
+use deskmate_viewer::{CLIENT_CAPS_H264, ViewerError, ViewerSession};
 
 const PASSWORD: &str = "kopi-tubruk-2019";
 const FRAME_LEN: usize = 3_000;
@@ -28,6 +28,8 @@ const FRAME_LEN: usize = 3_000;
 struct TestCapture {
     data: Vec<u8>,
     seq: u32,
+    /// The session asked for packed BGRA (H.264 viewer, ADR-0009).
+    raw: bool,
 }
 
 impl TestCapture {
@@ -40,7 +42,11 @@ impl TestCapture {
             x ^= x << 17;
             *b = (x >> 32) as u8;
         }
-        TestCapture { data, seq: 0 }
+        TestCapture {
+            data,
+            seq: 0,
+            raw: false,
+        }
     }
 }
 
@@ -49,6 +55,24 @@ impl FrameSource for TestCapture {
         &mut self,
     ) -> Result<deskmate_core::capture::Frame, deskmate_core::capture::CaptureError> {
         self.seq += 1;
+        if self.raw {
+            // A gradient that moves a little every frame.
+            let shift = self.seq as usize;
+            let mut data = vec![0u8; 64 * 48 * 4];
+            for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (i % 64, i / 64);
+                *px = [(x + shift) as u8, (y * 4) as u8, (x ^ y) as u8, 255];
+            }
+            return Ok(deskmate_core::capture::Frame {
+                data,
+                width: 64,
+                height: 48,
+                ts_us: u64::from(self.seq) * 100_000,
+                codec: deskmate_core::capture::RAW_BGRA,
+                keyframe: true,
+                frame_seq: self.seq,
+            });
+        }
         Ok(deskmate_core::capture::Frame {
             data: self.data.clone(),
             width: 64,
@@ -62,6 +86,10 @@ impl FrameSource for TestCapture {
 
     fn size(&self) -> (u16, u16) {
         (64, 48)
+    }
+
+    fn set_raw(&mut self, raw: bool) {
+        self.raw = raw;
     }
 }
 
@@ -373,6 +401,74 @@ fn ping_measures_a_round_trip_and_feedback_is_sent() {
         .expect("PING/PONG round trip measured");
     assert!((0.0..1000.0).contains(&rtt), "rtt = {rtt} ms");
     assert!(session.rtt_p95_ms().is_some());
+    session.close(0, "done").unwrap();
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
+}
+
+/// Whether this machine can encode H.264 at the test capture size.
+fn h264_available() -> bool {
+    #[cfg(windows)]
+    {
+        use deskmate_core::video::h264::{EncoderConfig, H264Encoder};
+        H264Encoder::new(EncoderConfig::new(64, 48, 10)).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[test]
+fn an_h264_viewer_gets_a_stream_that_starts_with_an_idr() {
+    use deskmate_core::video::h264;
+
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let host = start_host(plain_spec(Arc::clone(&host_identity), Some(PASSWORD)));
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut session = ViewerSession::open_with_caps(
+        stream,
+        &DeviceIdentity::generate().unwrap(),
+        host_id,
+        PASSWORD,
+        None,
+        "0.1.0-test",
+        CLIENT_CAPS_H264,
+    )
+    .expect("viewer should auth");
+
+    let mut frames = Vec::new();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < deadline {
+        session.tick(Instant::now()).ok();
+        if let Some(done) = session.next_frame(Duration::from_millis(100)).unwrap() {
+            frames.push(done);
+        }
+    }
+    assert!(frames.len() >= 5, "only {} frames", frames.len());
+    let stats = session.stats();
+    if !h264_available() {
+        eprintln!("no H.264 encoder here: checking the MJPEG fallback only");
+        assert!(frames.iter().all(|f| f.meta.codec == codec::JPEG));
+        assert_eq!(stats.jpeg_frames, frames.len() as u64);
+    } else {
+        assert!(frames.iter().all(|f| f.meta.codec == codec::H264));
+        assert!(frames[0].meta.keyframe, "the stream starts with an IDR");
+        assert!(h264::is_idr(&frames[0].data));
+        assert!(h264::has_parameter_sets(&frames[0].data));
+        assert_eq!(stats.h264_frames, frames.len() as u64);
+        assert!(stats.h264_keyframes >= 1);
+        assert_eq!(stats.jpeg_frames, 0);
+        assert_eq!(session.video_config().map(|c| c.codec), Some(codec::H264));
+        // The access units back to back are one valid Annex-B stream.
+        let stream: Vec<u8> = frames.iter().flat_map(|f| f.data.clone()).collect();
+        let nals = h264::nal_units(&stream);
+        assert!(nals.len() >= frames.len(), "{} NAL units", nals.len());
+    }
+    assert_eq!(stats.keyframe_requests, 0, "no loss over loopback TCP");
+    assert_eq!(session.gate_stats().dropped_waiting_idr, 0);
+
     session.close(0, "done").unwrap();
     assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
 }

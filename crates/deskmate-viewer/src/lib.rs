@@ -32,11 +32,11 @@ use deskmate_core::protocol::envelope::{FLAG_ENCRYPTED, PROTOCOL_VERSION};
 use deskmate_core::protocol::msg::{
     AuthFailed, AuthResponse, Bye, DisplayList, DisplaySelect, ErrorMsg, Hello, InputKey,
     InputMouse, InputText, Message, Ping, Pong, VideoConfig, VideoOptions, ViewOnly, auth_mode,
-    decision, mouse_kind, msg_type,
+    codec, decision, mouse_kind, msg_type,
 };
 use deskmate_core::transport::TransportError;
 use deskmate_core::transport::tcp::{read_frame_after_first, write_frame};
-use deskmate_core::video::{AssembledFrame, FeedbackTracker, Reassembler};
+use deskmate_core::video::{AssembledFrame, FeedbackTracker, GateStats, H264Gate, Reassembler};
 
 /// Crate version, from the package metadata.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -55,6 +55,8 @@ pub const CLIENT_CAPS: u32 = deskmate_core::protocol::msg::caps::INPUT_MOUSE
     | deskmate_core::protocol::msg::caps::INPUT_KEY
     | deskmate_core::protocol::msg::caps::INPUT_TEXT
     | deskmate_core::protocol::msg::caps::DISPLAYS;
+/// [`CLIENT_CAPS`] plus H.264 (ADR-0009), for a client that decodes it.
+pub const CLIENT_CAPS_H264: u32 = CLIENT_CAPS | deskmate_core::protocol::msg::caps::H264;
 
 /// Why the viewer could not open or continue a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,6 +279,14 @@ pub struct SessionStats {
     pub fragments: u64,
     /// `VIDEO_FRAME` fragments the reassembler dropped (stale/evicted).
     pub dropped: u64,
+    /// H.264 frames handed out.
+    pub h264_frames: u64,
+    /// H.264 IDR frames handed out.
+    pub h264_keyframes: u64,
+    /// JPEG frames handed out.
+    pub jpeg_frames: u64,
+    /// `KEYFRAME_REQUEST`s sent after a gap.
+    pub keyframe_requests: u64,
 }
 
 /// An authenticated session with the host.
@@ -290,6 +300,8 @@ pub struct ViewerSession {
     display: (u16, u16),
     reasm: Reassembler,
     tracker: FeedbackTracker,
+    /// Holds H.264 back after a gap until the next IDR (ADR-0009).
+    gate: H264Gate,
     config: Option<VideoConfig>,
     displays: DisplayList,
     stats: SessionStats,
@@ -316,6 +328,29 @@ impl ViewerSession {
         expected_host_pubkey: Option<[u8; 32]>,
         client_version: &str,
     ) -> Result<ViewerSession, ViewerError> {
+        ViewerSession::open_with_caps(
+            stream,
+            identity,
+            host_id,
+            password,
+            expected_host_pubkey,
+            client_version,
+            CLIENT_CAPS,
+        )
+    }
+
+    /// [`ViewerSession::open`] announcing `caps` in `HELLO`; pass
+    /// [`CLIENT_CAPS_H264`] to receive H.264 (the frames then carry
+    /// `codec = 0` and are Annex-B access units).
+    pub fn open_with_caps(
+        stream: TcpStream,
+        identity: &DeviceIdentity,
+        host_id: [u8; 9],
+        password: &str,
+        expected_host_pubkey: Option<[u8; 32]>,
+        client_version: &str,
+        caps: u32,
+    ) -> Result<ViewerSession, ViewerError> {
         let _ = stream.set_nodelay(true);
         let mut seq = 0u32;
         let viewer_id = id_bytes(&identity.device_id());
@@ -327,7 +362,7 @@ impl ViewerSession {
             proto_max: PROTOCOL_VERSION as u16,
             viewer_id,
             viewer_pubkey: identity.public_key(),
-            caps: CLIENT_CAPS,
+            caps,
             client_version: client_version.to_owned(),
         };
         let hello_plain = Message::Hello(hello).encode_payload().map_err(protocol)?;
@@ -504,6 +539,7 @@ impl ViewerSession {
             display: (auth_ok.display_w, auth_ok.display_h),
             reasm: Reassembler::new(),
             tracker: FeedbackTracker::new(),
+            gate: H264Gate::new(),
             config: None,
             displays: DisplayList::default(),
             stats: SessionStats::default(),
@@ -545,6 +581,11 @@ impl ViewerSession {
     /// Counters.
     pub fn stats(&self) -> SessionStats {
         self.stats
+    }
+
+    /// What the H.264 gate held back or asked for (ADR-0009).
+    pub fn gate_stats(&self) -> GateStats {
+        self.gate.stats()
     }
 
     /// Last measured round-trip time, milliseconds.
@@ -610,8 +651,28 @@ impl ViewerSession {
                 self.tracker.on_fragment(fragment.frame_seq, now);
                 if let Some(done) = self.reasm.push(&fragment, now) {
                     self.tracker.on_assembled(done.meta.frame_seq);
+                    // ADR-0009: after a gap, H.264 waits for the next IDR.
+                    let verdict = self.gate.on_frame(&done.meta, now);
+                    if verdict.request_keyframe {
+                        let ask = Message::KeyframeRequest(H264Gate::request())
+                            .encode_payload()
+                            .map_err(protocol)?;
+                        self.send_sealed(msg_type::KEYFRAME_REQUEST, &ask)?;
+                        self.stats.keyframe_requests += 1;
+                    }
+                    if !verdict.deliver {
+                        return Ok(None);
+                    }
                     self.stats.frames += 1;
                     self.stats.bytes += done.data.len() as u64;
+                    if done.meta.codec == codec::H264 {
+                        self.stats.h264_frames += 1;
+                        if done.meta.keyframe {
+                            self.stats.h264_keyframes += 1;
+                        }
+                    } else if done.meta.codec == codec::JPEG {
+                        self.stats.jpeg_frames += 1;
+                    }
                     Ok(Some(done))
                 } else {
                     let dropped = self.reasm.stats().frames_evicted;
