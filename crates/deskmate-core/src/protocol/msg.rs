@@ -151,6 +151,9 @@ pub mod caps {
     /// The viewer understands `DISPLAY_LIST`. Older viewers end the session on
     /// a message type they do not know, so the host must check this first.
     pub const DISPLAYS: u32 = 1 << 4;
+    /// The viewer can decode H.264 (ADR-0009). Without it the host sends MJPEG
+    /// only; with it the host may send `codec::H264` and switch codecs per frame.
+    pub const H264: u32 = 1 << 5;
 }
 
 /// `INPUT_MOUSE.kind` values.
@@ -1281,6 +1284,45 @@ mod tests {
         let mut from_table: Vec<u16> = ALL_MSG_TYPES.iter().map(|(n, _)| *n).collect();
         from_table.sort_unstable();
         assert_eq!(from_samples, from_table);
+    }
+
+    #[test]
+    fn caps_bits_are_distinct_and_h264_is_bit5() {
+        let bits = [
+            caps::INPUT_MOUSE,
+            caps::INPUT_KEY,
+            caps::INPUT_TEXT,
+            caps::CLIPBOARD,
+            caps::DISPLAYS,
+            caps::H264,
+        ];
+        for (i, a) in bits.iter().enumerate() {
+            assert_eq!(a.count_ones(), 1, "caps entry {i} is not a single bit");
+            for b in &bits[i + 1..] {
+                assert_eq!(a & b, 0, "caps bits overlap: {a:#x} & {b:#x}");
+            }
+        }
+        assert_eq!(caps::H264, 1 << 5);
+    }
+
+    #[test]
+    fn hello_with_h264_caps_round_trips() {
+        let hello = Message::Hello(Hello {
+            proto_min: 1,
+            proto_max: 1,
+            viewer_id: *b"012345678",
+            viewer_pubkey: [0x21; 32],
+            caps: caps::INPUT_MOUSE | caps::DISPLAYS | caps::H264,
+            client_version: "1.0.0".to_owned(),
+        });
+        let payload = hello.encode_payload().unwrap();
+        match Message::decode_payload(msg_type::HELLO, &payload).unwrap() {
+            Message::Hello(h) => {
+                assert_ne!(h.caps & caps::H264, 0, "bit5 lost on the wire");
+                assert_ne!(h.caps & caps::DISPLAYS, 0, "bit4 lost on the wire");
+            }
+            other => panic!("expected HELLO, got {other:?}"),
+        }
     }
 
     #[test]

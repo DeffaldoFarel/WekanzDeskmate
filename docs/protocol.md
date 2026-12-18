@@ -161,7 +161,7 @@ viewer                                              host
 | proto_max | u16 | versi tertinggi (1) |
 | viewer_id | [u8;9] | 9 digit ASCII ID perangkat viewer (H-1) |
 | viewer_pubkey | [u8;32] | Ed25519 publik perangkat viewer |
-| caps | u32 | bitmask kapabilitas viewer (bit0=input mouse, bit1=input key, bit2=input text, bit3=clipboard — reserved, bit4=multi-monitor) |
+| caps | u32 | bitmask kapabilitas viewer (bit0=input mouse, bit1=input key, bit2=input text, bit3=clipboard — reserved, bit4=multi-monitor, bit5=decode H.264 — ADR-0009) |
 | client_version | String | mis. `"0.1.0"` (untuk log, bukan logika) |
 
 **Langkah 2 — `AUTH_CHALLENGE`** (host → viewer, `0x0102`)
@@ -275,6 +275,14 @@ Header 22 byte di awal payload, lalu potongan data:
 - Penerima menyusun ulang berdasarkan `frame_seq` + `frag_index`; jendela reassembly 16 frame. Frame tidak lengkap dalam 100 ms dibuang (bukan ditunggu) — video lebih baik lompat daripada macet.
 - Viewer boleh meminta keyframe (`0x0204`) setelah `frag_count` hilang melebihi 3 frame berturut-turut.
 
+**Codec H.264 (ADR-0009)**
+
+- Host hanya mengirim `codec = 0` (H.264) kepada viewer yang menyalakan `HELLO.caps` bit5. Tanpa bit itu semua frame `codec = 3` (MJPEG), seperti sebelumnya.
+- `codec` berlaku **per frame** dan boleh berganti di tengah sesi (mis. layar kunci = MJPEG, desktop = H.264, atau fallback bila encoder gagal). Setiap pergantian codec atau ukuran didahului `VIDEO_CONFIG` baru; frame H.264 pertama sesudahnya selalu keyframe.
+- Bitstream H.264: Annex-B (start code `00 00 01` / `00 00 00 01`), profil Constrained Baseline, tanpa B-frame. Satu `VIDEO_FRAME` = satu access unit. Setiap keyframe (IDR, `flags.bit0 = 1`) diawali SPS dan PPS, sehingga decoder bisa mulai dari keyframe mana pun.
+- Keyframe dikirim setiap `gop_frames` frame, saat `KEYFRAME_REQUEST`, dan setiap ukuran frame berubah.
+- Frame H.264 bergantung pada frame sebelumnya. Bila viewer melihat celah `frame_seq` (frame dibuang atau tidak lengkap) pada H.264, ia **membuang semua frame H.264 berikutnya sampai keyframe** dan mengirim `KEYFRAME_REQUEST{reason = 1}` segera, paling sering satu per 500 ms. Aturan "3 frame berturut-turut" di atas hanya untuk MJPEG.
+
 ### 5.3 `VIDEO_FEEDBACK` (0x0203, datagram, viewer → host)
 
 | Field | Tipe | Satuan |
@@ -300,6 +308,10 @@ Angka langkah yang dipakai implementasi (`video::feedback::QualityController`): 
 |---|---|---|
 | max_edge | u16 | sisi terpanjang frame yang diminta (piksel); 0 = resolusi native |
 | quality | u8 | 25..85; 0 = pakai setelan host saat ini |
+
+Untuk stream H.264 (ADR-0009), `quality` dipetakan linear ke bitrate target
+encoder: 25 → 500 kbps, 85 → 6000 kbps (`500 + (quality − 25) × 5500 / 60`).
+Mengubah bitrate tidak membuat ulang encoder dan tidak memaksa keyframe.
 
 Host men-scale (bilinear) frame ke `max_edge` dengan rasio aspek tetap dan
 dimensi genap, lalu mengirim `VIDEO_CONFIG` baru bila ukuran output berubah.

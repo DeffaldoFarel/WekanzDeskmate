@@ -88,7 +88,7 @@ Kalau dijelaskan dalam satu kalimat:
 | **Fase** | Fase 1: Windows↔Windows. Fase 2: Android viewer. Fase 3: Android host | de-risking |
 | **Transport** | UDP untuk video (loss-tolerant), TCP/channel reliable untuk kontrol | latency rendah, kontrol tidak boleh hilang |
 | **Keamanan** | Keypair device (Ed25519) + `Noise_XX_25519_ChaChaPoly_BLAKE2s` + password via SPAKE2 + `server_pubkey` dipin (ADR-0002) | relay tidak boleh bisa membaca isi |
-| **Codec** | FFmpeg sebagai basis, hardware encoder bila tersedia (NVENC/QSV/AMF di Win, MediaCodec di Android) | hemat CPU |
+| **Codec** | H.264 lewat Windows Media Foundation di host (hardware NVENC/QSV/AMF bila tersedia, encoder software Windows sebagai cadangan), MediaCodec di Android; MJPEG tetap untuk layar kunci dan fallback (ADR-0009, 2026-12-18; semula FFmpeg) | hemat CPU & bandwidth, tanpa DLL tambahan |
 | **Auth unattended** | ID permanen + password tetap (disimpan terenkripsi DPAPI, dibuktikan ke peer via SPAKE2), opsional PIN 2FA nanti | syarat G2 |
 
 **Server (rendezvous/relay):** ✅ diputuskan di `docs/adr/0001-server-architecture.md` — satu proses `deskmate-server` di `deskmate.wekanz.id` (VPS 43.129.52.52): rendezvous UDP/TCP 21116, relay TCP 21117. Komponen ini:

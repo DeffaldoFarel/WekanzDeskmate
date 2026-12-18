@@ -16,7 +16,7 @@ Panduan kerja untuk coding agent yang mengerjakan repo ini. **Baca ini dulu, lal
 - **Core & server:** Rust (edition 2024), workspace di `crates/`
 - **UI:** Flutter, satu codebase di `app/` untuk Windows & Android (masuk Fase 2)
 - **Jembatan:** `flutter_rust_bridge` v2 (Fase 2)
-- **Kotlin slice:** hanya untuk `MediaProjection` / `AccessibilityService` (Fase 3)
+- **Kotlin slice:** hanya untuk decoder video `MediaCodec` → `Texture` Flutter (ADR-0009) dan `MediaProjection` / `AccessibilityService` (Fase 3)
 
 ## Perintah
 
