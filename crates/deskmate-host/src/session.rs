@@ -40,6 +40,7 @@ use deskmate_core::protocol::msg::{
     DisplayList, ErrorMsg, Message, Ping, Pong, auth_mode, caps, decision, msg_type,
 };
 use deskmate_core::transport::tcp::write_frame;
+use deskmate_core::video::h264::EncoderConfig;
 use deskmate_core::video::{KeyframeGate, QualityChange, QualityController, fragment_frame};
 
 use crate::video::VideoPipeline;
@@ -69,6 +70,16 @@ pub trait FrameSource {
     /// JPEG where the source can; the session encodes them as H.264
     /// (ADR-0009). The lock-screen helper keeps sending JPEG.
     fn set_raw(&mut self, _raw: bool) {}
+    /// Encode H.264 in the source itself where it can (ADR-0010: the GPU
+    /// path of the DXGI capture), with `cfg`'s rates; `None` = off. Such a
+    /// source hands out `codec = 0` access units, or packed BGRA again when
+    /// it cannot (the session then encodes on the CPU). Sources that cannot
+    /// keep the default no-op.
+    fn set_gpu_h264(&mut self, _cfg: Option<EncoderConfig>) {}
+    /// The source's own encoder: make the next frame an IDR.
+    fn force_keyframe(&mut self) {}
+    /// The source's own encoder: new bitrate target, no IDR.
+    fn set_bitrate_kbps(&mut self, _kbps: u32) {}
     /// Limit the streamed resolution to a longest edge in pixels (0 = native).
     fn set_max_edge(&mut self, _max_edge: u16) {}
     /// Let go of the screen; the next `next_frame` starts afresh and reports the
@@ -951,6 +962,7 @@ fn run_inner(
     let mut video = VideoPipeline::new(hello.caps & caps::H264 != 0, deps.fps, deps.quality);
     let mut raw_on = video.wants_raw();
     deps.capture.set_raw(raw_on);
+    deps.capture.set_gpu_h264(video.source_h264());
     // What the viewer was last told: codec and size. Any change is preceded
     // by a new VIDEO_CONFIG.
     let mut announced = (codec::JPEG, w, h);
@@ -1072,6 +1084,7 @@ fn run_inner(
                         {
                             deps.capture.set_quality(quality);
                             video.set_quality(quality);
+                            deps.capture.set_bitrate_kbps(video.bitrate_kbps());
                         }
                     }
                     Ok(Message::KeyframeRequest(req)) => {
@@ -1084,6 +1097,7 @@ fn run_inner(
                         if (25..=85).contains(&opt.quality) {
                             deps.capture.set_quality(opt.quality);
                             video.set_quality(opt.quality);
+                            deps.capture.set_bitrate_kbps(video.bitrate_kbps());
                         }
                         let (w, h) = deps.capture.size();
                         log::info!(
@@ -1191,18 +1205,23 @@ fn run_inner(
             if next_frame_at <= Instant::now() {
                 next_frame_at = Instant::now() + frame_interval;
             }
+            // A pending KEYFRAME_REQUEST: the next JPEG frame is one anyway
+            // (F1-10), the next H.264 frame is made an IDR — by the source
+            // itself when it encodes (ADR-0010).
+            if gate.take() {
+                video.request_keyframe();
+            }
+            if video.source_keyframe_due() {
+                deps.capture.force_keyframe();
+            }
             match deps.capture.next_frame() {
                 Ok(captured) => {
-                    // A pending KEYFRAME_REQUEST: the next JPEG frame is one
-                    // anyway (F1-10), the next H.264 frame is made an IDR.
-                    if gate.take() {
-                        video.request_keyframe();
-                    }
                     let frames = video.process(captured);
                     if raw_on && !video.wants_raw() {
                         // The encoder failed: let the source encode JPEG.
                         raw_on = false;
                         deps.capture.set_raw(false);
+                        deps.capture.set_gpu_h264(None);
                     }
                     for frame in frames {
                         // Another codec, display, the lock screen, a new desktop

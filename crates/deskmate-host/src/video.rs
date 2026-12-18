@@ -8,13 +8,22 @@
 //! works, else into JPEG, and stamps every outgoing frame with one increasing
 //! `frame_seq`, whatever its codec.
 //!
+//! On Windows the capture can encode H.264 itself on the GPU (ADR-0010):
+//! [`VideoPipeline::source_h264`] is the config to hand it, and its frames
+//! (`codec = 0`) pass through here; keyframes and bitrate go to the source
+//! ([`VideoPipeline::source_keyframe_due`], [`VideoPipeline::bitrate_kbps`]).
+//! When it cannot, it sends BGRA again and the CPU encoder here takes over.
+//!
 //! Fallback rules:
 //! * no encoder on this machine, or one that fails mid-stream → JPEG for the
 //!   rest of the session (one `warn!` line);
 //! * a frame size the encoder cannot take (odd width or height) → JPEG for
 //!   that frame only;
 //! * the first H.264 frame after a JPEG one (unlock, fallback, start) is an
-//!   IDR, and so is the first one after a `KEYFRAME_REQUEST`.
+//!   IDR, and so is the first one after a `KEYFRAME_REQUEST`;
+//! * so is the first one after a switch between the GPU and the CPU
+//!   encoder: the viewer's decoder has no reference from the other one. A
+//!   GPU frame that is not an IDR when one is owed is not sent.
 
 use deskmate_core::capture::mjpeg::encode_bgra;
 use deskmate_core::capture::{Frame, RAW_BGRA};
@@ -23,6 +32,28 @@ use deskmate_core::video::config_for;
 use deskmate_core::video::h264::{
     self, DEFAULT_BITRATE_KBPS, EncodeError, EncoderConfig, GOP_SECONDS,
 };
+
+/// Where the last frame sent was encoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Nothing,
+    Jpeg,
+    /// H.264 from the CPU encoder of this pipeline.
+    Cpu,
+    /// H.264 encoded by the capture source (GPU).
+    Source,
+}
+
+impl Origin {
+    fn describe(self) -> &'static str {
+        match self {
+            Origin::Nothing => "nothing",
+            Origin::Jpeg => "MJPEG",
+            Origin::Cpu => "H.264 encoded on the CPU",
+            Origin::Source => "H.264 encoded by the capture (GPU)",
+        }
+    }
+}
 
 /// Per-session state of the outgoing video. Not `Send` on Windows (the Media
 /// Foundation encoder lives on the session thread).
@@ -35,9 +66,13 @@ pub struct VideoPipeline {
     quality: u8,
     bitrate_kbps: u32,
     seq: u32,
-    /// The last frame sent was not H.264: the next H.264 frame must be an IDR.
-    after_other_codec: bool,
+    /// Where the last frame sent came from.
+    last: Origin,
+    /// The CPU encoder owes an IDR (`KEYFRAME_REQUEST`).
     keyframe_wanted: bool,
+    /// The source's encoder owes an IDR (request, or the stream came from
+    /// elsewhere since).
+    source_key_wanted: bool,
     #[cfg(windows)]
     encoder: Option<h264::H264Encoder>,
 }
@@ -51,8 +86,9 @@ impl VideoPipeline {
             quality,
             bitrate_kbps: DEFAULT_BITRATE_KBPS,
             seq: 0,
-            after_other_codec: true,
+            last: Origin::Nothing,
             keyframe_wanted: false,
+            source_key_wanted: true,
             #[cfg(windows)]
             encoder: None,
         }
@@ -85,6 +121,39 @@ impl VideoPipeline {
     /// The viewer asked for a keyframe: the next H.264 frame is an IDR.
     pub fn request_keyframe(&mut self) {
         self.keyframe_wanted = true;
+        self.source_key_wanted = true;
+    }
+
+    /// The encoder config for a capture source that encodes H.264 itself
+    /// (ADR-0010; its size is the source's own), `None` when the viewer
+    /// does not take H.264 or the encoders have failed.
+    pub fn source_h264(&self) -> Option<EncoderConfig> {
+        self.h264.then(|| EncoderConfig {
+            bitrate_kbps: self.bitrate_kbps,
+            ..EncoderConfig::new(2, 2, u32::from(self.fps))
+        })
+    }
+
+    /// Should the source's own encoder make its next frame an IDR? Stays
+    /// `true` until one has come through.
+    pub fn source_keyframe_due(&self) -> bool {
+        self.h264 && self.source_key_wanted
+    }
+
+    /// Notes where the frame about to go out was encoded; logs a change.
+    fn sent_from(&mut self, origin: Origin) {
+        if origin != self.last {
+            log::info!(
+                "video: {} (was {})",
+                origin.describe(),
+                self.last.describe()
+            );
+        }
+        if origin != Origin::Source {
+            // The decoder's reference is not the source's any more.
+            self.source_key_wanted = true;
+        }
+        self.last = origin;
     }
 
     /// The `VIDEO_CONFIG` for a stream of `codec` at `width`×`height`.
@@ -107,16 +176,19 @@ impl VideoPipeline {
     /// encoder holds the picture back (it comes with the next call) or the
     /// frame cannot be encoded at all.
     pub fn process(&mut self, frame: Frame) -> Vec<Frame> {
+        if frame.codec == codec::H264 {
+            return self.pass_source_frame(frame);
+        }
         if frame.codec != RAW_BGRA {
             // Lock-screen helper (JPEG) or a source without raw support.
-            self.after_other_codec = frame.codec != codec::H264;
+            self.sent_from(Origin::Jpeg);
             return vec![self.stamp(frame)];
         }
         if self.h264 {
             match self.encode_h264(&frame) {
                 Ok(frames) => {
                     if !frames.is_empty() {
-                        self.after_other_codec = false;
+                        self.sent_from(Origin::Cpu);
                     }
                     return frames.into_iter().map(|f| self.stamp(f)).collect();
                 }
@@ -135,7 +207,7 @@ impl VideoPipeline {
         }
         match encode_bgra(&frame.data, frame.width, frame.height, self.quality) {
             Ok(data) => {
-                self.after_other_codec = true;
+                self.sent_from(Origin::Jpeg);
                 let jpeg = Frame {
                     data,
                     codec: codec::JPEG,
@@ -149,6 +221,29 @@ impl VideoPipeline {
                 Vec::new()
             }
         }
+    }
+
+    /// An access unit the capture source encoded itself (GPU path).
+    fn pass_source_frame(&mut self, frame: Frame) -> Vec<Frame> {
+        // A P-frame while an IDR is owed decodes only if the viewer's
+        // reference is ours (a KEYFRAME_REQUEST mid-stream: the IDR follows);
+        // after another codec or encoder it cannot, so it is not sent.
+        if self.source_key_wanted && !frame.keyframe && self.last != Origin::Source {
+            log::debug!("video: GPU P-frame dropped while an IDR is owed");
+            return Vec::new();
+        }
+        if frame.keyframe {
+            self.source_key_wanted = false;
+            self.keyframe_wanted = false;
+        }
+        self.sent_from(Origin::Source);
+        #[cfg(windows)]
+        {
+            // The CPU encoder's reference is stale from now on; a fallback
+            // starts a fresh one (with an IDR).
+            self.encoder = None;
+        }
+        vec![self.stamp(frame)]
     }
 
     fn stamp(&mut self, mut frame: Frame) -> Frame {
@@ -171,7 +266,7 @@ impl VideoPipeline {
             // A new size needs a new encoder; it starts with an IDR.
             self.encoder = None;
             self.encoder = Some(h264::H264Encoder::new(cfg)?);
-        } else if (self.keyframe_wanted || self.after_other_codec)
+        } else if (self.keyframe_wanted || self.last != Origin::Cpu)
             && let Some(enc) = self.encoder.as_mut()
         {
             enc.force_keyframe();
@@ -359,5 +454,113 @@ mod tests {
             .expect("frames at the new size");
         assert_eq!(first_small.codec, codec::H264);
         assert!(first_small.keyframe, "a new size starts with an IDR");
+    }
+
+    // ---- H.264 from the capture source (ADR-0010, GPU-4) ----
+
+    /// An access unit as a GPU source hands it out (fake NAL units).
+    fn gpu_frame(keyframe: bool, n: u8) -> Frame {
+        let data = if keyframe {
+            vec![
+                0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, n,
+            ]
+        } else {
+            vec![0, 0, 0, 1, 0x41, n]
+        };
+        Frame {
+            data,
+            width: 1280,
+            height: 720,
+            ts_us: u64::from(n) * 33_333,
+            codec: codec::H264,
+            keyframe,
+            frame_seq: 500,
+        }
+    }
+
+    #[test]
+    fn the_source_gets_the_encoder_config_only_for_an_h264_viewer() {
+        assert_eq!(VideoPipeline::new(false, 30, 70).source_h264(), None);
+        let mut video = VideoPipeline::new(true, 30, 70);
+        let cfg = video.source_h264().expect("a config for the source");
+        assert_eq!(cfg.fps, 30);
+        assert_eq!(cfg.bitrate_kbps, DEFAULT_BITRATE_KBPS);
+        assert_eq!(cfg.gop_frames, 120, "same GOP as VIDEO_CONFIG");
+        video.set_quality(25);
+        assert_eq!(video.source_h264().unwrap().bitrate_kbps, 500);
+    }
+
+    #[test]
+    fn source_frames_pass_through_with_the_next_seq() {
+        let mut video = VideoPipeline::new(true, 30, 70);
+        assert!(video.source_keyframe_due(), "the stream starts with an IDR");
+        let mut sent = video.process(gpu_frame(true, 0));
+        assert!(!video.source_keyframe_due());
+        for n in 1..5 {
+            sent.extend(video.process(gpu_frame(false, n)));
+        }
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[0].data, gpu_frame(true, 0).data, "passed untouched");
+        let seqs: Vec<u32> = sent.iter().map(|f| f.frame_seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
+        assert!(sent.iter().all(|f| f.codec == codec::H264));
+    }
+
+    #[test]
+    fn requests_and_jpeg_make_the_source_owe_an_idr() {
+        let mut video = VideoPipeline::new(true, 30, 70);
+        video.process(gpu_frame(true, 0));
+        video.process(gpu_frame(false, 1));
+
+        // KEYFRAME_REQUEST mid-stream: due until the IDR comes; the P-frame
+        // in between still goes out (its reference is the viewer's).
+        video.request_keyframe();
+        assert!(video.source_keyframe_due());
+        assert_eq!(video.process(gpu_frame(false, 2)).len(), 1);
+        assert!(video.source_keyframe_due());
+        video.process(gpu_frame(true, 3));
+        assert!(!video.source_keyframe_due());
+
+        // Lock screen (JPEG), then the source again: its P-frames have no
+        // reference at the viewer and are held back until the IDR.
+        video.process(jpeg_frame());
+        assert!(
+            video.source_keyframe_due(),
+            "JPEG must make the source owe an IDR"
+        );
+        assert!(video.process(gpu_frame(false, 4)).is_empty());
+        let idr = video.process(gpu_frame(true, 5));
+        assert_eq!(idr.len(), 1);
+        assert!(idr[0].keyframe);
+        assert!(!video.source_keyframe_due());
+        assert_eq!(video.process(gpu_frame(false, 6)).len(), 1);
+    }
+
+    #[test]
+    fn a_source_falling_back_to_bgra_is_encoded_on_the_cpu_from_an_idr() {
+        if !h264_works() {
+            eprintln!("skipping: no H.264 encoder");
+            return;
+        }
+        let mut video = VideoPipeline::new(true, 30, 70);
+        // CPU first, so an encoder with a reference exists...
+        for i in 0..3 {
+            video.process(raw(320, 240, i));
+        }
+        // ...then the GPU source takes over...
+        video.process(gpu_frame(true, 3));
+        assert!(!video.source_keyframe_due());
+        // ...and falls back: the CPU stream restarts with an IDR.
+        let back = video.process(raw(320, 240, 4));
+        assert_eq!(back.len(), 1);
+        assert_eq!(back[0].codec, codec::H264);
+        assert!(
+            back[0].keyframe,
+            "no IDR after switching from the GPU encoder"
+        );
+        assert!(h264::has_parameter_sets(&back[0].data));
+        // And the GPU source, when it returns, owes one too.
+        assert!(video.source_keyframe_due());
+        assert!(video.process(gpu_frame(false, 5)).is_empty());
     }
 }

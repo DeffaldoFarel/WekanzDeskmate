@@ -58,6 +58,24 @@ struct TestCapture {
     /// The session asked for packed BGRA (ADR-0009); the "lock screen"
     /// stays JPEG like the real helper.
     raw: bool,
+    /// A source that encodes H.264 itself (ADR-0010), shared with the test;
+    /// `None` = a plain source (the trait's no-op GPU methods).
+    gpu_log: Option<Arc<Mutex<GpuLog>>>,
+    /// What `set_gpu_h264` last said.
+    gpu: Option<deskmate_core::video::h264::EncoderConfig>,
+    /// An IDR has gone out since GPU mode was switched on.
+    gpu_started: bool,
+}
+
+/// What a fake GPU source was told, and a switch to make it fail.
+#[derive(Default)]
+struct GpuLog {
+    configs: Vec<Option<deskmate_core::video::h264::EncoderConfig>>,
+    keyframes_forced: u32,
+    key_pending: bool,
+    bitrates: Vec<u32>,
+    /// The GPU path is broken: hand out BGRA like the real capture does.
+    broken: bool,
 }
 
 impl TestCapture {
@@ -80,6 +98,9 @@ impl TestCapture {
             chosen: None,
             locked: Arc::default(),
             raw: false,
+            gpu_log: None,
+            gpu: None,
+            gpu_started: false,
         }
     }
 }
@@ -87,6 +108,35 @@ impl TestCapture {
 impl FrameSource for TestCapture {
     fn next_frame(&mut self) -> Result<Frame, CaptureError> {
         self.seq += 1;
+        if let (Some(log), Some(_)) = (&self.gpu_log, self.gpu)
+            && !self.locked.load(Ordering::SeqCst)
+        {
+            let mut log = log.lock().unwrap();
+            if !log.broken {
+                // Like the real capture: an IDR first and when asked, else
+                // P; a request before the first frame is spent on it.
+                let asked = std::mem::take(&mut log.key_pending);
+                let keyframe = !self.gpu_started || asked;
+                self.gpu_started = true;
+                let n = self.seq as u8;
+                let data = if keyframe {
+                    vec![
+                        0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, n,
+                    ]
+                } else {
+                    vec![0, 0, 0, 1, 0x41, n]
+                };
+                return Ok(Frame {
+                    data,
+                    width: self.size.0,
+                    height: self.size.1,
+                    ts_us: u64::from(self.seq) * 100_000,
+                    codec: deskmate_core::protocol::msg::codec::H264,
+                    keyframe,
+                    frame_seq: self.seq,
+                });
+            }
+        }
         if self.raw && !self.locked.load(Ordering::SeqCst) {
             // A gradient that moves a little every frame.
             let (w, h) = (usize::from(self.size.0), usize::from(self.size.1));
@@ -127,6 +177,28 @@ impl FrameSource for TestCapture {
 
     fn set_raw(&mut self, raw: bool) {
         self.raw = raw;
+    }
+
+    fn set_gpu_h264(&mut self, cfg: Option<deskmate_core::video::h264::EncoderConfig>) {
+        if let Some(log) = &self.gpu_log {
+            log.lock().unwrap().configs.push(cfg);
+            self.gpu = cfg;
+            self.gpu_started = false;
+        }
+    }
+
+    fn force_keyframe(&mut self) {
+        if let Some(log) = &self.gpu_log {
+            let mut log = log.lock().unwrap();
+            log.keyframes_forced += 1;
+            log.key_pending = true;
+        }
+    }
+
+    fn set_bitrate_kbps(&mut self, kbps: u32) {
+        if let Some(log) = &self.gpu_log {
+            log.lock().unwrap().bitrates.push(kbps);
+        }
     }
 
     fn set_max_edge(&mut self, max_edge: u16) {
@@ -452,6 +524,8 @@ struct HostSpec<'a> {
     frame_len: usize,
     monitors: Arc<Mutex<Vec<Display>>>,
     locked: Arc<AtomicBool>,
+    /// `Some`: the capture encodes H.264 itself (fake GPU source).
+    gpu: Option<Arc<Mutex<GpuLog>>>,
 }
 
 fn start_host_with(spec: HostSpec<'_>) -> HostSide {
@@ -474,6 +548,7 @@ fn start_host_with(spec: HostSpec<'_>) -> HostSide {
     let mut capture = TestCapture::new(spec.frame_len, (64, 48));
     capture.monitors = Arc::clone(&spec.monitors);
     capture.locked = Arc::clone(&spec.locked);
+    capture.gpu_log = spec.gpu.clone();
 
     let join = thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
@@ -527,6 +602,7 @@ fn plain_spec<'a>(identity: Arc<DeviceIdentity>, password: Option<&'a str>) -> H
         frame_len: 3_000,
         monitors: Arc::default(),
         locked: Arc::default(),
+        gpu: None,
     }
 }
 
@@ -1800,6 +1876,135 @@ fn a_viewer_without_the_h264_cap_gets_mjpeg_only() {
             .iter()
             .all(|e| !matches!(e, VideoEvent::Config(c) if *c != codec::JPEG))
     );
+
+    viewer.send_bye(0, "done");
+    assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));
+}
+
+// ---------------------------------------------------------------------------
+// H.264 encoded by the capture itself (ADR-0010, GPU-4)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_gpu_source_streams_its_own_h264_and_hears_keyframes_bitrate_and_failure() {
+    use deskmate_core::protocol::msg::{KeyframeRequest, codec};
+
+    let host_identity = Arc::new(DeviceIdentity::generate().unwrap());
+    let host_id = id_of(&host_identity);
+    let log = Arc::new(Mutex::new(GpuLog::default()));
+    let spec = HostSpec {
+        gpu: Some(Arc::clone(&log)),
+        ..plain_spec(Arc::clone(&host_identity), Some(PASSWORD))
+    };
+    let locked = Arc::clone(&spec.locked);
+    let host = start_host_with(spec);
+
+    let stream = TcpStream::connect(host.addr).unwrap();
+    let mut viewer = Viewer::new(stream, DeviceIdentity::generate().unwrap());
+    viewer.caps |= caps::H264;
+    viewer.handshake(&host_id, PASSWORD, None).unwrap();
+    viewer.expect_auth_ok().unwrap();
+
+    // 1. The source was switched on with the session's rates and its frames
+    //    go out as they are, numbered on.
+    let start = video_events(&mut viewer, 700);
+    let announced = assert_codecs_announced(&start, None);
+    let got = frames(&start);
+    assert!(got.len() >= 4, "only {} frames", got.len());
+    assert!(got.iter().all(|f| f.meta.codec == codec::H264));
+    assert!(
+        got[0].meta.keyframe,
+        "the stream starts with the source's IDR"
+    );
+    assert_eq!(&got[0].data[..5], &[0, 0, 0, 1, 0x67], "passed untouched");
+    assert!(got[1..].iter().all(|f| !f.meta.keyframe));
+    let seqs: Vec<u32> = got.iter().map(|f| f.meta.frame_seq).collect();
+    assert!(seqs.windows(2).all(|p| p[1] == p[0] + 1), "{seqs:?}");
+    {
+        let log = log.lock().unwrap();
+        let cfg = log
+            .configs
+            .first()
+            .copied()
+            .flatten()
+            .expect("GPU mode switched on");
+        assert_eq!(cfg.fps, 10);
+        assert_eq!(cfg.bitrate_kbps, 2000);
+    }
+
+    // 2. KEYFRAME_REQUEST reaches the source; its IDR comes back.
+    let forced_before = log.lock().unwrap().keyframes_forced;
+    let ask = Message::KeyframeRequest(KeyframeRequest { reason: 2 })
+        .encode_payload()
+        .unwrap();
+    viewer.send_sealed(msg_type::KEYFRAME_REQUEST, &ask);
+    let asked = video_events(&mut viewer, 500);
+    let announced = assert_codecs_announced(&asked, announced);
+    assert!(log.lock().unwrap().keyframes_forced > forced_before);
+    assert!(
+        frames(&asked).iter().any(|f| f.meta.keyframe),
+        "no IDR after KEYFRAME_REQUEST"
+    );
+
+    // 3. A quality change reaches the source as a bitrate.
+    let opts = Message::VideoOptions(VideoOptions {
+        max_edge: 0,
+        quality: 25,
+    })
+    .encode_payload()
+    .unwrap();
+    viewer.send_sealed(msg_type::VIDEO_OPTIONS, &opts);
+    let after_opts = video_events(&mut viewer, 400);
+    let announced = assert_codecs_announced(&after_opts, announced);
+    assert!(
+        log.lock().unwrap().bitrates.contains(&500),
+        "bitrates: {:?}",
+        log.lock().unwrap().bitrates
+    );
+
+    // 4. Lock screen (JPEG), then unlock: the source is asked for an IDR,
+    //    and the first H.264 frame is one (the fake never makes one unasked).
+    locked.store(true, Ordering::SeqCst);
+    let on_lock = video_events(&mut viewer, 500);
+    let announced = assert_codecs_announced(&on_lock, announced);
+    assert!(frames(&on_lock).iter().any(|f| f.meta.codec == codec::JPEG));
+    locked.store(false, Ordering::SeqCst);
+    let after = video_events(&mut viewer, 600);
+    let announced = assert_codecs_announced(&after, announced);
+    let resumed = frames(&after)
+        .into_iter()
+        .find(|f| f.meta.codec == codec::H264)
+        .expect("H.264 resumes after the unlock");
+    assert!(
+        resumed.meta.keyframe,
+        "the first H.264 frame after JPEG is an IDR"
+    );
+
+    // 5. The GPU path breaks: the source hands out BGRA, the session's CPU
+    //    encoder takes over (or MJPEG where there is none).
+    log.lock().unwrap().broken = true;
+    let broken = video_events(&mut viewer, 900);
+    assert_codecs_announced(&broken, announced);
+    let got = frames(&broken);
+    assert!(
+        got.len() >= 3,
+        "only {} frames after the failure",
+        got.len()
+    );
+    let last = got.last().unwrap();
+    if h264_available() {
+        let cpu = got
+            .iter()
+            .find(|f| f.meta.codec == codec::H264 && f.data.len() > 64)
+            .expect("CPU-encoded H.264 after the GPU failure");
+        assert!(cpu.meta.keyframe, "the CPU stream starts with an IDR");
+        assert!(deskmate_core::video::h264::has_parameter_sets(&cpu.data));
+        assert_eq!(last.meta.codec, codec::H264);
+    } else {
+        assert_eq!(last.meta.codec, codec::JPEG);
+    }
+    let all: Vec<u32> = frames(&broken).iter().map(|f| f.meta.frame_seq).collect();
+    assert!(all.windows(2).all(|p| p[1] == p[0] + 1), "{all:?}");
 
     viewer.send_bye(0, "done");
     assert!(matches!(host.outcome(), SessionOutcome::Accepted { .. }));

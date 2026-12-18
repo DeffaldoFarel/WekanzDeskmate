@@ -39,6 +39,7 @@ mod windows_source {
     use deskmate_core::capture::{CaptureError, DxgiAll, DxgiCapture, Frame, ScreenCapture};
 
     use deskmate_core::display::{self, Display};
+    use deskmate_core::video::h264::EncoderConfig;
 
     use crate::session::{Displays, FrameSource};
 
@@ -83,6 +84,26 @@ mod windows_source {
                 OpenCapture::All(c) => c.set_raw(raw),
             }
         }
+
+        // ADR-0010: the GPU path is for one display; "all displays" stays on
+        // the CPU path (BGRA, encoded by the session).
+        fn set_gpu_h264(&mut self, cfg: Option<EncoderConfig>) {
+            if let OpenCapture::One(c) = self {
+                c.set_gpu_h264(cfg);
+            }
+        }
+
+        fn force_keyframe(&mut self) {
+            if let OpenCapture::One(c) = self {
+                c.force_keyframe();
+            }
+        }
+
+        fn set_bitrate_kbps(&mut self, kbps: u32) {
+            if let OpenCapture::One(c) = self {
+                c.set_gpu_bitrate_kbps(kbps);
+            }
+        }
     }
 
     /// DXGI Desktop Duplication behind the [`FrameSource`] trait.
@@ -95,6 +116,8 @@ mod windows_source {
         last_size: (u16, u16),
         /// Packed BGRA instead of JPEG, replayed on every (re-)open.
         raw: bool,
+        /// GPU H.264 settings (ADR-0010), replayed on every (re-)open.
+        gpu: Option<EncoderConfig>,
         /// The last displays Windows reported.
         displays: Vec<Display>,
         /// Device name the viewer picked, kept while that display is away.
@@ -134,6 +157,7 @@ mod windows_source {
                 quality: 0,
                 last_size: (0, 0),
                 raw: false,
+                gpu: None,
                 displays: Vec::new(),
                 chosen: None,
                 shown: None,
@@ -209,6 +233,7 @@ mod windows_source {
                     opened.set_quality(self.quality);
                 }
                 opened.set_raw(self.raw);
+                opened.set_gpu_h264(self.gpu);
                 self.last_size = opened.size();
                 self.capture = Some(opened);
             }
@@ -277,6 +302,28 @@ mod windows_source {
             self.raw = raw;
             if let Some(capture) = self.capture.as_mut() {
                 capture.set_raw(raw);
+            }
+        }
+
+        fn set_gpu_h264(&mut self, cfg: Option<EncoderConfig>) {
+            self.gpu = cfg;
+            if let Some(capture) = self.capture.as_mut() {
+                capture.set_gpu_h264(cfg);
+            }
+        }
+
+        fn force_keyframe(&mut self) {
+            if let Some(capture) = self.capture.as_mut() {
+                capture.force_keyframe();
+            }
+        }
+
+        fn set_bitrate_kbps(&mut self, kbps: u32) {
+            if let Some(cfg) = self.gpu.as_mut() {
+                cfg.bitrate_kbps = kbps;
+            }
+            if let Some(capture) = self.capture.as_mut() {
+                capture.set_bitrate_kbps(kbps);
             }
         }
 
@@ -877,6 +924,19 @@ mod windows_hybrid {
         // Only the normal desktop: the helper streams JPEG (ADR-0009).
         fn set_raw(&mut self, raw: bool) {
             self.local.set_raw(raw);
+        }
+
+        // Likewise the GPU path (ADR-0010): the normal desktop only.
+        fn set_gpu_h264(&mut self, cfg: Option<deskmate_core::video::h264::EncoderConfig>) {
+            self.local.set_gpu_h264(cfg);
+        }
+
+        fn force_keyframe(&mut self) {
+            self.local.force_keyframe();
+        }
+
+        fn set_bitrate_kbps(&mut self, kbps: u32) {
+            self.local.set_bitrate_kbps(kbps);
         }
 
         // The helper and the lock screen show the primary display; the
