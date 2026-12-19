@@ -1,0 +1,90 @@
+GPU-5 — Pengukuran ulang jalur GPU (ADR-0010) dengan setup H264-7 (2026-12-18)
+==============================================================================
+
+Setup (sama dengan h264-7-measurements-2026-12-18.txt)
+- Host: deskmate-host (release, HEAD d745c90 = GPU-4) --headless di PC pengembangan, identitas &
+  password uji terpisah (APPDATA di folder scratch; password tidak dicatat). Layar utama
+  2560x1440, GPU NVIDIA RTX 5060 Ti, CPU 28 thread logis.
+- Gerakan di layar: jendela ffplay testsrc2 1280x720 @ 30 fps, sisanya desktop diam.
+- Viewer: deskmate-viewer (release) di PC yang sama, --h264, setiap run --duration 30.
+- Jalur: VPS 43.129.52.52 (relay TCP lewat internet) dan relay lokal 127.0.0.1 (seed uji sekali
+  pakai, kunci server tetap dipin, X-7). P2P tetap tidak bisa diukur (lihat H264-7).
+- CPU host = selisih TotalProcessorTime proses deskmate-host / waktu run (100% = satu core).
+- Log host per sesi menunjukkan jalurnya, contoh (VPS, max 1920):
+    h264: using hardware encoder "NVIDIA H.264 Encoder MFT" (texture input) for 1920x1080 @ 30 fps, 2000 kbps
+    capture: GPU H.264 at 1920x1080 on "NVIDIA H.264 Encoder MFT"
+    video: H.264 encoded by the capture (GPU) (was nothing)
+
+Hasil end-to-end (30 s per run) — GPU-5 vs H264-7
+-------------------------------------------------
+run                      ukuran     codec  fps   bitrate        latensi p95  CPU host   (H264-7: fps / kbit/s / CPU)
+VPS   H.264 max 1920     1920x1080  H.264  29.9   2 159 kbit/s    44 ms        3.1 %    (29.8 / 2 327 / 56.7 %)
+VPS   H.264 max 1280     1280x720   H.264  29.9   2 045 kbit/s    51 ms        3.5 %    (29.8 / 2 195 / 30.1 %)
+VPS   H.264 asli         2560x1440  H.264  29.9   1 921 kbit/s    44 ms        3.2 %    (29.9 / 1 930 / 32.9 %)
+lokal H.264 max 1920     1920x1080  H.264  30.0   2 105 kbit/s    <1 ms        3.4 %    (29.9 / 3 032 / 54.9 %)
+lokal H.264 max 1280     1280x720   H.264  30.0   2 054 kbit/s    <1 ms        2.5 %    (29.9 / 2 314 / 35.2 %)
+lokal MJPEG max 1920     1920x1080  JPEG   29.0  54 476 kbit/s    26 ms       73.1 %    (29.6 / 49 364 / 74.9 %)
+
+Catatan run:
+- Semua run H.264: 0 fragmen hilang, 0 KEYFRAME_REQUEST, 0 frame ditahan menunggu IDR; semua
+  frame H.264 berasal dari capture (GPU), tidak ada fallback ke encoder CPU.
+- Kriteria GPU-5: 1080p30 dari layar 1440p <= 20 % satu core -> 3,1 % (VPS) / 3,4 % (lokal);
+  fps >= 29 -> 29,9 / 30,0; bitrate dalam +-25 % H264-7 -> -7 % (VPS), -31 % (lokal, lihat di
+  bawah), 720p -7 % / -11 %, asli -0,5 %.
+- Bitrate lokal 1080p di luar +-25 % H264-7 (2 105 vs 3 032 kbit/s), ke arah lebih hemat. Target
+  encoder sama (2 000 kbit/s): run H264-7 itu melampaui target 52 %, run ini 5 %. Penyebab
+  pastinya tidak diselidiki; benchmark klip yang sama memberi bitrate setara untuk kedua
+  jalur (memori 2 121, tekstur 2 126 kbit/s), jadi bukan karena jalur GPU memberi kualitas
+  lebih rendah. Semua run lain dalam +-11 %.
+- Latensi lokal: RTT PING/PONG kini di bawah resolusi 1 ms setelah detik pertama (35 ms saat
+  menyambung). Di H264-7 PING antre di belakang encode CPU (~18 ms per frame) -> 27 ms.
+- MJPEG (jalur tidak berubah) sebagai pembanding: tetap ~73 % satu core.
+- Semua file .h264 ter-decode ffmpeg -v error tanpa satu pesan pun:
+    vps.h264     0 error, ukuran,frame = 1920,1080,897
+    e1280.h264   0 error, ukuran,frame = 1280,720,899
+    native.h264  0 error, ukuran,frame = 2560,1440,899
+    l.h264       0 error, ukuran,frame = 1920,1080,900
+    l1280.h264   0 error, ukuran,frame = 1280,720,900
+
+Rincian biaya CPU per frame (benchmark)
+---------------------------------------
+cargo test -p deskmate-core --release --lib -- --ignored --nocapture encoder_cost
+
+  scale 2560x1440 -> 1920x1080 (CPU) cpu  11.20 ms/frame  wall  11.82 ms/frame  out 8294400 B/frame  (1990656 kbit/s at 30 fps)
+  scale 2560x1440 -> 1280x720 (CPU)  cpu   5.21 ms/frame  wall   5.25 ms/frame  out 3686400 B/frame  (884736 kbit/s at 30 fps)
+  scale+NV12 2560x1440 -> 1920x1080 (GPU) cpu   0.21 ms/frame  wall   0.16 ms/frame  out      0 B/frame  (0 kbit/s at 30 fps)
+  scale+NV12 2560x1440 -> 1280x720 (GPU) cpu   0.21 ms/frame  wall   0.12 ms/frame  out      0 B/frame  (0 kbit/s at 30 fps)
+  BGRA -> NV12 (CPU) only            cpu   2.29 ms/frame  wall   2.31 ms/frame  out 3110400 B/frame  (746496 kbit/s at 30 fps)
+  H.264 hw (NVIDIA H.264 Encoder MFT) cpu   2.92 ms/frame  wall   4.91 ms/frame  out   8838 B/frame  (2121 kbit/s at 30 fps)
+    0 of 300 access units came out one call late (held by the encoder)
+  H.264 sw (H264 Encoder MFT)        cpu   7.92 ms/frame  wall   4.03 ms/frame  out   8079 B/frame  (1939 kbit/s at 30 fps)
+    0 of 300 access units came out one call late (held by the encoder)
+  H.264 hw texture (NVIDIA H.264 Encoder MFT) cpu   0.05 ms/frame  wall   1.84 ms/frame  out   8858 B/frame  (2126 kbit/s at 30 fps)
+    0 of 300 access units came out one call late; input pool 1
+  JPEG q70 (jpeg-encoder)            cpu   8.80 ms/frame  wall   8.94 ms/frame  out 120469 B/frame  (28913 kbit/s at 30 fps)
+  test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 361 filtered out; finished in 12.67s
+
+Kesimpulan
+----------
+1. Jalur GPU memangkas CPU host H.264 1080p30 dari 56,7 % ke 3,1 % satu core (~18x), 720p dari
+   30,1 % ke 3,5 %, ukuran asli dari 32,9 % ke 3,2 %. Sisa CPU ~1 s per 30 s adalah akuisisi
+   DXGI, enkripsi, fragmentasi, dan jaringan; ukuran stream hampir tidak berpengaruh lagi.
+2. Per frame: scale+NV12 di GPU 0,21 ms CPU (CPU path 11,2 + 2,3 ms), encode tekstur NVENC
+   0,05 ms CPU (memori: 2,9 ms). 0 dari 300 access unit terlambat, pool masukan 1 tekstur.
+3. fps 29,9-30,0 di semua run, bitrate tetap di sekitar target 2 000 kbit/s.
+4. Tanpa antrean encode di thread sesi, RTT di relay lokal turun ke <1 ms; lewat VPS tetap
+   dibatasi jaringan (44-51 ms p95).
+
+Uji manual di HP (2026-12-19, APK debug, host GPU-4 lewat VPS)
+---------------------------------------------------------------
+Diuji oleh pemilik; HP Samsung SM-S948B (Android 17), Wi-Fi 5 GHz.
+- Putaran 1 (host TIDAK elevated): gambar, pointer, ganti layar dan kunci PC jalan; layar
+  password membeku di HP (helper layar kunci gagal di-spawn: host bukan Administrator,
+  ADR-0003 -- kesalahan penyiapan uji, bukan regresi). Zoom trackpad tidak mengikuti pointer
+  (pekerjaan aplikasi terpisah, diperbaiki setelahnya).
+- Putaran 2 (host Run as administrator): layar password jalan (MJPEG dari helper, lalu kembali
+  ke H.264 GPU setelah dibuka), zoom mengikuti pointer. Pemilik: "aman keduanya".
+- Keluhan: cukup lag di 1080p. Yang terukur saat sesi "semua layar" 1920x1228: host 83 % satu
+  core (jalur CPU: komposit dua layar + scale + NV12 di CPU; bukan jalur GPU ADR-0010),
+  bitrate 6000 kbit/s; ping ke VPS dari HP 28 ms dan dari PC 20 ms, 0 % hilang. fps dan
+  latensi di HP tidak diukur.
