@@ -32,7 +32,7 @@ class DisplayMenu extends StatelessWidget {
               d.all
                   ? 'All displays (${d.width} × ${d.height})'
                   : 'Display ${i + 1} (${d.width} × ${d.height})'
-                      '${d.primary ? ', primary' : ''}',
+                        '${d.primary ? ', primary' : ''}',
             ),
           ),
       ],

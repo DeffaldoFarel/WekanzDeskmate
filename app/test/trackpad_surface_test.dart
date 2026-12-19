@@ -5,12 +5,15 @@ import 'package:deskmate/src/trackpad_surface.dart';
 
 void main() {
   gainTests();
+  zoomFollowTests();
   late List<(int, int)> moves;
+  late List<(int, int)> absolute;
   late List<bool> buttons;
   late List<int> scrolls;
 
   Future<void> pump(WidgetTester tester) async {
     moves = <(int, int)>[];
+    absolute = <(int, int)>[];
     buttons = <bool>[];
     scrolls = <int>[];
     await tester.pumpWidget(
@@ -24,6 +27,7 @@ void main() {
                 hostWidth: 800,
                 hostHeight: 400,
                 onMoveRel: (dx, dy) => moves.add((dx, dy)),
+                onMove: (nx, ny) => absolute.add((nx, ny)),
                 onButton: (down) => buttons.add(down),
                 onScroll: (v) => scrolls.add(v),
                 child: const ColoredBox(color: Colors.black),
@@ -82,16 +86,137 @@ void main() {
     await pump(tester);
     final a = await tester.startGesture(const Offset(380, 260), pointer: 1);
     final b = await tester.startGesture(const Offset(420, 260), pointer: 2);
-    await a.moveBy(const Offset(0, 50));
-    await b.moveBy(const Offset(0, 50));
-    await tester.pump();
+    // Both fingers move together, a little at a time, like a real scroll.
+    for (var i = 0; i < 10; i++) {
+      await a.moveBy(const Offset(0, 5));
+      await b.moveBy(const Offset(0, 5));
+      await tester.pump();
+    }
     await a.up();
     await b.up();
     await tester.pump();
 
     expect(scrolls, isNotEmpty);
+    expect(
+      tester.state<TrackpadSurfaceState>(find.byType(TrackpadSurface)).zoom,
+      1.0,
+      reason: 'a scroll does not zoom',
+    );
     expect(scrolls.first % 120, 0);
     expect(scrolls.first, lessThan(0), reason: 'drag down scrolls up');
+  });
+
+  testWidgets('pinch zooms the view without scrolling or clicking', (
+    tester,
+  ) async {
+    await pump(tester);
+    final state = tester.state<TrackpadSurfaceState>(
+      find.byType(TrackpadSurface),
+    );
+    final gainBefore = state.gain;
+    final a = await tester.startGesture(const Offset(380, 300), pointer: 1);
+    final b = await tester.startGesture(const Offset(420, 300), pointer: 2);
+    for (var i = 0; i < 10; i++) {
+      await a.moveBy(const Offset(-4, 0));
+      await b.moveBy(const Offset(4, 0));
+      await tester.pump();
+    }
+    await a.up();
+    await b.up();
+    await tester.pump();
+
+    expect(state.zoom, greaterThan(1.5));
+    expect(scrolls, isEmpty, reason: 'a pinch is not a scroll');
+    expect(buttons, isEmpty);
+    expect(moves, isEmpty);
+    expect(find.textContaining('×'), findsOneWidget);
+    // Zoomed in, the pointer moves as far as the finger over the enlarged
+    // picture: finer control.
+    expect(state.gain, closeTo(gainBefore / state.zoom, 1e-9));
+
+    // Pinching back in returns to the whole picture.
+    final c = await tester.startGesture(const Offset(340, 300), pointer: 3);
+    final d = await tester.startGesture(const Offset(460, 300), pointer: 4);
+    for (var i = 0; i < 10; i++) {
+      await c.moveBy(const Offset(5, 0));
+      await d.moveBy(const Offset(-5, 0));
+      await tester.pump();
+    }
+    await c.up();
+    await d.up();
+    await tester.pump();
+    expect(state.zoom, 1.0);
+    expect(find.textContaining('×'), findsNothing);
+  });
+}
+
+void zoomFollowTests() {
+  testWidgets('zoomed in, the view follows the pointer', (tester) async {
+    final absolute = <(int, int)>[];
+    final relative = <(int, int)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 400,
+              height: 400,
+              child: TrackpadSurface(
+                hostWidth: 400,
+                hostHeight: 400,
+                onMoveRel: (dx, dy) => relative.add((dx, dy)),
+                onMove: (nx, ny) => absolute.add((nx, ny)),
+                onButton: (_) {},
+                onScroll: (_) {},
+                child: const ColoredBox(
+                  key: ValueKey('picture'),
+                  color: Colors.black,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final a = await tester.startGesture(const Offset(380, 300), pointer: 1);
+    final b = await tester.startGesture(const Offset(420, 300), pointer: 2);
+    for (var i = 0; i < 10; i++) {
+      await a.moveBy(const Offset(-8, 0));
+      await b.moveBy(const Offset(8, 0));
+      await tester.pump();
+    }
+    await a.up();
+    await b.up();
+    await tester.pump();
+    final state = tester.state<TrackpadSurfaceState>(
+      find.byType(TrackpadSurface),
+    );
+    expect(state.zoom, 4.0);
+    final picture = find.byKey(const ValueKey('picture'));
+    final before = tester.getTopLeft(picture);
+
+    // Drag far to the right, in steps.
+    final g = await tester.startGesture(const Offset(300, 300), pointer: 3);
+    for (var i = 0; i < 40; i++) {
+      await g.moveBy(const Offset(10, 0));
+      await tester.pump();
+    }
+    await g.up();
+    await tester.pump();
+
+    expect(relative, isEmpty, reason: 'zoomed moves are absolute');
+    expect(absolute.first.$1, inInclusiveRange(32768, 34000));
+    final (nx, ny) = absolute.last;
+    expect(nx, greaterThan(absolute.first.$1));
+    expect(ny, inInclusiveRange(32000, 33500));
+    expect(
+      tester.getTopLeft(picture).dx,
+      lessThan(before.dx),
+      reason: 'the picture pans left as the pointer goes right',
+    );
+    // The pointer is still inside the 400 px surface (centre at x = 400).
+    final x = tester.getTopLeft(picture).dx + nx / 65535 * 1600;
+    expect(x, inInclusiveRange(200, 600));
   });
 }
 
@@ -113,6 +238,7 @@ void gainTests() {
                   hostWidth: w,
                   hostHeight: h,
                   onMoveRel: (_, _) {},
+                  onMove: (_, _) {},
                   onButton: (_) {},
                   onScroll: (_) {},
                   child: const ColoredBox(color: Colors.black),

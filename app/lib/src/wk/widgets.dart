@@ -27,7 +27,10 @@ class WkButton extends StatefulWidget {
     this.size = WkButtonSize.md,
     this.tooltip,
     this.expand = false,
-  }) : assert(label != null || icon != null, 'a button needs a label or an icon');
+  }) : assert(
+         label != null || icon != null,
+         'a button needs a label or an icon',
+       );
 
   final String? label;
   final IconData? icon;
@@ -97,8 +100,7 @@ class _WkButtonState extends State<WkButton> {
       mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (widget.icon != null)
-          Icon(widget.icon, size: _iconSize, color: fg),
+        if (widget.icon != null) Icon(widget.icon, size: _iconSize, color: fg),
         if (widget.icon != null && widget.label != null)
           SizedBox(width: _iconSize <= 12 ? 4 : 6),
         if (widget.label != null)
@@ -137,8 +139,8 @@ class _WkButtonState extends State<WkButton> {
         onTap: enabled ? widget.onPressed : null,
         hoverColor: switch (widget.variant) {
           WkButtonVariant.primary => Colors.transparent,
-          WkButtonVariant.secondary || WkButtonVariant.destructive =>
-            c.foreground.withValues(alpha: 0.05),
+          WkButtonVariant.secondary ||
+          WkButtonVariant.destructive => c.foreground.withValues(alpha: 0.05),
           WkButtonVariant.link => Colors.transparent,
           _ => c.accent,
         },
@@ -267,19 +269,17 @@ class _WkInputState extends State<WkInput> {
       onSubmitted: widget.onSubmitted,
       onChanged: widget.onChanged,
       cursorColor: c.foreground,
-      style: WkText.label(c).copyWith(fontWeight: FontWeight.w400, fontSize: 13),
+      style: WkText.label(c)
+          .copyWith(fontWeight: FontWeight.w400, fontSize: 13),
       decoration: InputDecoration(
         isDense: true,
         counterText: '',
         hintText: widget.hintText,
-        hintStyle: WkText.label(c, color: c.mutedForeground)
-            .copyWith(fontWeight: FontWeight.w400, fontSize: 13),
-        contentPadding: EdgeInsets.fromLTRB(
-          10,
-          6,
-          widget.obscure ? 36 : 10,
-          6,
-        ),
+        hintStyle: WkText.label(
+          c,
+          color: c.mutedForeground,
+        ).copyWith(fontWeight: FontWeight.w400, fontSize: 13),
+        contentPadding: EdgeInsets.fromLTRB(10, 6, widget.obscure ? 36 : 10, 6),
         filled: true,
         fillColor: c.isDark
             ? WkColors.blend(c.foreground, c.background, 0.045)
@@ -332,12 +332,13 @@ class _WkInputState extends State<WkInput> {
                     ? const SizedBox.shrink()
                     : Text(
                         widget.helper!,
-                        style: WkText.label(c, color: c.mutedForeground)
-                            .copyWith(fontWeight: FontWeight.w400),
+                        style: WkText.label(
+                          c,
+                          color: c.mutedForeground,
+                        ).copyWith(fontWeight: FontWeight.w400),
                       ),
               ),
-              if (counter != null)
-                Text(counter, style: WkText.monoCaption(c)),
+              if (counter != null) Text(counter, style: WkText.monoCaption(c)),
             ],
           ),
         ],

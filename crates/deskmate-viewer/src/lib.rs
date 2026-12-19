@@ -940,6 +940,17 @@ impl ViewerSession {
         )
     }
 
+    /// Ask the host for a keyframe now (`KEYFRAME_REQUEST{manual}`): what a
+    /// client does after it had to restart its H.264 decoder (ADR-0009).
+    pub fn request_keyframe(&mut self) -> Result<(), ViewerError> {
+        let ask = Message::KeyframeRequest(deskmate_core::protocol::msg::KeyframeRequest {
+            reason: deskmate_core::video::keyframe_reason::MANUAL,
+        })
+        .encode_payload()
+        .map_err(protocol)?;
+        self.send_sealed(msg_type::KEYFRAME_REQUEST, &ask)
+    }
+
     /// Send `BYE` and half-close the stream (the host reads the BYE and closes).
     pub fn close(&mut self, code: u8, reason: &str) -> Result<(), ViewerError> {
         let bye = Message::Bye(Bye {

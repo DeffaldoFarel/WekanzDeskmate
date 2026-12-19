@@ -12,11 +12,23 @@ void main() {
           body: DisplayMenu(
             displays: const [
               MobileDisplay(
-                  width: 2560, height: 1440, primary: true, all: false),
+                width: 2560,
+                height: 1440,
+                primary: true,
+                all: false,
+              ),
               MobileDisplay(
-                  width: 1440, height: 2560, primary: false, all: false),
+                width: 1440,
+                height: 2560,
+                primary: false,
+                all: false,
+              ),
               MobileDisplay(
-                  width: 4000, height: 2560, primary: false, all: true),
+                width: 4000,
+                height: 2560,
+                primary: false,
+                all: true,
+              ),
             ],
             current: 0,
             onSelected: (i) => picked = i,

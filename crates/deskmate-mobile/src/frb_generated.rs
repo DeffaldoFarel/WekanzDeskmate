@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1763956143;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1302123268;
 
 // Section: executor
 
@@ -192,6 +192,56 @@ fn wire__crate__api__MobileViewer_next_frame_impl(
                     let mut api_that_guard = api_that_guard.unwrap();
                     let output_ok =
                         crate::api::MobileViewer::next_frame(&mut *api_that_guard, api_wait_ms)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__MobileViewer_request_keyframe_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "MobileViewer_request_keyframe",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MobileViewer>,
+            >>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, true,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref_mut()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let mut api_that_guard = api_that_guard.unwrap();
+                    let output_ok =
+                        crate::api::MobileViewer::request_keyframe(&mut *api_that_guard)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -918,6 +968,7 @@ fn wire__crate__api__connect_viewer_impl(
             let api_host_id = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
             let api_local_config_toml = <Option<String>>::sse_decode(&mut deserializer);
+            let api_h264 = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -926,6 +977,7 @@ fn wire__crate__api__connect_viewer_impl(
                         api_host_id,
                         api_password,
                         api_local_config_toml,
+                        api_h264,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -959,6 +1011,7 @@ fn wire__crate__api__connect_viewer_with_seed_impl(
             let api_host_id = <String>::sse_decode(&mut deserializer);
             let api_password = <String>::sse_decode(&mut deserializer);
             let api_local_config_toml = <Option<String>>::sse_decode(&mut deserializer);
+            let api_h264 = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
@@ -967,6 +1020,7 @@ fn wire__crate__api__connect_viewer_with_seed_impl(
                         api_host_id,
                         api_password,
                         api_local_config_toml,
+                        api_h264,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1175,11 +1229,17 @@ impl SseDecode for crate::api::MobileFrame {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_data = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_codec = <u8>::sse_decode(deserializer);
+        let mut var_keyframe = <bool>::sse_decode(deserializer);
+        let mut var_tsUs = <u64>::sse_decode(deserializer);
         let mut var_width = <u16>::sse_decode(deserializer);
         let mut var_height = <u16>::sse_decode(deserializer);
         let mut var_frameSeq = <u32>::sse_decode(deserializer);
         return crate::api::MobileFrame {
             data: var_data,
+            codec: var_codec,
+            keyframe: var_keyframe,
+            ts_us: var_tsUs,
             width: var_width,
             height: var_height,
             frame_seq: var_frameSeq,
@@ -1216,6 +1276,9 @@ impl SseDecode for crate::api::MobileStats {
         let mut var_height = <u16>::sse_decode(deserializer);
         let mut var_displays = <Vec<crate::api::MobileDisplay>>::sse_decode(deserializer);
         let mut var_currentDisplay = <u8>::sse_decode(deserializer);
+        let mut var_codec = <u8>::sse_decode(deserializer);
+        let mut var_h264Frames = <u64>::sse_decode(deserializer);
+        let mut var_keyframeRequests = <u64>::sse_decode(deserializer);
         return crate::api::MobileStats {
             frames: var_frames,
             bytes: var_bytes,
@@ -1227,6 +1290,9 @@ impl SseDecode for crate::api::MobileStats {
             height: var_height,
             displays: var_displays,
             current_display: var_currentDisplay,
+            codec: var_codec,
+            h264_frames: var_h264Frames,
+            keyframe_requests: var_keyframeRequests,
         };
     }
 }
@@ -1325,26 +1391,29 @@ fn pde_ffi_dispatcher_primary_impl(
         1 => wire__crate__api__MobileViewer_close_impl(port, ptr, rust_vec_len, data_len),
         2 => wire__crate__api__MobileViewer_display_size_impl(port, ptr, rust_vec_len, data_len),
         3 => wire__crate__api__MobileViewer_next_frame_impl(port, ptr, rust_vec_len, data_len),
-        4 => wire__crate__api__MobileViewer_select_display_impl(port, ptr, rust_vec_len, data_len),
-        5 => wire__crate__api__MobileViewer_send_button_impl(port, ptr, rust_vec_len, data_len),
-        6 => wire__crate__api__MobileViewer_send_click_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__MobileViewer_send_combo_impl(port, ptr, rust_vec_len, data_len),
-        8 => wire__crate__api__MobileViewer_send_key_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__MobileViewer_send_move_impl(port, ptr, rust_vec_len, data_len),
-        10 => wire__crate__api__MobileViewer_send_move_rel_impl(port, ptr, rust_vec_len, data_len),
-        11 => wire__crate__api__MobileViewer_send_scroll_impl(port, ptr, rust_vec_len, data_len),
-        12 => wire__crate__api__MobileViewer_send_text_impl(port, ptr, rust_vec_len, data_len),
-        13 => wire__crate__api__MobileViewer_send_view_only_impl(port, ptr, rust_vec_len, data_len),
-        14 => {
+        4 => {
+            wire__crate__api__MobileViewer_request_keyframe_impl(port, ptr, rust_vec_len, data_len)
+        }
+        5 => wire__crate__api__MobileViewer_select_display_impl(port, ptr, rust_vec_len, data_len),
+        6 => wire__crate__api__MobileViewer_send_button_impl(port, ptr, rust_vec_len, data_len),
+        7 => wire__crate__api__MobileViewer_send_click_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__MobileViewer_send_combo_impl(port, ptr, rust_vec_len, data_len),
+        9 => wire__crate__api__MobileViewer_send_key_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__MobileViewer_send_move_impl(port, ptr, rust_vec_len, data_len),
+        11 => wire__crate__api__MobileViewer_send_move_rel_impl(port, ptr, rust_vec_len, data_len),
+        12 => wire__crate__api__MobileViewer_send_scroll_impl(port, ptr, rust_vec_len, data_len),
+        13 => wire__crate__api__MobileViewer_send_text_impl(port, ptr, rust_vec_len, data_len),
+        14 => wire__crate__api__MobileViewer_send_view_only_impl(port, ptr, rust_vec_len, data_len),
+        15 => {
             wire__crate__api__MobileViewer_set_video_options_impl(port, ptr, rust_vec_len, data_len)
         }
-        15 => wire__crate__api__MobileViewer_stats_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__MobileViewer_tick_impl(port, ptr, rust_vec_len, data_len),
-        17 => wire__crate__api__connect_viewer_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__connect_viewer_with_seed_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__device_id_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__device_id_from_seed_impl(port, ptr, rust_vec_len, data_len),
-        21 => wire__crate__api__resolve_server_config_impl(port, ptr, rust_vec_len, data_len),
+        16 => wire__crate__api__MobileViewer_stats_impl(port, ptr, rust_vec_len, data_len),
+        17 => wire__crate__api__MobileViewer_tick_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__connect_viewer_impl(port, ptr, rust_vec_len, data_len),
+        19 => wire__crate__api__connect_viewer_with_seed_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__device_id_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__device_id_from_seed_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__resolve_server_config_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -1401,6 +1470,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobileFrame {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.data.into_into_dart().into_dart(),
+            self.codec.into_into_dart().into_dart(),
+            self.keyframe.into_into_dart().into_dart(),
+            self.ts_us.into_into_dart().into_dart(),
             self.width.into_into_dart().into_dart(),
             self.height.into_into_dart().into_dart(),
             self.frame_seq.into_into_dart().into_dart(),
@@ -1451,6 +1523,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobileStats {
             self.height.into_into_dart().into_dart(),
             self.displays.into_into_dart().into_dart(),
             self.current_display.into_into_dart().into_dart(),
+            self.codec.into_into_dart().into_dart(),
+            self.h264_frames.into_into_dart().into_dart(),
+            self.keyframe_requests.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -1542,6 +1617,9 @@ impl SseEncode for crate::api::MobileFrame {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <Vec<u8>>::sse_encode(self.data, serializer);
+        <u8>::sse_encode(self.codec, serializer);
+        <bool>::sse_encode(self.keyframe, serializer);
+        <u64>::sse_encode(self.ts_us, serializer);
         <u16>::sse_encode(self.width, serializer);
         <u16>::sse_encode(self.height, serializer);
         <u32>::sse_encode(self.frame_seq, serializer);
@@ -1571,6 +1649,9 @@ impl SseEncode for crate::api::MobileStats {
         <u16>::sse_encode(self.height, serializer);
         <Vec<crate::api::MobileDisplay>>::sse_encode(self.displays, serializer);
         <u8>::sse_encode(self.current_display, serializer);
+        <u8>::sse_encode(self.codec, serializer);
+        <u64>::sse_encode(self.h264_frames, serializer);
+        <u64>::sse_encode(self.keyframe_requests, serializer);
     }
 }
 

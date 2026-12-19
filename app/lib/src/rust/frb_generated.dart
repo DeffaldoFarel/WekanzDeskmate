@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1763956143;
+  int get rustContentHash => -1302123268;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -88,6 +88,10 @@ abstract class RustLibApi extends BaseApi {
   Future<MobileFrame?> crateApiMobileViewerNextFrame({
     required MobileViewer that,
     required int waitMs,
+  });
+
+  Future<void> crateApiMobileViewerRequestKeyframe({
+    required MobileViewer that,
   });
 
   Future<void> crateApiMobileViewerSelectDisplay({
@@ -164,6 +168,7 @@ abstract class RustLibApi extends BaseApi {
     required String hostId,
     required String password,
     String? localConfigToml,
+    required bool h264,
   });
 
   Future<MobileViewer> crateApiConnectViewerWithSeed({
@@ -171,6 +176,7 @@ abstract class RustLibApi extends BaseApi {
     required String hostId,
     required String password,
     String? localConfigToml,
+    required bool h264,
   });
 
   Future<String> crateApiDeviceId({required String identityPath});
@@ -304,6 +310,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiMobileViewerRequestKeyframe({
+    required MobileViewer that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 4,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMobileViewerRequestKeyframeConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMobileViewerRequestKeyframeConstMeta =>
+      const TaskConstMeta(
+        debugName: "MobileViewer_request_keyframe",
+        argNames: ["that"],
+      );
+
+  @override
   Future<void> crateApiMobileViewerSelectDisplay({
     required MobileViewer that,
     required int index,
@@ -320,7 +362,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -358,7 +400,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 6,
             port: port_,
           );
         },
@@ -400,7 +442,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 7,
             port: port_,
           );
         },
@@ -440,7 +482,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 8,
             port: port_,
           );
         },
@@ -482,7 +524,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 9,
             port: port_,
           );
         },
@@ -522,7 +564,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -562,7 +604,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -602,7 +644,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 12,
             port: port_,
           );
         },
@@ -642,7 +684,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 13,
             port: port_,
           );
         },
@@ -680,7 +722,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 14,
             port: port_,
           );
         },
@@ -720,7 +762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 15,
             port: port_,
           );
         },
@@ -754,7 +796,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -785,7 +827,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 17,
             port: port_,
           );
         },
@@ -809,6 +851,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String hostId,
     required String password,
     String? localConfigToml,
+    required bool h264,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -818,45 +861,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_String(hostId, serializer);
           sse_encode_String(password, serializer);
           sse_encode_opt_String(localConfigToml, serializer);
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 17,
-            port: port_,
-          );
-        },
-        codec: SseCodec(
-          decodeSuccessData:
-              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiConnectViewerConstMeta,
-        argValues: [identityPath, hostId, password, localConfigToml],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiConnectViewerConstMeta => const TaskConstMeta(
-    debugName: "connect_viewer",
-    argNames: ["identityPath", "hostId", "password", "localConfigToml"],
-  );
-
-  @override
-  Future<MobileViewer> crateApiConnectViewerWithSeed({
-    required String seedHex,
-    required String hostId,
-    required String password,
-    String? localConfigToml,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(seedHex, serializer);
-          sse_encode_String(hostId, serializer);
-          sse_encode_String(password, serializer);
-          sse_encode_opt_String(localConfigToml, serializer);
+          sse_encode_bool(h264, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -869,8 +874,49 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
               sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer,
           decodeErrorData: sse_decode_String,
         ),
+        constMeta: kCrateApiConnectViewerConstMeta,
+        argValues: [identityPath, hostId, password, localConfigToml, h264],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiConnectViewerConstMeta => const TaskConstMeta(
+    debugName: "connect_viewer",
+    argNames: ["identityPath", "hostId", "password", "localConfigToml", "h264"],
+  );
+
+  @override
+  Future<MobileViewer> crateApiConnectViewerWithSeed({
+    required String seedHex,
+    required String hostId,
+    required String password,
+    String? localConfigToml,
+    required bool h264,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(seedHex, serializer);
+          sse_encode_String(hostId, serializer);
+          sse_encode_String(password, serializer);
+          sse_encode_opt_String(localConfigToml, serializer);
+          sse_encode_bool(h264, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerMobileViewer,
+          decodeErrorData: sse_decode_String,
+        ),
         constMeta: kCrateApiConnectViewerWithSeedConstMeta,
-        argValues: [seedHex, hostId, password, localConfigToml],
+        argValues: [seedHex, hostId, password, localConfigToml, h264],
         apiImpl: this,
       ),
     );
@@ -879,7 +925,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiConnectViewerWithSeedConstMeta =>
       const TaskConstMeta(
         debugName: "connect_viewer_with_seed",
-        argNames: ["seedHex", "hostId", "password", "localConfigToml"],
+        argNames: ["seedHex", "hostId", "password", "localConfigToml", "h264"],
       );
 
   @override
@@ -892,7 +938,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 20,
             port: port_,
           );
         },
@@ -920,7 +966,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 21,
             port: port_,
           );
         },
@@ -952,7 +998,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 22,
             port: port_,
           );
         },
@@ -1091,13 +1137,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileFrame dco_decode_mobile_frame(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 4)
-      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return MobileFrame(
       data: dco_decode_list_prim_u_8_strict(arr[0]),
-      width: dco_decode_u_16(arr[1]),
-      height: dco_decode_u_16(arr[2]),
-      frameSeq: dco_decode_u_32(arr[3]),
+      codec: dco_decode_u_8(arr[1]),
+      keyframe: dco_decode_bool(arr[2]),
+      tsUs: dco_decode_CastedPrimitive_u_64(arr[3]),
+      width: dco_decode_u_16(arr[4]),
+      height: dco_decode_u_16(arr[5]),
+      frameSeq: dco_decode_u_32(arr[6]),
     );
   }
 
@@ -1119,8 +1168,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileStats dco_decode_mobile_stats(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return MobileStats(
       frames: dco_decode_CastedPrimitive_u_64(arr[0]),
       bytes: dco_decode_CastedPrimitive_u_64(arr[1]),
@@ -1132,6 +1181,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       height: dco_decode_u_16(arr[7]),
       displays: dco_decode_list_mobile_display(arr[8]),
       currentDisplay: dco_decode_u_8(arr[9]),
+      codec: dco_decode_u_8(arr[10]),
+      h264Frames: dco_decode_CastedPrimitive_u_64(arr[11]),
+      keyframeRequests: dco_decode_CastedPrimitive_u_64(arr[12]),
     );
   }
 
@@ -1333,11 +1385,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileFrame sse_decode_mobile_frame(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_data = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_codec = sse_decode_u_8(deserializer);
+    var var_keyframe = sse_decode_bool(deserializer);
+    var var_tsUs = sse_decode_CastedPrimitive_u_64(deserializer);
     var var_width = sse_decode_u_16(deserializer);
     var var_height = sse_decode_u_16(deserializer);
     var var_frameSeq = sse_decode_u_32(deserializer);
     return MobileFrame(
       data: var_data,
+      codec: var_codec,
+      keyframe: var_keyframe,
+      tsUs: var_tsUs,
       width: var_width,
       height: var_height,
       frameSeq: var_frameSeq,
@@ -1374,6 +1432,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_height = sse_decode_u_16(deserializer);
     var var_displays = sse_decode_list_mobile_display(deserializer);
     var var_currentDisplay = sse_decode_u_8(deserializer);
+    var var_codec = sse_decode_u_8(deserializer);
+    var var_h264Frames = sse_decode_CastedPrimitive_u_64(deserializer);
+    var var_keyframeRequests = sse_decode_CastedPrimitive_u_64(deserializer);
     return MobileStats(
       frames: var_frames,
       bytes: var_bytes,
@@ -1385,6 +1446,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       height: var_height,
       displays: var_displays,
       currentDisplay: var_currentDisplay,
+      codec: var_codec,
+      h264Frames: var_h264Frames,
+      keyframeRequests: var_keyframeRequests,
     );
   }
 
@@ -1598,6 +1662,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_mobile_frame(MobileFrame self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_prim_u_8_strict(self.data, serializer);
+    sse_encode_u_8(self.codec, serializer);
+    sse_encode_bool(self.keyframe, serializer);
+    sse_encode_CastedPrimitive_u_64(self.tsUs, serializer);
     sse_encode_u_16(self.width, serializer);
     sse_encode_u_16(self.height, serializer);
     sse_encode_u_32(self.frameSeq, serializer);
@@ -1628,6 +1695,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_16(self.height, serializer);
     sse_encode_list_mobile_display(self.displays, serializer);
     sse_encode_u_8(self.currentDisplay, serializer);
+    sse_encode_u_8(self.codec, serializer);
+    sse_encode_CastedPrimitive_u_64(self.h264Frames, serializer);
+    sse_encode_CastedPrimitive_u_64(self.keyframeRequests, serializer);
   }
 
   @protected
@@ -1736,6 +1806,10 @@ class MobileViewerImpl extends RustOpaque implements MobileViewer {
   /// Wait up to `wait_ms` for the next whole frame (`None` on timeout).
   Future<MobileFrame?> nextFrame({required int waitMs}) => RustLib.instance.api
       .crateApiMobileViewerNextFrame(that: this, waitMs: waitMs);
+
+  /// Ask the host for an H.264 keyframe (after the decoder was restarted).
+  Future<void> requestKeyframe() =>
+      RustLib.instance.api.crateApiMobileViewerRequestKeyframe(that: this);
 
   /// Show display `index` of [`MobileStats::displays`].
   Future<void> selectDisplay({required int index}) => RustLib.instance.api

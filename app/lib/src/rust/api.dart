@@ -34,16 +34,19 @@ Future<String> deviceIdFromSeed({required String seedHex}) =>
 /// `identity_path` is a file in the app's private storage; it is created on
 /// first use. The server endpoint and pinned pubkey come from the core config
 /// ladder; `local_config_toml` is the app's optional `config.toml` text.
+/// `h264`: announce H.264 (ADR-0009); only when the app can decode it.
 Future<MobileViewer> connectViewer({
   required String identityPath,
   required String hostId,
   required String password,
   String? localConfigToml,
+  required bool h264,
 }) => RustLib.instance.api.crateApiConnectViewer(
   identityPath: identityPath,
   hostId: hostId,
   password: password,
   localConfigToml: localConfigToml,
+  h264: h264,
 );
 
 /// Like [`connect_viewer`], but the identity seed (64 hex chars) is supplied
@@ -54,11 +57,13 @@ Future<MobileViewer> connectViewerWithSeed({
   required String hostId,
   required String password,
   String? localConfigToml,
+  required bool h264,
 }) => RustLib.instance.api.crateApiConnectViewerWithSeed(
   seedHex: seedHex,
   hostId: hostId,
   password: password,
   localConfigToml: localConfigToml,
+  h264: h264,
 );
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<MobileViewer>>
@@ -71,6 +76,9 @@ abstract class MobileViewer implements RustOpaqueInterface {
 
   /// Wait up to `wait_ms` for the next whole frame (`None` on timeout).
   Future<MobileFrame?> nextFrame({required int waitMs});
+
+  /// Ask the host for an H.264 keyframe (after the decoder was restarted).
+  Future<void> requestKeyframe();
 
   /// Show display `index` of [`MobileStats::displays`].
   Future<void> selectDisplay({required int index});
@@ -160,10 +168,20 @@ class MobileDisplay {
           all == other.all;
 }
 
-/// One assembled video frame (JPEG, codec=3 MJPEG).
+/// One assembled video frame: a JPEG picture (`codec = 3`) or one H.264
+/// access unit in Annex-B (`codec = 0`, ADR-0009).
 class MobileFrame {
   /// The whole encoded frame.
   final Uint8List data;
+
+  /// `codec` value of the frame: 0 = H.264, 3 = JPEG.
+  final int codec;
+
+  /// An H.264 IDR (always true for JPEG).
+  final bool keyframe;
+
+  /// Host timestamp, microseconds (H.264 presentation time).
+  final int tsUs;
 
   /// Frame width in pixels.
   final int width;
@@ -176,6 +194,9 @@ class MobileFrame {
 
   const MobileFrame({
     required this.data,
+    required this.codec,
+    required this.keyframe,
+    required this.tsUs,
     required this.width,
     required this.height,
     required this.frameSeq,
@@ -183,7 +204,13 @@ class MobileFrame {
 
   @override
   int get hashCode =>
-      data.hashCode ^ width.hashCode ^ height.hashCode ^ frameSeq.hashCode;
+      data.hashCode ^
+      codec.hashCode ^
+      keyframe.hashCode ^
+      tsUs.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      frameSeq.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -191,6 +218,9 @@ class MobileFrame {
       other is MobileFrame &&
           runtimeType == other.runtimeType &&
           data == other.data &&
+          codec == other.codec &&
+          keyframe == other.keyframe &&
+          tsUs == other.tsUs &&
           width == other.width &&
           height == other.height &&
           frameSeq == other.frameSeq;
@@ -268,6 +298,16 @@ class MobileStats {
   /// Index of the display being shown.
   final int currentDisplay;
 
+  /// Codec of the stream from the last `VIDEO_CONFIG` (0 = H.264,
+  /// 3 = JPEG; 255 before the first one).
+  final int codec;
+
+  /// H.264 frames received.
+  final int h264Frames;
+
+  /// `KEYFRAME_REQUEST`s sent after a gap in the H.264 stream.
+  final int keyframeRequests;
+
   const MobileStats({
     required this.frames,
     required this.bytes,
@@ -279,6 +319,9 @@ class MobileStats {
     required this.height,
     required this.displays,
     required this.currentDisplay,
+    required this.codec,
+    required this.h264Frames,
+    required this.keyframeRequests,
   });
 
   @override
@@ -292,7 +335,10 @@ class MobileStats {
       width.hashCode ^
       height.hashCode ^
       displays.hashCode ^
-      currentDisplay.hashCode;
+      currentDisplay.hashCode ^
+      codec.hashCode ^
+      h264Frames.hashCode ^
+      keyframeRequests.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -308,5 +354,8 @@ class MobileStats {
           width == other.width &&
           height == other.height &&
           displays == other.displays &&
-          currentDisplay == other.currentDisplay;
+          currentDisplay == other.currentDisplay &&
+          codec == other.codec &&
+          h264Frames == other.h264Frames &&
+          keyframeRequests == other.keyframeRequests;
 }

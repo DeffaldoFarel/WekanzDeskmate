@@ -34,6 +34,9 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // H.264 decoder: MediaCodec into a Flutter Texture (ADR-0009).
+        val video = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "deskmate/video")
+        video.setMethodCallHandler(VideoDecoder(flutterEngine.renderer, video))
     }
 
     /**

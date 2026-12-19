@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'src/display_menu.dart';
+import 'src/h264_decoder.dart';
 import 'src/host_history.dart';
 import 'src/key_input.dart';
 import 'src/logbox.dart';
@@ -13,6 +14,7 @@ import 'src/trackpad_surface.dart';
 import 'src/remote_video.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
+import 'src/wk/scale.dart';
 import 'src/wk/theme.dart';
 import 'src/wk/widgets.dart';
 
@@ -44,6 +46,11 @@ class DeskmateApp extends StatelessWidget {
       darkTheme: buildWkTheme(Brightness.dark),
       themeMode: ThemeMode.system,
       debugShowCheckedModeBanner: false,
+      // Phones get the design system at mobile density (WkScale).
+      builder: (context, child) => WkScaled(
+        factor: Platform.isAndroid ? WkScale.mobile : 1,
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: const ConnectPage(),
     );
   }
@@ -64,6 +71,7 @@ class _ConnectPageState extends State<ConnectPage> {
   HostHistory _history = HostHistory();
 
   String _dir = '';
+
   /// The device identity seed (64 hex), unwrapped by the Android Keystore
   /// bridge in memory only — never stored as a plaintext file.
   String _seedHex = '';
@@ -80,6 +88,20 @@ class _ConnectPageState extends State<ConnectPage> {
 
   // --- video (F2-3) ---
   Uint8List? _frame;
+
+  // --- H.264 (ADR-0009): MediaCodec into a Texture; MJPEG when unavailable ---
+  /// The phone has an AVC decoder (checked once at start).
+  bool _h264Supported = false;
+
+  /// The decoder failed in this app run: connect without H.264 from now on.
+  bool _h264Broken = false;
+
+  /// The session reconnects only to switch to MJPEG.
+  bool _fallingBack = false;
+  H264Decoder? _h264;
+
+  /// Codec of the last frame shown (lock screen = JPEG even in H.264).
+  int _codec = VideoCodec.jpeg;
   int _videoW = 0;
   int _videoH = 0;
   DateTime? _connectedAt;
@@ -121,6 +143,43 @@ class _ConnectPageState extends State<ConnectPage> {
   // --- auto-reconnect (F2-8) ---
   bool _manualDisconnect = false;
 
+  /// Drop the decoder (and its texture) of the previous session.
+  void _resetVideo() {
+    _h264?.dispose();
+    _h264 = null;
+    _codec = VideoCodec.jpeg;
+  }
+
+  H264Decoder _decoderFor(MobileViewer viewer) {
+    final decoder = H264Decoder(
+      onFailure: (reason) => _onDecoderFailure(viewer, reason),
+      onKeyframeNeeded: () =>
+          unawaited(viewer.requestKeyframe().catchError((Object _) {})),
+    );
+    decoder.addListener(() {
+      if (decoder.rendered) _onFrameDecoded(0);
+    });
+    return decoder;
+  }
+
+  /// ADR-0009: the phone cannot decode the stream after all — reconnect
+  /// without the H.264 cap and stay on MJPEG for the rest of this app run.
+  void _onDecoderFailure(MobileViewer viewer, String reason) {
+    if (_h264Broken || _viewer != viewer) return;
+    _h264Broken = true;
+    _fallingBack = true;
+    _viewer = null; // the pump stops and reconnects
+    unawaited(viewer.close().catchError((Object _) {}));
+    if (!mounted) return;
+    setState(() {
+      _resetVideo();
+      _frame = null;
+      _state = SessionState.reconnecting;
+      _noticeInfo = true;
+      _notice = 'Video decoder failed — switching to MJPEG…';
+    });
+  }
+
   void _onFrameDecoded(int decodeMs) {
     if (_firstFrameMs != null || _connectedAt == null) return;
     _firstFrameMs = DateTime.now().difference(_connectedAt!).inMilliseconds;
@@ -139,6 +198,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final viewer = _viewer;
     _viewer = null;
     if (viewer != null) unawaited(viewer.close());
+    _h264?.dispose();
     _restoreSystemUi();
     _id.dispose();
     _password.dispose();
@@ -303,6 +363,7 @@ class _ConnectPageState extends State<ConnectPage> {
       } catch (_) {
         // Shown as unavailable; connecting still works.
       }
+      _h264Supported = Platform.isAndroid && await H264Decoder.supported();
       final cfg = await resolveServerConfig(localConfigToml: _localConfig);
       if (!mounted) return;
       setState(() {
@@ -377,6 +438,7 @@ class _ConnectPageState extends State<ConnectPage> {
         hostId: id,
         password: _password.text,
         localConfigToml: _localConfig,
+        h264: _h264Supported && !_h264Broken,
       );
       final size = await viewer.displaySize();
       unawaited(_rememberHost(id));
@@ -385,6 +447,7 @@ class _ConnectPageState extends State<ConnectPage> {
         return;
       }
       setState(() {
+        _resetVideo();
         _viewer = viewer;
         _videoW = size.$1;
         _videoH = size.$2;
@@ -424,7 +487,8 @@ class _ConnectPageState extends State<ConnectPage> {
         await viewer.tick();
         final frame = await viewer.nextFrame(waitMs: 50);
         final s = await viewer.stats();
-        if (!mounted || _viewer != viewer) return;
+        if (!mounted) return;
+        if (_viewer != viewer) break;
         final now = DateTime.now();
         final dtMs = now.difference(_sampleAt).inMilliseconds;
         final sampled = dtMs >= 500;
@@ -452,11 +516,25 @@ class _ConnectPageState extends State<ConnectPage> {
               _videoW = frame.width;
               _videoH = frame.height;
             }
-            _frame = frame.data;
+            if (frame.codec == VideoCodec.h264) {
+              // Every access unit goes to the decoder, in order.
+              (_h264 ??= _decoderFor(viewer)).feed(
+                data: frame.data,
+                width: frame.width,
+                height: frame.height,
+                tsUs: frame.tsUs,
+                keyframe: frame.keyframe,
+              );
+            } else {
+              _frame = frame.data;
+            }
+            _codec = frame.codec;
           }
         });
       } catch (e) {
         if (!mounted) return;
+        // A session given up on purpose (decoder fallback) ends here.
+        if (_viewer != viewer) break;
         if (_manualDisconnect) {
           setState(() {
             _viewer = null;
@@ -489,7 +567,10 @@ class _ConnectPageState extends State<ConnectPage> {
     final password = _password.text;
     for (var i = 0; i < _reconnectDelays.length; i++) {
       final attempt = i + 1;
-      await Future<void>.delayed(Duration(seconds: _reconnectDelays[i]));
+      // Switching to MJPEG needs no backoff: the host got our BYE.
+      final delay = i == 0 && _fallingBack ? 1 : _reconnectDelays[i];
+      _fallingBack = false;
+      await Future<void>.delayed(Duration(seconds: delay));
       if (!mounted || _manualDisconnect) return;
       setState(() {
         _noticeInfo = true;
@@ -501,6 +582,7 @@ class _ConnectPageState extends State<ConnectPage> {
           hostId: id,
           password: password,
           localConfigToml: _localConfig,
+          h264: _h264Supported && !_h264Broken,
         );
         final size = await viewer.displaySize();
         if (!mounted || _manualDisconnect) {
@@ -508,6 +590,7 @@ class _ConnectPageState extends State<ConnectPage> {
           return;
         }
         setState(() {
+          _resetVideo();
           _viewer = viewer;
           _videoW = size.$1;
           _videoH = size.$2;
@@ -582,6 +665,7 @@ class _ConnectPageState extends State<ConnectPage> {
       _noticeInfo = true;
       _notice = 'Session closed.';
       _frame = null;
+      _resetVideo();
       _fps = 0;
       _mbps = 0;
       _rttMs = null;
@@ -635,9 +719,7 @@ class _ConnectPageState extends State<ConnectPage> {
               onPressed: () => setState(() => _trackpad = !_trackpad),
             ),
             WkButton(
-              tooltip: _viewOnly
-                  ? 'Turn off view-only mode'
-                  : 'View-only mode',
+              tooltip: _viewOnly ? 'Turn off view-only mode' : 'View-only mode',
               icon: _viewOnly
                   ? Icons.visibility_off_outlined
                   : Icons.visibility_outlined,
@@ -772,8 +854,10 @@ class _ConnectPageState extends State<ConnectPage> {
                         const SizedBox(height: 4),
                         Text(
                           'Give this ID to the host owner to allow this phone.',
-                          style: WkText.label(c, color: c.mutedForeground)
-                              .copyWith(fontWeight: FontWeight.w400),
+                          style: WkText.label(
+                            c,
+                            color: c.mutedForeground,
+                          ).copyWith(fontWeight: FontWeight.w400),
                         ),
                       ],
                     ),
@@ -807,9 +891,7 @@ class _ConnectPageState extends State<ConnectPage> {
                       : _state == SessionState.reconnecting
                       ? 'Reconnecting…'
                       : 'Connect',
-                  icon: _state == SessionState.connecting
-                      ? null
-                      : Icons.link,
+                  icon: _state == SessionState.connecting ? null : Icons.link,
                   expand: true,
                   size: WkButtonSize.lg,
                   onPressed: busy ? null : _connect,
@@ -848,13 +930,17 @@ class _ConnectPageState extends State<ConnectPage> {
   }
 
   Widget _sessionView(BuildContext context) {
-    final video = _frame == null
-        ? Center(
-            child: Text(
-              'waiting for first frame…',
-              style: WkText.monoCaption(WkColors.dark, color: Colors.white70),
-            ),
-          )
+    final waiting = Center(
+      child: Text(
+        'waiting for first frame…',
+        style: WkText.monoCaption(WkColors.dark, color: Colors.white70),
+      ),
+    );
+    final h264 = _h264;
+    final video = _codec == VideoCodec.h264 && h264 != null
+        ? H264View(decoder: h264, placeholder: waiting)
+        : _frame == null
+        ? waiting
         : RemoteVideo(
             jpeg: _frame,
             onDecoded: (_, decodeMs) => _onFrameDecoded(decodeMs),
@@ -869,9 +955,12 @@ class _ConnectPageState extends State<ConnectPage> {
                 Positioned.fill(
                   child: _trackpad
                       ? TrackpadSurface(
+                          // Zoom and pan belong to one display.
+                          key: ValueKey(_currentDisplay),
                           hostWidth: _videoW,
                           hostHeight: _videoH,
                           onMoveRel: _sendMoveRel,
+                          onMove: _sendMove,
                           onButton: _sendButton,
                           onScroll: _sendScroll,
                           child: video,
@@ -915,7 +1004,8 @@ class _ConnectPageState extends State<ConnectPage> {
                           WkLogLine(
                             '${_fps.toStringAsFixed(1)} fps  •  '
                             '${_mbps.toStringAsFixed(1)} Mbps  •  '
-                            '${_rttMs?.toString() ?? '-'} ms',
+                            '${_rttMs?.toString() ?? '-'} ms  •  '
+                            '${_codec == VideoCodec.h264 ? 'H.264' : 'MJPEG'}',
                           ),
                         ],
                       ),

@@ -15,7 +15,7 @@ use deskmate_core::identity::DeviceIdentity;
 use deskmate_core::protocol::msg::DisplayEntry;
 use deskmate_core::transport::connect::{ConnectConfig, Link, connect};
 use deskmate_core::transport::punch::PunchConfig;
-use deskmate_viewer::{ViewerError, ViewerSession};
+use deskmate_viewer::{CLIENT_CAPS, CLIENT_CAPS_H264, ViewerError, ViewerSession};
 
 /// Version reported to the host for logs only.
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -48,10 +48,17 @@ pub fn resolve_server_config(
     })
 }
 
-/// One assembled video frame (JPEG, codec=3 MJPEG).
+/// One assembled video frame: a JPEG picture (`codec = 3`) or one H.264
+/// access unit in Annex-B (`codec = 0`, ADR-0009).
 pub struct MobileFrame {
     /// The whole encoded frame.
     pub data: Vec<u8>,
+    /// `codec` value of the frame: 0 = H.264, 3 = JPEG.
+    pub codec: u8,
+    /// An H.264 IDR (always true for JPEG).
+    pub keyframe: bool,
+    /// Host timestamp, microseconds (H.264 presentation time).
+    pub ts_us: u64,
     /// Frame width in pixels.
     pub width: u16,
     /// Frame height in pixels.
@@ -96,6 +103,13 @@ pub struct MobileStats {
     pub displays: Vec<MobileDisplay>,
     /// Index of the display being shown.
     pub current_display: u8,
+    /// Codec of the stream from the last `VIDEO_CONFIG` (0 = H.264,
+    /// 3 = JPEG; 255 before the first one).
+    pub codec: u8,
+    /// H.264 frames received.
+    pub h264_frames: u64,
+    /// `KEYFRAME_REQUEST`s sent after a gap in the H.264 stream.
+    pub keyframe_requests: u64,
 }
 
 /// An open, authenticated viewer session.
@@ -135,6 +149,9 @@ impl MobileViewer {
                 })
                 .collect(),
             current_display: list.current,
+            codec: self.session.video_config().map_or(u8::MAX, |c| c.codec),
+            h264_frames: s.h264_frames,
+            keyframe_requests: s.keyframe_requests,
         }
     }
 
@@ -149,6 +166,9 @@ impl MobileViewer {
         match self.session.next_frame(wait).map_err(viewer_error)? {
             Some(frame) => Ok(Some(MobileFrame {
                 data: frame.data,
+                codec: frame.meta.codec,
+                keyframe: frame.meta.keyframe,
+                ts_us: frame.meta.ts_us,
                 width: frame.meta.width,
                 height: frame.meta.height,
                 frame_seq: frame.meta.frame_seq,
@@ -223,6 +243,11 @@ impl MobileViewer {
         self.session.select_display(index).map_err(viewer_error)
     }
 
+    /// Ask the host for an H.264 keyframe (after the decoder was restarted).
+    pub fn request_keyframe(&mut self) -> Result<(), String> {
+        self.session.request_keyframe().map_err(viewer_error)
+    }
+
     /// Send `BYE` and half-close the session.
     pub fn close(&mut self) -> Result<(), String> {
         self.session.close(0, "bye").map_err(viewer_error)
@@ -251,15 +276,17 @@ pub fn device_id_from_seed(seed_hex: String) -> Result<String, String> {
 /// `identity_path` is a file in the app's private storage; it is created on
 /// first use. The server endpoint and pinned pubkey come from the core config
 /// ladder; `local_config_toml` is the app's optional `config.toml` text.
+/// `h264`: announce H.264 (ADR-0009); only when the app can decode it.
 pub fn connect_viewer(
     identity_path: String,
     host_id: String,
     password: String,
     local_config_toml: Option<String>,
+    h264: bool,
 ) -> Result<MobileViewer, String> {
     let identity =
         DeviceIdentity::load_or_create(Path::new(&identity_path)).map_err(|e| e.to_string())?;
-    connect_with_identity(identity, host_id, password, local_config_toml)
+    connect_with_identity(identity, host_id, password, local_config_toml, h264)
 }
 
 /// Like [`connect_viewer`], but the identity seed (64 hex chars) is supplied
@@ -270,9 +297,10 @@ pub fn connect_viewer_with_seed(
     host_id: String,
     password: String,
     local_config_toml: Option<String>,
+    h264: bool,
 ) -> Result<MobileViewer, String> {
     let identity = DeviceIdentity::from_seed_hex(&seed_hex).map_err(|e| e.to_string())?;
-    connect_with_identity(identity, host_id, password, local_config_toml)
+    connect_with_identity(identity, host_id, password, local_config_toml, h264)
 }
 
 fn connect_with_identity(
@@ -280,6 +308,7 @@ fn connect_with_identity(
     host_id: String,
     password: String,
     local_config_toml: Option<String>,
+    h264: bool,
 ) -> Result<MobileViewer, String> {
     let cfg = core_config::resolve_with_local_config(local_config_toml.as_deref())
         .map_err(|e| e.to_string())?;
@@ -313,13 +342,15 @@ fn connect_with_identity(
         }
     };
 
-    let session = ViewerSession::open(
+    let caps = if h264 { CLIENT_CAPS_H264 } else { CLIENT_CAPS };
+    let session = ViewerSession::open_with_caps(
         stream,
         &identity,
         host_id,
         &password,
         Some(host_pubkey),
         CLIENT_VERSION,
+        caps,
     )
     .map_err(viewer_error)?;
 
@@ -410,11 +441,29 @@ mod tests {
     struct TestCapture {
         seq: u32,
         display: usize,
+        /// The session asked for packed BGRA (H.264 viewer).
+        raw: bool,
     }
 
     impl FrameSource for TestCapture {
         fn next_frame(&mut self) -> Result<Frame, CaptureError> {
             self.seq += 1;
+            if self.raw {
+                let shift = self.seq as usize;
+                let mut data = vec![0u8; 64 * 48 * 4];
+                for (i, px) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    *px = [(i % 64 + shift) as u8, (i / 64 * 4) as u8, 90, 255];
+                }
+                return Ok(Frame {
+                    data,
+                    width: 64,
+                    height: 48,
+                    ts_us: u64::from(self.seq) * 100_000,
+                    codec: deskmate_core::capture::RAW_BGRA,
+                    keyframe: true,
+                    frame_seq: self.seq,
+                });
+            }
             Ok(Frame {
                 data: vec![0xAB; FRAME_LEN],
                 width: 64,
@@ -462,6 +511,10 @@ mod tests {
         fn select_display(&mut self, index: usize) {
             self.display = index;
         }
+
+        fn set_raw(&mut self, raw: bool) {
+            self.raw = raw;
+        }
     }
 
     fn id_of(identity: &DeviceIdentity) -> [u8; 9] {
@@ -490,7 +543,11 @@ mod tests {
                 require_consent: false,
                 rate_limiter: limiter,
                 consent: &AlwaysAccept,
-                capture: Box::new(TestCapture { seq: 0, display: 0 }),
+                capture: Box::new(TestCapture {
+                    seq: 0,
+                    display: 0,
+                    raw: false,
+                }),
                 input: Some(Box::new(RecordingSink::new())),
                 display: (64, 48),
                 fps: 10,
@@ -562,6 +619,8 @@ mod tests {
         assert_eq!(frame.height, 48);
         assert_eq!(frame.data.len(), FRAME_LEN);
         assert!(frame.frame_seq >= 1);
+        assert_eq!(frame.codec, codec::JPEG, "no H.264 without asking for it");
+        assert!(frame.keyframe);
 
         viewer.send_text("halo".to_owned(), false).unwrap();
         viewer.send_click(1000, 2000, true).unwrap();
@@ -578,6 +637,9 @@ mod tests {
 
         let stats = viewer.stats();
         assert!(stats.frames >= 1);
+        assert_eq!(stats.codec, codec::JPEG);
+        assert_eq!(stats.h264_frames, 0);
+        viewer.request_keyframe().unwrap();
         assert_eq!(stats.width, 64);
         assert_eq!(stats.height, 48);
         assert_eq!((stats.displays.len(), stats.current_display), (3, 0));
@@ -609,6 +671,54 @@ mod tests {
         }
         assert_eq!(viewer.stats().current_display, 2);
 
+        viewer.close().unwrap();
+        join.join().unwrap();
+    }
+
+    #[test]
+    fn an_h264_viewer_gets_h264_frames_with_codec_and_keyframe() {
+        #[cfg(windows)]
+        let available = {
+            use deskmate_core::video::h264::{EncoderConfig, H264Encoder};
+            H264Encoder::new(EncoderConfig::new(64, 48, 10)).is_ok()
+        };
+        #[cfg(not(windows))]
+        let available = false;
+
+        let (addr, host_id, join, _stop) = start_host("kopi-tubruk-2019");
+        let stream = std::net::TcpStream::connect(addr).unwrap();
+        let session = ViewerSession::open_with_caps(
+            stream,
+            &DeviceIdentity::generate().unwrap(),
+            host_id,
+            "kopi-tubruk-2019",
+            None,
+            CLIENT_VERSION,
+            CLIENT_CAPS_H264,
+        )
+        .unwrap();
+        let mut viewer = MobileViewer { session };
+
+        let mut frames = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(1200);
+        while Instant::now() < deadline {
+            viewer.tick().unwrap();
+            if let Some(f) = viewer.next_frame(100).unwrap() {
+                frames.push(f);
+            }
+        }
+        assert!(frames.len() >= 3, "only {} frames", frames.len());
+        if available {
+            assert!(frames.iter().all(|f| f.codec == codec::H264));
+            assert!(frames[0].keyframe, "the stream starts with an IDR");
+            assert!(frames.windows(2).all(|w| w[1].ts_us > w[0].ts_us));
+            let stats = viewer.stats();
+            assert_eq!(stats.codec, codec::H264);
+            assert_eq!(stats.h264_frames, frames.len() as u64);
+        } else {
+            assert!(frames.iter().all(|f| f.codec == codec::JPEG));
+        }
+        viewer.request_keyframe().unwrap();
         viewer.close().unwrap();
         join.join().unwrap();
     }

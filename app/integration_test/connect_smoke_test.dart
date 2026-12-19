@@ -50,6 +50,8 @@ void main() {
       hostId: _hostId,
       password: _password,
       localConfigToml: configToml,
+      // This smoke test decodes the first frame as JPEG.
+      h264: false,
     );
 
     final (width, height) = await viewer.displaySize();
