@@ -16,6 +16,14 @@ Satu task = satu commit (`GPU-N: …`). Mulai setelah ADR-0010 diterima pemilik.
   - Terima: test integrasi loopback H264-4 tetap lulus; test baru: sumber GPU palsu → frame `codec = 0` diteruskan dengan `frame_seq` berurutan, `KEYFRAME_REQUEST` dan "setelah JPEG" sampai ke sumber, bitrate berubah saat quality berubah; sumber gagal → jalur CPU.
 - [x] **GPU-5** Ukur ulang dengan setup H264-7 (VPS + relay lokal, 1080p / 720p / asli, ffplay testsrc2), catat di `docs/test-evidence/`.
   - Terima: H.264 1080p30 dari layar 1440p **≤ 20 % satu core** CPU host (H264-7: 57 %), fps ≥ 29, bitrate dalam ±25 % H264-7, semua file `.h264` ter-decode tanpa error; uji manual di HP (APK debug): gambar dan pointer tampil benar, ganti layar dan kunci/buka PC tetap jalan.
+- [ ] **GPU-6** Rotasi di GPU (ADR-0010 Amandemen 1 butir 1): tekstur desktop yang diputar ditegakkan dengan Video Processor (BGRA→BGRA), lalu pointer, scale, NV12 dan encode seperti layar biasa. Periksa dulu dukungan rotasi driver.
+  - File: `crates/deskmate-core/src/capture/gpu.rs`, `crates/deskmate-core/src/capture/windows.rs`.
+  - Terima: test GPU vs jalur CPU (`pack_bgra`) untuk rotasi 90/180/270 pada gambar uji; di layar potret asli frame pertama `codec = 0` IDR pada ukuran tegak, pointer di posisi yang sama dengan jalur CPU, `ffmpeg` men-decode tanpa error; tanpa dukungan rotasi → BGRA mentah (jalur CPU) dengan log.
+- [ ] **GPU-7** "Semua layar" di GPU (butir 2–4): satu device bersama, komposit ke tekstur union, satu converter dan encoder; host meneruskan mode GPU ke `DxgiAll`.
+  - File: `crates/deskmate-core/src/capture/windows.rs`, `crates/deskmate-core/src/capture/gpu.rs`, `crates/deskmate-host/src/capture.rs`.
+  - Terima: test posisi layar dan pointer di union sama dengan jalur CPU; di desktop asli dua layar stream `codec = 0` ter-decode tanpa error; adapter berbeda atau ukuran di luar batas encoder → jalur CPU dengan log.
+- [ ] **GPU-8** Ukur ulang dengan setup GPU-5 (layar potret dan "semua layar"), uji HP (APK debug, host Run as administrator), catat di `docs/test-evidence/`.
+  - Terima: layar diputar 1080p30 ≤ 20 % satu core; "semua layar" 1920 px ≤ 25 % (GPU-5: 83 %), fps ≥ 29 saat ada gerakan; pemilik mengonfirmasi gambar, pointer, ganti layar dan kunci PC.
 
 ## Catatan
 

@@ -1,6 +1,6 @@
 # ADR-0010 — Jalur video di GPU: scale + BGRA→NV12 di D3D11, tekstur langsung ke encoder
 
-- Status: Diterima (2026-12-18, disetujui pemilik)
+- Status: Diterima (2026-12-18, disetujui pemilik); Amandemen 1 diterima (2026-12-19, disetujui pemilik)
 - Konteks: ADR-0009 §1 menunda jalur GPU "bila CPU host masih > 15 % (PRD §8)".
   Pengukuran H264-7 (`docs/test-evidence/h264-7-measurements-2026-12-18.txt`)
   menunjukkan H.264 1080p dari layar 2560×1440 memakan **57 % satu core** di host,
@@ -82,3 +82,65 @@
   GPU→CPU→GPU; separuh jalan dengan kerumitan yang hampir sama.
 - **Turunkan default `max_edge` saja:** sudah dipakai di HP (1280), tapi tidak
   menolong viewer yang memilih 1080p atau ukuran asli.
+
+## Amandemen 1 (2026-12-19, diterima) — layar diputar dan "semua layar" di GPU
+
+### Konteks
+
+Keputusan 6 membiarkan layar diputar dan "semua layar" di jalur CPU. Uji HP
+GPU-5 (layar 2560×1440 + layar potret 1440×2560):
+
+- "semua layar" di 1920×1228: host **83 % satu core** (satu layar lewat GPU: 3 %);
+- pemilik melaporkan lag dan ping tinggi hanya di mode itu. PING dilayani thread
+  sesi yang sama dengan pengolahan gambar, jadi ikut antre (pola yang sama
+  dengan H264-7);
+- layar potret yang dipilih sendirian juga jatuh ke jalur CPU (rotasi).
+
+Jalur CPU "semua layar" menyalin setiap layar utuh ke CPU, memutar, menyusun
+gambar 4000×2560 (±41 MB), mengecilkannya, lalu mengonversi ke NV12.
+
+### Keputusan
+
+Mengganti dua butir pengecualian di keputusan 6 (layar diputar; "semua layar").
+
+1. **Rotasi di GPU.** Tekstur desktop yang diputar lebih dulu ditegakkan dengan
+   satu `VideoProcessorBlt` BGRA→BGRA (`VideoProcessorSetStreamRotation`) ke
+   tekstur kerja berukuran desktop. Setelah itu jalurnya sama dengan layar biasa:
+   pointer ditempel di gambar yang sudah tegak (kode sekarang, tanpa hitungan
+   koordinat baru), lalu scale + NV12.
+2. **"Semua layar" disusun di GPU.** Semua duplikasi dibuka pada **satu device
+   D3D11 bersama**. Tiap layar menghasilkan tekstur tegak berpointer; tekstur itu
+   disalin (`CopySubresourceRegion`) ke satu tekstur union pada offset-nya. Area
+   tanpa layar tetap hitam. Lalu satu Video Processor (union → ukuran stream) dan
+   satu encoder. Frame keluar bila salah satu layar berubah, seperti sekarang.
+3. **Kontrak host tidak berubah.** `DxgiAll` mendapat API GPU yang sama dengan
+   `DxgiCapture` (`set_gpu_h264`, `force_keyframe`, `set_gpu_bitrate_kbps`);
+   `VideoPipeline`, aturan IDR, wire protocol, dan aplikasi tidak berubah. Cara
+   menyusun di ADR-0008 butir 3 tetap sama, hanya tempatnya pindah ke GPU.
+4. **Cadangan CPU tetap**, otomatis dan tercatat di log, bila:
+   - layar-layar tidak berada di satu adapter (device tidak bisa dibagi);
+   - Video Processor tidak mendukung rotasi yang diperlukan;
+   - ukuran stream melampaui batas encoder (H.264 NVENC ±4096 px per sisi;
+     union layar besar di ukuran asli bisa melewatinya);
+   - alasan yang sudah ada di keputusan 6 (tanpa MFT D3D11-aware, error D3D/MF).
+5. **Tanpa dependensi baru.** API ada di fitur `windows` yang sudah aktif. Bila
+   ternyata perlu fitur tambahan, task berhenti dan bertanya.
+
+### Konsekuensi
+
+- Target (diukur seperti GPU-5): layar diputar 1080p30 **≤ 20 %** satu core;
+  "semua layar" 1920 px **≤ 25 %** satu core (dari 83 %), fps ≥ 29 saat ada
+  gerakan.
+- `DxgiCapture` harus bisa memakai device dari luar; tekstur union (±41 MB di
+  GPU untuk susunan uji) hanya ada saat "semua layar" dipilih.
+- Belum diverifikasi: dukungan rotasi Video Processor di driver yang ada, dan
+  apakah dua layar uji berada di satu adapter. Keduanya diperiksa di awal task;
+  bila gagal, jalur CPU tetap dipakai dan hasilnya dilaporkan.
+- Test membandingkan hasil GPU dengan jalur CPU (rotasi 90/180/270, posisi
+  layar di union, posisi pointer).
+
+### Task
+
+1. **GPU-6** rotasi di GPU (satu layar).
+2. **GPU-7** "semua layar" di GPU, termasuk penerusan di host.
+3. **GPU-8** ukur ulang CPU/ping dan uji HP.
