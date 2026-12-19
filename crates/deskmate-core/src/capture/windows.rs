@@ -96,9 +96,6 @@ pub struct DxgiCapture {
     /// Monotonic origin for `Frame::ts_us`.
     started: Instant,
     frame_seq: u32,
-    /// Set by `reinit`: the next acquisition must encode the desktop even if DXGI
-    /// reports "nothing changed" (a fresh duplication of a static desktop).
-    force_next: bool,
     /// How long `AcquireNextFrame` waits for a change.
     wait_ms: u32,
     /// Hand out packed BGRA ([`RAW_BGRA`]) instead of JPEG (ADR-0009).
@@ -531,7 +528,6 @@ impl DxgiCapture {
             started: Instant::now(),
             frame_seq: 0,
             wait_ms: FRAME_WAIT_MS,
-            force_next: false,
             raw: false,
             gpu: Box::default(),
             staging_current: false,
@@ -677,7 +673,6 @@ impl DxgiCapture {
         );
         self.out_size = scaled_size(self.surface_out, self.target_edge);
         self.session = Some(session);
-        self.force_next = true;
         Ok(())
     }
 
@@ -1111,8 +1106,9 @@ impl DxgiCapture {
         resource: Option<IDXGIResource>,
     ) -> Result<bool, CaptureError> {
         let first = !self.staging_current && !self.clean_current;
-        let desktop_changed =
-            info.LastPresentTime != 0 || info.AccumulatedFrames != 0 || first || self.force_next;
+        // Until we hold a desktop picture, only a present brings one: a new
+        // duplication first reports just the pointer, over an empty surface.
+        let desktop_changed = info.LastPresentTime != 0 || (!first && info.AccumulatedFrames != 0);
 
         // Pointer state (cursor shape + position) rides on any acquisition:
         // DXGI reports a cursor-only move as a frame with no new desktop image.
@@ -1142,7 +1138,7 @@ impl DxgiCapture {
 
         let desktop: Option<ID3D11Texture2D> = if desktop_changed {
             let Some(resource) = resource else {
-                return if first || self.force_next {
+                return if first {
                     Ok(false)
                 } else {
                     Err(CaptureError::Internal(
@@ -1163,7 +1159,6 @@ impl DxgiCapture {
         if self.gpu_wanted() {
             match self.gpu_frame(session, desktop.as_ref()) {
                 Ok(()) => {
-                    self.force_next = false;
                     self.via_gpu = true;
                     return Ok(true);
                 }
@@ -1189,7 +1184,6 @@ impl DxgiCapture {
                 unsafe { session.context.CopyResource(&staging, texture) };
                 self.staging_current = true;
                 self.clean_current = false;
-                self.force_next = false;
             }
             None if !self.staging_current => match (&self.gpu.clean, self.clean_current) {
                 // The latest desktop went to the GPU path: take it from there.
@@ -2195,19 +2189,6 @@ mod tests {
         );
     }
 
-    /// The newest frame after the desktop has had a moment to present: the
-    /// first frame of a fresh duplication can still be empty.
-    fn settled(cap: &mut DxgiCapture, mut frame: Frame) -> Frame {
-        for _ in 0..5 {
-            match cap.next_frame() {
-                Ok(next) => frame = next,
-                Err(e) if e.is_timeout() => {}
-                Err(e) => panic!("capture failed: {e}"),
-            }
-        }
-        frame
-    }
-
     /// The first rotated display, if this machine has one.
     fn open_rotated() -> Option<Guarded> {
         (0..4).find_map(|i| {
@@ -2237,7 +2218,7 @@ mod tests {
                 return;
             };
             assert_eq!(frame.codec, RAW_BGRA);
-            settled(&mut cap, frame)
+            frame
         };
 
         let Some(mut cap) = open_rotated() else {
@@ -2262,31 +2243,14 @@ mod tests {
         let rotation = cap.session.as_ref().expect("session").rotation;
 
         let mut stream = vec![first.clone()];
-        cap.set_wait_ms(200);
         for _ in 0..5 {
-            match cap.next_frame() {
-                Ok(frame) => stream.push(frame),
-                Err(e) if e.is_timeout() => {}
-                Err(e) => panic!("capture failed: {e}"),
-            }
+            stream.extend(regrab(&mut cap));
         }
-        // An IDR of the latest desktop, to compare on its own.
-        cap.force_keyframe();
-        let latest = regrab(&mut cap);
-        let picture_frame = latest
-            .iter()
-            .find(|f| f.keyframe)
-            .expect("an IDR on request")
-            .clone();
-        stream.extend(latest);
         assert_decodes_cleanly("gpu-rotated", &stream);
 
-        let Some((picture, errors)) = ffmpeg_decode(
-            "gpu-rotated",
-            &picture_frame.data,
-            picture_frame.width,
-            picture_frame.height,
-        ) else {
+        let Some((picture, errors)) =
+            ffmpeg_decode("gpu-rotated", &first.data, first.width, first.height)
+        else {
             eprintln!("skipping: ffmpeg not found");
             return;
         };
@@ -2323,6 +2287,33 @@ mod tests {
         assert!(frame.keyframe, "no IDR after the resize");
         assert_eq!(frame.height, 1280, "{}x{}", frame.width, frame.height);
         assert_decodes_cleanly("gpu-rotated-1280", &small);
+    }
+
+    #[test]
+    fn a_fresh_capture_never_hands_out_an_empty_desktop() {
+        // A new duplication first reports only the pointer, with nothing in
+        // its surface yet; the desktop (alpha 255) comes right after.
+        fn check(cap: &mut DxgiCapture, when: &str) {
+            let Some(frame) = first_frame(cap) else {
+                return;
+            };
+            let pixels = frame.data.len() / 4;
+            let painted = frame.data.iter().skip(3).step_by(4).filter(|&&a| a != 0);
+            let painted = painted.count();
+            assert!(
+                painted > pixels / 2,
+                "{when}: only {painted} of {pixels} pixels hold a desktop"
+            );
+        }
+        for index in 0..4 {
+            let Some(mut cap) = open_or_skip(index) else {
+                continue;
+            };
+            cap.set_raw(true);
+            check(&mut cap, "new capture");
+            cap.reinit().expect("re-open");
+            check(&mut cap, "re-opened capture");
+        }
     }
 
     #[test]
