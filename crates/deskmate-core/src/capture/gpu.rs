@@ -24,6 +24,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::Interface;
 
 use super::CaptureError;
+use super::mjpeg::Rotation;
 
 /// Most output textures [`Nv12Converter::convert_into`] keeps a view for.
 /// An encoder's input pool is a handful of textures; past this the cache
@@ -246,13 +247,22 @@ impl Nv12Converter {
         input: (u32, u32),
         output: (u32, u32),
     ) -> Result<Nv12Converter, CaptureError> {
+        Self::build(device, input, output, Pass::Nv12)
+    }
+
+    fn build(
+        device: &ID3D11Device,
+        input: (u32, u32),
+        output: (u32, u32),
+        pass: Pass,
+    ) -> Result<Nv12Converter, CaptureError> {
         if input.0 == 0 || input.1 == 0 || output.0 == 0 || output.1 == 0 {
             return Err(CaptureError::Unavailable(format!(
                 "cannot convert {}x{} to {}x{}",
                 input.0, input.1, output.0, output.1
             )));
         }
-        if !output.0.is_multiple_of(2) || !output.1.is_multiple_of(2) {
+        if pass == Pass::Nv12 && (!output.0.is_multiple_of(2) || !output.1.is_multiple_of(2)) {
             return Err(CaptureError::Unavailable(format!(
                 "NV12 needs even dimensions, got {}x{}",
                 output.0, output.1
@@ -299,10 +309,26 @@ impl Nv12Converter {
                 "video processor cannot read BGRA".to_owned(),
             ));
         }
-        if nv12 & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
-            return Err(CaptureError::Unavailable(
-                "video processor cannot write NV12".to_owned(),
-            ));
+        let (name, support) = match pass {
+            Pass::Nv12 => ("NV12", nv12),
+            Pass::Upright(_) => ("BGRA", bgra),
+        };
+        if support & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT.0 as u32 == 0 {
+            return Err(CaptureError::Unavailable(format!(
+                "video processor cannot write {name}"
+            )));
+        }
+        if let Pass::Upright(_) = pass {
+            // SAFETY: plain query on a valid enumerator.
+            let mut caps = D3D11_VIDEO_PROCESSOR_CAPS::default();
+            // SAFETY: `caps` is a live local it writes into.
+            unsafe { enumerator.GetVideoProcessorCaps(&mut caps) }
+                .map_err(|e| win_err("GetVideoProcessorCaps", e))?;
+            if caps.FeatureCaps & D3D11_VIDEO_PROCESSOR_FEATURE_CAPS_ROTATION.0 as u32 == 0 {
+                return Err(CaptureError::Unavailable(
+                    "video processor cannot rotate".to_owned(),
+                ));
+            }
         }
         // SAFETY: valid enumerator; rate conversion 0 is always present.
         let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }
@@ -328,13 +354,27 @@ impl Nv12Converter {
             // picture should match the CPU path.
             video_context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
             video_context.VideoProcessorSetStreamColorSpace(&processor, 0, &rgb);
-            video_context.VideoProcessorSetOutputColorSpace(&processor, &yuv);
+            match pass {
+                Pass::Nv12 => video_context.VideoProcessorSetOutputColorSpace(&processor, &yuv),
+                Pass::Upright(rotation) => {
+                    video_context.VideoProcessorSetOutputColorSpace(&processor, &rgb);
+                    video_context.VideoProcessorSetStreamRotation(
+                        &processor,
+                        0,
+                        true,
+                        video_rotation(rotation),
+                    );
+                }
+            }
             video_context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&source));
             video_context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
             video_context.VideoProcessorSetOutputTargetRect(&processor, true, Some(&dest));
         }
 
-        let target = create_nv12_texture(device, output.0, output.1)?;
+        let target = match pass {
+            Pass::Nv12 => create_nv12_texture(device, output.0, output.1)?,
+            Pass::Upright(_) => create_bgra_texture(device, output.0, output.1)?,
+        };
         Ok(Nv12Converter {
             video_device,
             video_context,
@@ -478,6 +518,54 @@ impl Nv12Converter {
     }
 }
 
+/// What one [`Nv12Converter`] blit produces (the machinery is shared with
+/// [`Rotator`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Scale and convert to NV12.
+    Nv12,
+    /// Turn a rotated desktop upright, BGRA to BGRA at full size.
+    Upright(Rotation),
+}
+
+fn video_rotation(rotation: Rotation) -> D3D11_VIDEO_PROCESSOR_ROTATION {
+    match rotation {
+        Rotation::None => D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY,
+        Rotation::Rot90 => D3D11_VIDEO_PROCESSOR_ROTATION_90,
+        Rotation::Rot180 => D3D11_VIDEO_PROCESSOR_ROTATION_180,
+        Rotation::Rot270 => D3D11_VIDEO_PROCESSOR_ROTATION_270,
+    }
+}
+
+/// Rotated BGRA desktop texture → upright BGRA texture, on the GPU
+/// (ADR-0010 Amendment 1). The same turn as the CPU path's
+/// [`crate::capture::mjpeg::pack_bgra`].
+pub struct Rotator(Nv12Converter);
+
+impl Rotator {
+    /// A rotator for a `surface`-sized source (the panel's own, unrotated
+    /// size). [`CaptureError::Unavailable`] when the Video Processor cannot
+    /// rotate, besides the reasons of [`Nv12Converter::new`].
+    pub fn new(
+        device: &ID3D11Device,
+        surface: (u32, u32),
+        rotation: Rotation,
+    ) -> Result<Rotator, CaptureError> {
+        let upright = rotation.apply(surface.0, surface.1);
+        Nv12Converter::build(device, surface, upright, Pass::Upright(rotation)).map(Rotator)
+    }
+
+    /// Size of the upright picture.
+    pub fn output_size(&self) -> (u32, u32) {
+        self.0.output_size()
+    }
+
+    /// Turn `src` upright; the result is valid until the next call.
+    pub fn rotate(&mut self, src: &ID3D11Texture2D) -> Result<&ID3D11Texture2D, CaptureError> {
+        self.0.convert(src)
+    }
+}
+
 fn check_size(texture: &ID3D11Texture2D, want: (u32, u32), what: &str) -> Result<(), CaptureError> {
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: valid texture; `desc` is a live local it writes into.
@@ -572,6 +660,39 @@ pub(crate) mod testing {
         out
     }
 
+    /// The BGRA texture `src` read back, packed.
+    pub(crate) fn read_bgra(
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        src: &ID3D11Texture2D,
+    ) -> Vec<u8> {
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: valid texture; `desc` is a live local.
+        unsafe { src.GetDesc(&mut desc) };
+        let (row, h) = (desc.Width as usize * 4, desc.Height as usize);
+        let staging = create_bgra_readback(device, desc.Width, desc.Height)
+            .expect("CreateTexture2D(BGRA staging)");
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let mut out = vec![0u8; row * h];
+        // SAFETY: same size and format; the staging texture is CPU-readable.
+        // After Map, `pData` holds `h` rows `RowPitch` bytes apart until
+        // Unmap; we copy out and keep no pointer.
+        unsafe {
+            context.CopyResource(&staging, src);
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .expect("Map(BGRA)");
+            let pitch = mapped.RowPitch as usize;
+            let base = mapped.pData as *const u8;
+            for y in 0..h {
+                let line = std::slice::from_raw_parts(base.add(y * pitch), row);
+                out[y * row..(y + 1) * row].copy_from_slice(line);
+            }
+            context.Unmap(&staging, 0);
+        }
+        out
+    }
+
     /// Block until the GPU has finished everything queued so far.
     pub(crate) fn finish(device: &ID3D11Device, context: &ID3D11DeviceContext) {
         let desc = D3D11_QUERY_DESC {
@@ -605,9 +726,9 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{read_nv12, upload_bgra};
+    use super::testing::{read_bgra, read_nv12, upload_bgra};
     use super::*;
-    use crate::capture::mjpeg::scale_bgra;
+    use crate::capture::mjpeg::{pack_bgra, scale_bgra};
     use crate::video::h264::bgra_to_nv12;
 
     const SW: u32 = 2560;
@@ -761,6 +882,56 @@ mod tests {
     #[test]
     fn gpu_nv12_matches_the_cpu_path_without_scaling() {
         check_against_cpu(true, SW, SH);
+    }
+
+    #[test]
+    fn gpu_rotation_matches_the_cpu_path() {
+        let Some((device, context)) = device() else {
+            return;
+        };
+        // Sides differ and are odd in one direction, so a wrong turn or a
+        // mirrored one cannot pass.
+        let (w, h) = (640u32, 361u32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let corner = if x < 80 && y < 40 { 255 } else { 0 };
+                pixels[i..i + 4].copy_from_slice(&[
+                    (x * 255 / w) as u8,
+                    (y * 255 / h) as u8,
+                    corner,
+                    255,
+                ]);
+            }
+        }
+        let source = upload_bgra(&device, w, h, &pixels);
+        for rotation in [Rotation::Rot90, Rotation::Rot180, Rotation::Rot270] {
+            let mut rotator = match Rotator::new(&device, (w, h), rotation) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("skipped: {e}");
+                    return;
+                }
+            };
+            let (dw, dh) = rotator.output_size();
+            assert_eq!((dw, dh), rotation.apply(w, h));
+            let turned = rotator.rotate(&source).expect("rotate").clone();
+            let gpu = read_bgra(&device, &context, &turned);
+            let mut cpu = Vec::new();
+            pack_bgra(&pixels, w as usize * 4, w, h, rotation, &mut cpu);
+            assert_eq!(gpu.len(), cpu.len());
+            let worst = gpu
+                .iter()
+                .zip(&cpu)
+                .enumerate()
+                .filter(|(i, _)| i % 4 != 3)
+                .map(|(_, (a, b))| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            eprintln!("{rotation:?}: {dw}x{dh}, max difference {worst}");
+            assert!(worst <= 2, "{rotation:?}: max difference {worst}");
+        }
     }
 
     #[test]

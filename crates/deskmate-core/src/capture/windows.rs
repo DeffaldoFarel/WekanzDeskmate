@@ -46,7 +46,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
-use super::gpu::{Nv12Converter, ThreadBound, create_bgra_readback, create_bgra_texture};
+use super::gpu::{Nv12Converter, Rotator, ThreadBound, create_bgra_readback, create_bgra_texture};
 use super::mjpeg::{Rotation, blit_bgra, encode_bgra, pack_bgra, scale_bgra, scaled_size};
 use super::{
     CaptureError, FRAME_WAIT_MS, Frame, RAW_BGRA, ScreenCapture, TARGET_FPS, micros_since,
@@ -198,6 +198,9 @@ struct Session {
 /// and the encoder, all on the device of one [`Session`]. Made and used on
 /// one thread ([`ThreadBound`]).
 struct GpuStage {
+    /// Turns a rotated display's surface upright before anything else
+    /// (ADR-0010 Amendment 1); `None` on a display that is not rotated.
+    rotator: Option<Rotator>,
     /// Desktop + pointer, the converter's input when the pointer shows.
     work: ID3D11Texture2D,
     /// CPU-readable copy of the area under the pointer, and its size.
@@ -216,13 +219,12 @@ impl GpuStage {
         out: (u16, u16),
         cfg: EncoderConfig,
     ) -> Result<GpuStage, CaptureError> {
-        if session.rotation != Rotation::None {
-            return Err(CaptureError::Unavailable(format!(
-                "rotated display ({:?})",
-                session.rotation
-            )));
-        }
-        let (w, h) = session.surface;
+        let rotator = match session.rotation {
+            Rotation::None => None,
+            rotation => Some(Rotator::new(&session.device, session.surface, rotation)?),
+        };
+        // The desktop as the user sees it.
+        let (w, h) = session.rotation.apply(session.surface.0, session.surface.1);
         let conv = Nv12Converter::new(
             &session.device,
             (w, h),
@@ -239,6 +241,7 @@ impl GpuStage {
         .map_err(|e| CaptureError::Unavailable(format!("texture encoder: {e}")))?;
         let work = create_bgra_texture(&session.device, w, h)?;
         Ok(GpuStage {
+            rotator,
             work,
             readback: None,
             patch: Vec::new(),
@@ -248,9 +251,9 @@ impl GpuStage {
         })
     }
 
-    /// `work` = `clean` with the pointer drawn on it, the same way the CPU
-    /// path draws it ([`composite_pointer`]) over a copy of only the area it
-    /// covers.
+    /// `work` = `clean` (upright) with the pointer drawn on it, the same way
+    /// the CPU path draws it ([`composite_pointer`]) over a copy of only the
+    /// area it covers.
     fn draw_pointer(
         &mut self,
         session: &Session,
@@ -258,7 +261,9 @@ impl GpuStage {
         shape: &PointerShape,
         pos: (i32, i32),
     ) -> Result<(), CaptureError> {
-        let (sw, sh) = (session.surface.0 as i32, session.surface.1 as i32);
+        // `pos` is in desktop coordinates, which are upright.
+        let (sw, sh) = session.rotation.apply(session.surface.0, session.surface.1);
+        let (sw, sh) = (sw as i32, sh as i32);
         let shape_h = if shape.kind == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME.0 as u32 {
             shape.height / 2
         } else {
@@ -597,8 +602,9 @@ impl DxgiCapture {
 
     /// GPU H.264 mode (ADR-0010): `Some(cfg)` makes the capture encode on
     /// the GPU and hand out H.264 access units (`codec = 0`) at the streamed
-    /// size, with `cfg`'s rates (its width and height are ignored). Whenever
-    /// that is not possible — a rotated display, no Video Processor, no
+    /// size, with `cfg`'s rates (its width and height are ignored). A rotated
+    /// display is turned upright on the GPU first. Whenever that is not
+    /// possible — no Video Processor (or one that cannot rotate), no
     /// texture-input encoder on the display's adapter, an error mid-session —
     /// it hands out packed BGRA ([`RAW_BGRA`]) instead, for the session's CPU
     /// encoder, and logs why. `None` = off (JPEG or BGRA as [`Self::set_raw`]
@@ -1066,6 +1072,10 @@ impl DxgiCapture {
             .as_mut()
             .and_then(ThreadBound::get_mut)
             .ok_or_else(|| CaptureError::Internal("GPU stage missing".to_owned()))?;
+        let clean = match &mut stage.rotator {
+            Some(rotator) => rotator.rotate(&clean)?.clone(),
+            None => clean,
+        };
         let source = match &pointer {
             Some((shape, pos)) => {
                 stage.draw_pointer(session, &clean, shape, *pos)?;
@@ -2183,6 +2193,136 @@ mod tests {
             (gx - cx).abs() <= 2.0 && (gy - cy).abs() <= 2.0,
             "GPU ({gx:.1}, {gy:.1}) vs CPU ({cx:.1}, {cy:.1})"
         );
+    }
+
+    /// The newest frame after the desktop has had a moment to present: the
+    /// first frame of a fresh duplication can still be empty.
+    fn settled(cap: &mut DxgiCapture, mut frame: Frame) -> Frame {
+        for _ in 0..5 {
+            match cap.next_frame() {
+                Ok(next) => frame = next,
+                Err(e) if e.is_timeout() => {}
+                Err(e) => panic!("capture failed: {e}"),
+            }
+        }
+        frame
+    }
+
+    /// The first rotated display, if this machine has one.
+    fn open_rotated() -> Option<Guarded> {
+        (0..4).find_map(|i| {
+            let cap = open_or_skip(i)?;
+            let rotated = cap.session.as_ref()?.rotation != Rotation::None;
+            rotated.then_some(cap)
+        })
+    }
+
+    #[test]
+    fn gpu_mode_streams_a_rotated_display_upright() {
+        // Well inside the portrait picture, past the height of its landscape
+        // surface.
+        let place = (200, 1600);
+        let size = 24u32;
+        let near = (212, 1612);
+
+        // CPU path: the upright picture and its pointer.
+        let cpu = {
+            let Some(mut cap) = open_rotated() else {
+                eprintln!("skipping: no rotated display here");
+                return;
+            };
+            cap.gpu.test_pointer = Some((magenta_pointer(size), place));
+            cap.set_raw(true);
+            let Some(frame) = first_frame(&mut cap) else {
+                return;
+            };
+            assert_eq!(frame.codec, RAW_BGRA);
+            settled(&mut cap, frame)
+        };
+
+        let Some(mut cap) = open_rotated() else {
+            return;
+        };
+        cap.gpu.test_pointer = Some((magenta_pointer(size), place));
+        cap.set_gpu_h264(Some(EncoderConfig {
+            bitrate_kbps: 20_000,
+            ..gpu_cfg()
+        }));
+        let Some(first) = first_frame(&mut cap) else {
+            return;
+        };
+        assert_eq!(
+            first.codec,
+            codec::H264,
+            "no GPU path on the rotated display: {:?}",
+            cap.gpu.off
+        );
+        assert!(first.keyframe, "first frame is not an IDR");
+        assert_eq!((first.width, first.height), (cpu.width, cpu.height));
+        let rotation = cap.session.as_ref().expect("session").rotation;
+
+        let mut stream = vec![first.clone()];
+        cap.set_wait_ms(200);
+        for _ in 0..5 {
+            match cap.next_frame() {
+                Ok(frame) => stream.push(frame),
+                Err(e) if e.is_timeout() => {}
+                Err(e) => panic!("capture failed: {e}"),
+            }
+        }
+        // An IDR of the latest desktop, to compare on its own.
+        cap.force_keyframe();
+        let latest = regrab(&mut cap);
+        let picture_frame = latest
+            .iter()
+            .find(|f| f.keyframe)
+            .expect("an IDR on request")
+            .clone();
+        stream.extend(latest);
+        assert_decodes_cleanly("gpu-rotated", &stream);
+
+        let Some((picture, errors)) = ffmpeg_decode(
+            "gpu-rotated",
+            &picture_frame.data,
+            picture_frame.width,
+            picture_frame.height,
+        ) else {
+            eprintln!("skipping: ffmpeg not found");
+            return;
+        };
+        assert!(errors.trim().is_empty(), "ffmpeg reported: {errors}");
+
+        let ((gx, gy), gn) = magenta_centre(&picture, first.width, first.height, near, 40);
+        let ((cx, cy), cn) = magenta_centre(&cpu.data, cpu.width, cpu.height, near, 40);
+        // The desktop may change a little between the two captures; a picture
+        // turned the wrong way differs far more than this.
+        let total: u64 = picture
+            .iter()
+            .zip(&cpu.data)
+            .enumerate()
+            .filter(|(i, _)| i % 4 != 3)
+            .map(|(_, (a, b))| u64::from(a.abs_diff(*b)))
+            .sum();
+        let mean = total as f64 / (picture.len() / 4 * 3) as f64;
+        eprintln!(
+            "{rotation:?} {}x{}: pointer GPU ({gx:.1}, {gy:.1}) n={gn}, CPU ({cx:.1}, {cy:.1}) \
+             n={cn}; mean picture difference {mean:.2}",
+            first.width, first.height
+        );
+        assert!(gn > 0 && cn > 0, "pointer not found");
+        assert!(
+            (gx - cx).abs() <= 2.0 && (gy - cy).abs() <= 2.0,
+            "pointer GPU ({gx:.1}, {gy:.1}) vs CPU ({cx:.1}, {cy:.1})"
+        );
+        assert!(mean <= 12.0, "pictures differ: mean {mean:.2}");
+
+        // Scaled down too.
+        cap.cap.set_max_edge(1280);
+        let small = regrab(&mut cap);
+        let frame = small.first().expect("a frame after resizing");
+        assert!(frame.keyframe, "no IDR after the resize");
+        assert_eq!(frame.height, 1280, "{}x{}", frame.width, frame.height);
+        assert_decodes_cleanly("gpu-rotated-1280", &small);
     }
 
     #[test]
